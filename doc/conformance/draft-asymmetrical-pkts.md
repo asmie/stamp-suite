@@ -145,6 +145,11 @@ Limits behind the Partial score of asym-3-08:
 
 - When the budget leaves a remainder of 1 to 3 bytes, no TLV header fits, so the
   reply stays slightly short of the MTU.
+- With BER, any non-empty padding must contain whole pattern repetitions.
+  When the requested length or MTU would split one, the reflector rounds
+  down and sends one reply with C on both TLVs. Test
+  `src/receiver/transmit/type12_diagnostics_tests.rs::type12_ber_mirrors_limits_and_never_sends_partial_patterns`
+  covers this case and a count limit with unchanged padding.
 - If the route MTU cannot be determined, the reply is dropped. On unsupported
   platforms and address profiles, every reply to an admitted Type 12 request
   is dropped.

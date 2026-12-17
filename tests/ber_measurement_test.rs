@@ -551,6 +551,76 @@ fn real_reflector_signs_repaired_ber_padding() {
     }
 }
 
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "ttl-nix", not(feature = "ttl-pnet"))
+))]
+#[tokio::test]
+async fn stateful_type12_burst_measures_resized_ber_in_both_directions() {
+    for (ip, auth) in [("127.0.0.1", false), ("::1", true)] {
+        let mut command = reflector::Reflector::command(ip);
+        command.args([
+            "--hwtstamp",
+            "off",
+            "--stateful-reflector",
+            "--reflected-control-max-count",
+            "3",
+        ]);
+        let key = [
+            "--auth-mode",
+            "A",
+            "--hmac-key",
+            "abababababababababababababababab",
+        ];
+        if auth {
+            command.args(key);
+        }
+        let peer = reflector::Reflector::spawn(command).unwrap();
+        let port = peer.address.port().to_string();
+        // Base + Type 12 + BER + optional HMAC + four bytes of padding
+        // and its header. Each reply is 12 bytes shorter than the probe.
+        let mut args = vec![
+            "test",
+            "--local-addr",
+            ip,
+            "--local-port",
+            "0",
+            "--remote-addr",
+            ip,
+            "--remote-port",
+            &port,
+            "--hwtstamp",
+            "off",
+            "--count",
+            "1",
+            "--timeout",
+            "2",
+            "--ber",
+            "--ber-padding-size",
+            "16",
+            "--reflected-control-count",
+            "3",
+            "--reflected-control-length",
+            if auth { "168" } else { "80" },
+        ];
+        if auth {
+            args.extend(key);
+        }
+        let conf = Configuration::try_parse_from(args).unwrap();
+        let stats = tokio::time::timeout(Duration::from_secs(5), run_sender(&conf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stats.packets_received, 1, "{}", peer.diagnostics());
+        let ber = stats.ber.unwrap();
+        assert_eq!(ber.forward.packets_received, 1);
+        assert_eq!(ber.forward.padding_bits, 128);
+        assert_eq!(ber.reverse.packets_received, 3, "{}", peer.diagnostics());
+        assert_eq!(ber.reverse.padding_bits, 96);
+        assert_eq!(ber.forward.bit_errors + ber.reverse.bit_errors, 0);
+    }
+}
+
 #[test]
 fn successor_fixed_counters_and_nested_pattern_are_processed() {
     // Independent wire bytes: outer Type 15, eight fixed bytes, then

@@ -163,7 +163,9 @@ it with a temporary veth pair, and sends UDP requests that the test builds
 itself. It covers IPv4 and IPv6, open and authenticated replies, wildcard and
 bound reflectors, interface MTU decreases and increases, route MTU metrics,
 and alternate destinations. It checks payload lengths, that exactly one reply
-has the C flag, and the final base and TLV HMACs. Requests without Type 12 also
+has the C flag, and the final base and TLV HMACs. Combined Type 12 and BER
+requests check that the reflector keeps the largest number of whole patterns
+that fits and sets C on both TLVs. Requests without Type 12 also
 exercise two kinds of single reply. BER replies get their padding trimmed in
 whole patterns and their metadata marked with C. Header replies get the
 optional Types 246/247 removed while the mandatory padding stays intact. The

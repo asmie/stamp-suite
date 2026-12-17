@@ -335,7 +335,7 @@ fn controlled_ber_mtu_clamp_preserves_pattern_bytes_and_signatures() {
                             &RateLimiter::new(0),
                             |_, _, _| Ok(cap),
                             |bytes, _, _| {
-                                assert_eq!(bytes.len(), cap);
+                                assert!(bytes.len() <= cap && cap - bytes.len() < pattern.len());
                                 let list = TlvList::parse(&bytes[base..]).unwrap();
                                 assert!(
                                     list.iter()
@@ -348,6 +348,7 @@ fn controlled_ber_mtu_clamp_preserves_pattern_bytes_and_signatures() {
                                     .unwrap();
                                 assert!(pad.is_processable());
                                 assert!(!pad.value.is_empty());
+                                assert!(pad.value.len().is_multiple_of(pattern.len()));
                                 assert!(
                                     pad.value
                                         .iter()
@@ -397,7 +398,7 @@ fn controlled_ber_mtu_clamp_preserves_pattern_bytes_and_signatures() {
 }
 
 #[test]
-fn controlled_header_trimming_marks_only_changed_ber_denominators() {
+fn controlled_header_trimming_propagates_control_c_to_ber() {
     for mode in 0..3 {
         for ipv6 in [false, true] {
             for refill in [0, 7] {
@@ -410,7 +411,7 @@ fn controlled_header_trimming_marks_only_changed_ber_denominators() {
                     &RateLimiter::new(0),
                     |_, _, _| Ok(cap),
                     |bytes, _, _| {
-                        assert_eq!(bytes.len(), cap);
+                        assert_eq!(bytes.len(), cap - refill % 5);
                         let list = TlvList::parse(&bytes[base..]).unwrap();
                         assert!(list
                             .iter()
@@ -419,12 +420,12 @@ fn controlled_header_trimming_marks_only_changed_ber_denominators() {
                             .iter()
                             .find(|t| t.tlv_type == TlvType::ResidualBer)
                             .unwrap();
-                        assert_eq!(ber.flags.conformant_reflected, refill != 0);
+                        assert!(ber.flags.conformant_reflected);
                         let padding = list
                             .iter()
                             .find(|t| t.tlv_type == TlvType::ExtraPadding)
                             .unwrap();
-                        assert_eq!(padding.value.len(), 2500 + refill);
+                        assert_eq!(padding.value.len(), 2500 + refill / 5 * 5);
                         assert!(padding
                             .value
                             .iter()
@@ -451,6 +452,12 @@ fn controlled_header_trimming_marks_only_changed_ber_denominators() {
                 .unwrap();
                 assert_eq!(tx.remaining, 0);
                 assert_eq!(
+                    counters.ber_conformance_count(
+                        crate::ber::BerConformanceReason::Type12Nonconformant
+                    ),
+                    1
+                );
+                assert_eq!(
                     counters
                         .ber_conformance_count(crate::ber::BerConformanceReason::PaddingResized),
                     u64::from(refill != 0)
@@ -461,46 +468,51 @@ fn controlled_header_trimming_marks_only_changed_ber_denominators() {
 }
 
 #[test]
-fn controlled_ber_clamp_handles_partial_patterns_without_malformed_tails() {
+fn controlled_ber_clamp_omits_padding_or_fits_whole_patterns() {
     for mode in 0..3 {
         for ipv6 in [false, true] {
-            for deficit in 1..=3 {
+            for budget in 0..=14 {
                 let mut tx = controlled_sample(mode, ipv6, Some(&[1, 2, 3, 4, 5]), false, false);
-                let cap = tx.response.data.len() - 2500 - deficit;
-                let counters = ReflectorCounters::new();
-                assert!(tx
-                    .send_next_with_mtu(
-                        &counters,
-                        &RateLimiter::new(0),
-                        |_, _, _| Ok(cap),
-                        |_, _, _| panic!("mandatory fields do not fit")
-                    )
-                    .is_none());
-                assert_eq!(counters.packets_reflected.load(Ordering::Relaxed), 0);
-            }
-            for available in 0..=5 {
-                let mut tx = controlled_sample(mode, ipv6, Some(&[1, 2, 3, 4, 5]), false, false);
-                let cap = tx.response.data.len() - 2500 + available;
+                let fixed = tx.response.data.len() - 2500 - TLV_HEADER_SIZE;
                 let base = if mode == 2 { 112 } else { 44 };
                 let counters = ReflectorCounters::new();
-                let result = tx.send_next_with_mtu(
+                tx.send_next_with_mtu(
                     &counters,
                     &RateLimiter::new(0),
-                    |_, _, _| Ok(cap),
+                    |_, _, _| Ok(fixed + budget),
                     |bytes, _, _| {
-                        assert_eq!(bytes.len(), cap);
                         let list = TlvList::parse(&bytes[base..]).unwrap();
-                        assert_eq!(
-                            list.iter()
-                                .find(|t| t.tlv_type == TlvType::ExtraPadding)
-                                .unwrap()
-                                .value,
-                            [1, 2, 3, 4, 5][..available]
-                        );
+                        let pad = list.iter().find(|t| t.tlv_type == TlvType::ExtraPadding);
+                        if budget < TLV_HEADER_SIZE {
+                            assert!(pad.is_none());
+                            assert_eq!(bytes.len(), fixed);
+                        } else {
+                            let repeats = (budget - TLV_HEADER_SIZE) / 5;
+                            assert_eq!(pad.unwrap().value, [1, 2, 3, 4, 5].repeat(repeats));
+                            assert_eq!(bytes.len(), fixed + TLV_HEADER_SIZE + repeats * 5);
+                        }
+                        for kind in [TlvType::ResidualBer, TlvType::ReflectedControl] {
+                            assert!(
+                                list.iter()
+                                    .find(|t| t.tlv_type == kind)
+                                    .unwrap()
+                                    .flags
+                                    .conformant_reflected
+                            );
+                        }
+                        if mode != 0 {
+                            list.verify_hmac(
+                                &HmacKey::new(vec![0xab; 16]).unwrap(),
+                                &bytes[..4],
+                                &bytes[base..],
+                            )
+                            .unwrap();
+                        }
                         Ok(bytes.len())
                     },
-                );
-                assert!(result.is_some());
+                )
+                .unwrap();
+                assert_eq!(tx.remaining, 0);
                 assert_eq!(counters.packets_reflected.load(Ordering::Relaxed), 1);
                 assert_eq!(
                     counters
@@ -508,6 +520,16 @@ fn controlled_ber_clamp_handles_partial_patterns_without_malformed_tails() {
                     1
                 );
             }
+            let mut tx = controlled_sample(mode, ipv6, Some(&[1, 2, 3, 4, 5]), false, false);
+            let cap = tx.response.data.len() - 2500 - TLV_HEADER_SIZE - 1;
+            assert!(tx
+                .send_next_with_mtu(
+                    &ReflectorCounters::new(),
+                    &RateLimiter::new(0),
+                    |_, _, _| Ok(cap),
+                    |_, _, _| panic!("mandatory fields do not fit")
+                )
+                .is_none());
         }
     }
 }

@@ -777,18 +777,17 @@ windows are left out, and the current partial window never raises alarms. See
 
 On Linux, Windows and macOS (native IPv6) the sender shrinks its padding by
 whole pattern repetitions to fit the connected route MTU, and refits it when
-the MTU changes. When the reflector fits a reply to the route budget for Type 12 or
-the MTU, it fills the exact budget with the validated BER pattern, even if
-semantic resizing has already set C on the parent. A controlled reply can then
-end with a partial repetition, and C on the BER TLV marks the resized sample
-as unusable.
-Reflected headers are removed before BER padding is shrunk. Resizing the
-padding sets C on the BER metadata because the denominator changed. Removing
-only headers leaves the denominator as it was. The Type 12 MTU clamp sets its
-own C and stops the burst. Standalone BER trimming keeps whole repetitions.
-Controlled fitting needs the mandatory fields and the padding header to fit.
-If they do not, the reply is dropped instead of being sent with a malformed
-TLV tail.
+the MTU changes. The reflector removes optional reflected headers before
+shrinking padding. Standalone BER replies need room for at least one full
+pattern, and trimming sets C on BER.
+
+Type 12 replies can omit padding, carry an empty Extra Padding TLV or
+carry a whole number of pattern repetitions. Each copy keeps the original
+forward counters. If the specified length would cut a pattern short, the
+reflector rounds the padding down and sends one reply. Any Type 12 limit,
+including a route MTU clamp that only removes headers, sets C on both
+Type 12 and BER. The reflector signs the final metadata for each copy.
+If mandatory fields cannot fit, it drops the reply.
 
 UDP checksums and link CRC or FEC can discard corrupt packets before
 delivery, so this measures residual errors in delivered packets.

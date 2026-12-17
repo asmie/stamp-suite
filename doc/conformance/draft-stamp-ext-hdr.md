@@ -433,7 +433,7 @@ checks that header TLVs are removed before padding is touched and that a reply
 whose remaining fields cannot fit is refused. Its first TLV is the retired
 Type 241, which now parses as unknown, so the test no longer contains a BER
 TLV;
-`src/receiver/transmit/ber_tests.rs::controlled_header_trimming_marks_only_changed_ber_denominators`
+`src/receiver/transmit/ber_tests.rs::controlled_header_trimming_propagates_control_c_to_ber`
 covers header trimming with a real BER TLV. The IANA values are still
 TBA1/TBA2/TBA3, so the experimental codepoints stay and their rows are
 Partial. Per-condition C counters were missing at this review; they were added

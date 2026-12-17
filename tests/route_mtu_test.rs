@@ -436,7 +436,7 @@ fn live_route_mtu_changes_and_alternate_destinations() {
                 );
                 assert_eq!(headers[1].2, padding, "mandatory padding stays intact");
                 // Type 12 first rebuilds BER padding for its requested size;
-                // route-MTU fitting must fill the budget with the repaired pattern prefix.
+                // route-MTU fitting must keep the largest whole pattern count.
                 for explicit in [false, true] {
                     let pattern: &[u8] = if explicit {
                         &[1, 2, 3, 4, 5]
@@ -464,7 +464,7 @@ fn live_route_mtu_changes_and_alternate_destinations() {
                     let reply = exchange_single_reply(&socket, destination, &request, auth, cap);
                     assert_eq!(
                         base + reply.iter().map(|(_, _, v)| 4 + v.len()).sum::<usize>(),
-                        cap
+                        fixed + (cap - fixed) / pattern.len() * pattern.len()
                     );
                     for (kind, flags, value) in reply {
                         match kind {
@@ -476,6 +476,7 @@ fn live_route_mtu_changes_and_alternate_destinations() {
                             1 => {
                                 assert_eq!(flags, 0);
                                 assert!(!value.is_empty());
+                                assert!(value.len().is_multiple_of(pattern.len()));
                                 assert!(value
                                     .iter()
                                     .zip(pattern.iter().cycle())

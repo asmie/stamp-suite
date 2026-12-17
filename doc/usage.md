@@ -1323,7 +1323,7 @@ shutdown summary.
 
 `stamp_reflector_ber_conformance_total{reason="..."}` counts datagrams that
 were sent successfully with a BER C condition the reflector raised itself.
-The nine fixed reasons also appear in control status. Each reason is logged
+The ten fixed reasons also appear in control status. Each reason is logged
 on its 1st, 10th and 100th occurrence and on every later power of ten, counted
 separately per reason. The occurrences in between produce no per-packet debug
 message. Log entries contain reason labels and counts, but no packet contents
@@ -1386,8 +1386,9 @@ With `--reflected-control-count` above 1, the sender counts forward BER once
 per probe and reverse BER once per distinct reflector sequence number. Use
 a stateful reflector for distinct sequence numbers. A valid Type 12 reply
 can resize padding in whole repetitions or omit padding for a forward-only
-result. Replies with C remain excluded, including replies resized by the
-current stamp-suite reflector.
+result. If the requested size would split a pattern, the reflector sends
+one shorter reply with C on both Type 12 and BER. This excludes the reply
+from BER totals.
 See [measurement semantics](measurements.md#integrity-and-ber)
 and [migration details](ber-migration.md). Upgrade both endpoints when
 moving from 1.0.x or 1.1.x.

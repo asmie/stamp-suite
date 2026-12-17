@@ -948,12 +948,6 @@ fn apply_semantic_tlv_processing(
         tlvs.mark_cos_dscp_fallback();
     }
 
-    let ber_padding_len = tlvs
-        .non_hmac_tlvs()
-        .iter()
-        .find(|t| t.tlv_type == TlvType::ExtraPadding)
-        .map(|t| t.value.len());
-
     // Process Reflected Fixed / IPv6 Extension Header TLVs
     // (draft-ietf-ippm-stamp-ext-hdr-26 §§4.2, 6.2). If the backend captured
     // the requested header, copy it into the TLV (a zero Requested field is
@@ -1007,6 +1001,7 @@ fn apply_semantic_tlv_processing(
     // (RFC 10052 §§3.1.1, 3.1.2).
     // Every present filter must match a local address; any mismatch drops the
     // packet. Sub-TLV flags do not affect matching.
+    let mut ber_conformance = crate::ber::BerConformanceErrors::default();
     let reflected_control = match tlvs.get_reflected_control_request() {
         Some(req) => {
             // Pre-check sub-TLVs: an L2 or L3 mismatch drops the packet
@@ -1127,6 +1122,11 @@ fn apply_semantic_tlv_processing(
                 //  (b) the requested length aligned up to a 4-octet boundary,
                 // capped administratively here and by the actual reply
                 // route MTU in the shared send path, before final signatures.
+                let ber_padding_len = tlvs
+                    .non_hmac_tlvs()
+                    .iter()
+                    .find(|t| t.tlv_type == TlvType::ExtraPadding)
+                    .map(|t| t.value.len());
                 tlvs.remove_extra_padding_tlvs();
                 // Reserve 20 bytes for the reflector's HMAC TLV when the request
                 // lacks one. If present, `wire_size()` already counts it.
@@ -1144,26 +1144,10 @@ fn apply_semantic_tlv_processing(
                     tlv_conformance.insert(crate::tlv::TlvConformanceReason::Type12SizeLimit);
                 }
                 let target = aligned_req.min(cap);
-                if target > current {
-                    let delta = target - current;
-                    if delta >= TLV_HEADER_SIZE {
-                        // The padding value carries (delta - 4) octets of
-                        // zeros; push() places it before the HMAC TLV in
-                        // wire order so the chain remains spec-compliant.
-                        let mut pad_tlv =
-                            crate::tlv::ExtraPaddingTlv::new_zeros(delta - TLV_HEADER_SIZE)
-                                .to_raw();
-                        // This padding is locally generated, not an unprocessed
-                        // sender TLV. BER finalization must repair its pattern
-                        // and mark the changed denominator with C.
-                        pad_tlv.clear_reflector_flags();
-                        let _ = tlvs.push(pad_tlv);
-                    } else {
-                        // Can't grow by less than one TLV header.
-                        non_conformant = true;
-                        tlv_conformance
-                            .insert(crate::tlv::TlvConformanceReason::Type12PaddingUnencodable);
-                    }
+                if !tlvs.add_reply_padding(target.saturating_sub(current)) {
+                    non_conformant = true;
+                    tlv_conformance
+                        .insert(crate::tlv::TlvConformanceReason::Type12PaddingUnencodable);
                 }
 
                 // RFC 10052 §3: limit the data rate and volume each request
@@ -1197,8 +1181,15 @@ fn apply_semantic_tlv_processing(
                     tlv_conformance.insert(crate::tlv::TlvConformanceReason::Type12DurationLimit);
                 }
 
+                ber_conformance = tlvs.finish_ber_padding(ber_padding_len);
+                if ber_conformance.contains(crate::ber::BerConformanceReason::PaddingResized) {
+                    // The exact target would have ended in an incomplete pattern.
+                    non_conformant = true;
+                    tlv_conformance
+                        .insert(crate::tlv::TlvConformanceReason::Type12PaddingUnencodable);
+                }
                 if non_conformant {
-                    tlvs.set_reflected_control_c_flag();
+                    tlvs.mark_control_nonconformant(&mut ber_conformance);
                 }
                 let extra_copies = if non_conformant {
                     0
@@ -1221,8 +1212,6 @@ fn apply_semantic_tlv_processing(
     // Sign after all TLV mutations, using reflector flags (U=0, RFC 8972 §4).
     // The caller passes a key only when this reply is to be signed (see
     // `assemble_tlv_reply` and `TlvList::set_hmac_response`, RFC 8972 §4.8).
-    let ber_conformance = tlvs.finish_ber_padding(ber_padding_len);
-
     let tlv_hmac_generated =
         tlv_hmac_key.is_some_and(|key| tlvs.set_hmac_response(key, &base_bytes[..4]));
 

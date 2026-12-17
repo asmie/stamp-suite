@@ -60,6 +60,126 @@ fn assert_signed_control(bytes: &[u8], auth: bool, expected_c: bool) {
 }
 
 #[test]
+fn type12_ber_preserves_forward_result_across_signed_copies() {
+    for auth in [false, true] {
+        let base = if auth {
+            AUTH_BASE_SIZE
+        } else {
+            UNAUTH_BASE_SIZE
+        };
+        let fixed = base + 16 + 12 + 20; // Type 12, BER and TLV HMAC
+        for ipv6 in [false, true] {
+            for budget in [0, 4, 8, 12, 24] {
+                let target = fixed + budget;
+                let raw = chain(&[
+                    control(target as u16, 3, 1_000_000),
+                    tlv(15, &[0; 8]),
+                    tlv(1, &[0; 8]),
+                ]);
+                let mut tx = reflect(&raw, auth, ipv6, |_| {}).unwrap();
+                let counters = ReflectorCounters::new();
+                assert_eq!(tx.remaining, 3);
+                let mut sequences = Vec::new();
+                for _ in 0..3 {
+                    tx.send_next(&counters, &RateLimiter::new(0), |bytes, _, _| {
+                        assert_eq!(bytes.len(), target);
+                        assert_signed_control(bytes, auth, false);
+                        let seq = u32::from_be_bytes(bytes[..4].try_into().unwrap());
+                        assert!(!sequences.contains(&seq));
+                        sequences.push(seq);
+                        let list = TlvList::parse(&bytes[base..]).unwrap();
+                        let ber = list
+                            .iter()
+                            .find(|t| t.tlv_type == TlvType::ResidualBer)
+                            .unwrap();
+                        assert_eq!(ber.flags, TlvFlags::default());
+                        // Four 0xff octets were received as 0x00.
+                        assert_eq!(ber.value, [0, 0, 0, 32, 0, 0, 0, 8]);
+                        let pad = list.iter().find(|t| t.tlv_type == TlvType::ExtraPadding);
+                        if budget == 0 {
+                            assert!(pad.is_none());
+                        } else {
+                            let pad = pad.unwrap();
+                            assert_eq!(pad.flags, TlvFlags::default());
+                            assert_eq!(pad.value, [0xff, 0, 0xff, 0].repeat((budget - 4) / 4));
+                        }
+                        Ok(bytes.len())
+                    })
+                    .unwrap();
+                }
+                assert_eq!(tx.remaining, 0);
+                assert_counts(&counters, &[]);
+            }
+        }
+    }
+}
+
+#[test]
+fn type12_ber_mirrors_limits_and_never_sends_partial_patterns() {
+    use crate::ber::BerConformanceReason as BerReason;
+    let pattern = [1, 2, 3, 4, 5];
+    let mut metadata = vec![0; 8];
+    metadata.extend(tlv(13, &pattern));
+    for auth in [false, true] {
+        let base = if auth {
+            AUTH_BASE_SIZE
+        } else {
+            UNAUTH_BASE_SIZE
+        };
+        let fixed = base + 16 + 21 + 20 + 4;
+        // A 15-byte value fits exactly. An 11-byte value leaves one
+        // unencodable byte. A count limit changes no padding bytes.
+        for (requested, max_count, expected, reason) in [
+            (15, 3, 15, None),
+            (11, 3, 10, Some(Reason::Type12PaddingUnencodable)),
+            (15, 1, 15, Some(Reason::Type12CountLimit)),
+        ] {
+            let raw = chain(&[
+                control((fixed + requested) as u16, 3, 1_000_000),
+                tlv(15, &metadata),
+                tlv(1, &pattern.repeat(3)),
+            ]);
+            let mut tx = reflect(&raw, auth, false, |ctx| {
+                ctx.reflected_control_max_count = max_count
+            })
+            .unwrap();
+            let counters = ReflectorCounters::new();
+            let limited = reason.is_some();
+            assert_eq!(tx.remaining, if limited { 1 } else { 3 });
+            tx.send_next(&counters, &RateLimiter::new(0), |bytes, _, _| {
+                assert_signed_control(bytes, auth, limited);
+                assert_eq!(bytes.len(), fixed + expected);
+                let list = TlvList::parse(&bytes[base..]).unwrap();
+                let ber = list
+                    .iter()
+                    .find(|t| t.tlv_type == TlvType::ResidualBer)
+                    .unwrap();
+                assert_eq!(ber.flags.conformant_reflected, limited);
+                assert_eq!(&ber.value[..8], &[0; 8]);
+                let pad = list
+                    .iter()
+                    .find(|t| t.tlv_type == TlvType::ExtraPadding)
+                    .unwrap();
+                assert_eq!(pad.value, pattern.repeat(expected / 5));
+                Ok(bytes.len())
+            })
+            .unwrap();
+            assert_eq!(
+                counters.ber_conformance_count(BerReason::Type12Nonconformant),
+                u64::from(limited)
+            );
+            assert_eq!(
+                counters.ber_conformance_count(BerReason::PaddingResized),
+                u64::from(requested != expected)
+            );
+            if let Some(reason) = reason {
+                assert_eq!(counters.tlv_conformance_count(reason), 1);
+            }
+        }
+    }
+}
+
+#[test]
 fn type12_semantic_reasons_match_signed_c_flags_and_successful_sends() {
     for auth in [false, true] {
         for ipv6 in [false, true] {

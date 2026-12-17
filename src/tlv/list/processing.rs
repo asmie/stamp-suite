@@ -738,7 +738,7 @@ impl TlvList {
             if padding.is_none() {
                 reasons.insert(BerConformanceReason::MissingPadding);
             }
-            Self::mark_ber_tlvs_nonconformant(self.non_hmac_tlvs_mut());
+            self.mark_ber_tlvs_nonconformant();
             return reasons;
         };
         if stopped || !self.non_hmac_tlvs()[padding].is_processable() {
@@ -758,8 +758,59 @@ impl TlvList {
         reasons
     }
 
-    /// Reapply the validated pattern after another extension resizes padding.
-    /// A changed denominator invalidates the forward sample with C.
+    /// Add locally generated Type 12 padding, including an empty TLV when
+    /// exactly the header fits. A smaller nonzero gap cannot encode a TLV.
+    pub(crate) fn add_reply_padding(&mut self, budget: usize) -> bool {
+        let Some(len) = budget.checked_sub(TLV_HEADER_SIZE) else {
+            return budget == 0;
+        };
+        let mut pad = crate::tlv::ExtraPaddingTlv::new_zeros(len).to_raw();
+        pad.clear_reflector_flags();
+        self.push(pad).is_ok()
+    }
+
+    /// Propagate RFC 10052 limits to processed BER metadata even if the
+    /// padding size did not change (BER-02 §5.3.4).
+    pub(crate) fn mark_control_nonconformant(&mut self, reasons: &mut BerConformanceErrors) {
+        self.set_reflected_control_c_flag();
+        if self.mark_ber_tlvs_nonconformant() {
+            reasons.insert(BerConformanceReason::Type12Nonconformant);
+        }
+    }
+
+    /// Rebuild locally generated padding after Type 12 sizing. Only complete
+    /// patterns are usable. The caller decides whether the original request
+    /// passed BER validation, independently of any Type 12 C flag.
+    /// Returns whether the value fit exactly, or None for unusable metadata.
+    pub(crate) fn repair_reflected_padding(&mut self) -> Option<bool> {
+        let mut metadata = self
+            .non_hmac_tlvs()
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.tlv_type == TlvType::ResidualBer);
+        let (ber, raw) = metadata.next()?;
+        if metadata.next().is_some() || !raw.is_processable() {
+            return None;
+        }
+        let pattern = processed_ber_pattern(&raw.value)?;
+        let padding = self
+            .non_hmac_tlvs()
+            .iter()
+            .position(|t| t.tlv_type == TlvType::ExtraPadding)?;
+        let (raw, pad) = ber_and_padding_mut(self.non_hmac_tlvs_mut(), ber, padding);
+        if !pad.is_processable() {
+            return None;
+        }
+        let pattern = pattern.map_or(&RESIDUAL_BER_DEFAULT_PATTERN[..], |r| &raw.value[r]);
+        let remainder = pad.value.len() % pattern.len();
+        pad.value.truncate(pad.value.len() - remainder);
+        fill_with_pattern(&mut pad.value, pattern);
+        Some(remainder == 0)
+    }
+
+    /// The forward counters describe the request. A successful Type 12
+    /// resize, including omitted or empty padding, leaves them usable
+    /// (draft-ietf-bpm-stamp-ber-02 §5.3.4).
     pub fn finish_ber_padding(&mut self, original_len: Option<usize>) -> BerConformanceErrors {
         let mut reasons = BerConformanceErrors::default();
         let Some(ber) = self
@@ -773,32 +824,26 @@ impl TlvList {
         if !raw.is_processable() || raw.flags.conformant_reflected {
             return reasons;
         }
-        let Some(pattern) = processed_ber_pattern(&raw.value) else {
-            return reasons;
-        };
-        let Some(padding) = self
+        let controlled = self
             .non_hmac_tlvs()
             .iter()
-            .position(|t| t.tlv_type == TlvType::ExtraPadding)
-        else {
+            .any(|t| t.tlv_type == TlvType::ReflectedControl && t.is_processable());
+        let padding_len = self
+            .non_hmac_tlvs()
+            .iter()
+            .find(|t| t.tlv_type == TlvType::ExtraPadding)
+            .map(|t| t.value.len());
+        if original_len.is_none() {
+            reasons.insert(BerConformanceReason::MissingPadding);
+        } else {
+            let trimmed = padding_len.is_some() && self.repair_reflected_padding() == Some(false);
+            if trimmed || (!controlled && original_len != padding_len) {
+                reasons.insert(BerConformanceReason::PaddingResized);
+            }
+        }
+        if !reasons.is_empty() {
             self.non_hmac_tlvs_mut()[ber].set_conformant_reflected();
-            reasons.insert(if original_len.is_some() {
-                BerConformanceReason::PaddingResized
-            } else {
-                BerConformanceReason::MissingPadding
-            });
-            return reasons;
-        };
-        if !self.non_hmac_tlvs()[padding].is_processable() {
-            return reasons;
         }
-        let (raw, pad) = ber_and_padding_mut(self.non_hmac_tlvs_mut(), ber, padding);
-        if Some(pad.value.len()) != original_len {
-            raw.set_conformant_reflected();
-            reasons.insert(BerConformanceReason::PaddingResized);
-        }
-        let pattern = pattern.map_or(&RESIDUAL_BER_DEFAULT_PATTERN[..], |r| &raw.value[r]);
-        fill_with_pattern(&mut pad.value, pattern);
         reasons
     }
 
@@ -1178,12 +1223,15 @@ impl TlvList {
         report
     }
 
-    fn mark_ber_tlvs_nonconformant(tlvs: &mut [RawTlv]) {
-        for tlv in tlvs.iter_mut().filter(|t| {
+    fn mark_ber_tlvs_nonconformant(&mut self) -> bool {
+        let mut marked = false;
+        for tlv in self.non_hmac_tlvs_mut().iter_mut().filter(|t| {
             t.tlv_type == TlvType::ResidualBer && !t.is_unrecognized() && !t.is_integrity_failed()
         }) {
             tlv.set_conformant_reflected();
+            marked = true;
         }
+        marked
     }
 
     /// Validates and updates Micro-session ID TLVs in a single slice.
@@ -1398,7 +1446,10 @@ fn processed_ber_pattern(value: &[u8]) -> Option<Option<std::ops::Range<usize>>>
             return None;
         }
         if is_ber_pattern(value, sub.start) {
-            if pattern.is_some() || sub.len < RESIDUAL_BER_MIN_PATTERN_SIZE {
+            if sub.flags.unrecognized
+                || pattern.is_some()
+                || sub.len < RESIDUAL_BER_MIN_PATTERN_SIZE
+            {
                 return None;
             }
             pattern = Some(sub.value());
@@ -1423,7 +1474,7 @@ fn ber_and_padding_mut(
     }
 }
 
-/// Overwrite `padding` with whole and partial repetitions of `pattern`.
+/// Overwrite aligned padding with whole repetitions of the effective pattern.
 fn fill_with_pattern(padding: &mut [u8], pattern: &[u8]) {
     for (byte, expected) in padding.iter_mut().zip(pattern.iter().cycle()) {
         *byte = *expected;

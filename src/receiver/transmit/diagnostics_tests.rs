@@ -385,7 +385,7 @@ fn mtu_clamp_does_not_repair_invalid_request_padding() {
 }
 
 #[test]
-fn type12_resize_is_reported_and_opaque_echoes_are_not_classified() {
+fn valid_type12_resize_and_opaque_echoes_add_no_ber_reason() {
     for auth in [false, true] {
         for ipv6 in [false, true] {
             let raw = chain(&[
@@ -394,7 +394,7 @@ fn type12_resize_is_reported_and_opaque_echoes_are_not_classified() {
                 tlv(12, &[0, 200, 0, 1, 0, 0, 3, 232, 0, 0, 0, 0]),
             ]);
             let mut tx = reflect(&raw, auth, ipv6, false, false).unwrap();
-            assert!(tx.response.ber_conformance.contains(Reason::PaddingResized));
+            assert!(tx.response.ber_conformance.is_empty());
             let counters = ReflectorCounters::new();
             tx.send_next(&counters, &RateLimiter::new(0), |bytes, _, _| {
                 let base = if auth {
@@ -412,7 +412,8 @@ fn type12_resize_is_reported_and_opaque_echoes_are_not_classified() {
                     assert_eq!(*b, [0xff, 0, 0xff, 0][i % 4]);
                 }
                 assert!(
-                    list.iter()
+                    !list
+                        .iter()
                         .find(|t| t.tlv_type == TlvType::ResidualBer)
                         .unwrap()
                         .flags
@@ -427,7 +428,7 @@ fn type12_resize_is_reported_and_opaque_echoes_are_not_classified() {
                 Ok(bytes.len())
             })
             .unwrap();
-            assert_eq!(counters.ber_conformance_count(Reason::PaddingResized), 1);
+            assert!(counters.ber_conformance_counts().values().all(|n| *n == 0));
         }
     }
     let mut ctx = super::super::tests::test_ctx(0, 0);

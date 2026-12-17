@@ -105,9 +105,7 @@ pub(super) fn fit_reply(
             .iter()
             .rposition(|(tlv, _)| is_reflected_header(tlv) && tlv.flags.processed())
         else {
-            // After exhausting optional headers, use BER-specific padding:
-            // whole repetitions for standalone replies, or an exact-budget
-            // pattern prefix plus C for controlled replies.
+            // After exhausting optional headers, fit whole BER patterns.
             if ber {
                 data.truncate(base);
                 for (_, bytes) in tlvs {
@@ -151,17 +149,6 @@ pub(super) fn fit_reply(
         }
         // A 1..3-octet remainder cannot encode a TLV; send the shorter valid
         // packet with C=1, never a malformed tail or an over-MTU packet.
-
-        // The clamp resized the padding after semantic processing, so the
-        // BER forward count no longer describes it.
-        for (tlv, bytes) in &mut tlvs {
-            if crate::ber::is_ber(tlv.tlv_type) {
-                bytes[0] |= TlvFlags::C;
-                if !tlv.flags.integrity_failed && !tlv.flags.unrecognized {
-                    reasons.insert(crate::ber::BerConformanceReason::PaddingResized);
-                }
-            }
-        }
     }
     data.truncate(base);
     for (_, bytes) in tlvs {
@@ -178,53 +165,45 @@ pub(super) fn fit_ber_reply(
     reasons: &mut crate::ber::BerConformanceErrors,
 ) -> io::Result<bool> {
     let cannot_fit = || reply_too_large("BER fields exceed payload budget");
-    let list = crate::tlv::TlvList::parse(&data[base..]).map_err(|_| cannot_fit())?;
-    let mut tlvs: Vec<_> = list.iter().cloned().collect();
-    let resized = if controlled {
-        let pads: Vec<_> = tlvs
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.tlv_type == TlvType::ExtraPadding)
-            .map(|(i, _)| i)
-            .collect();
-        if pads.len() != 1 {
-            return Err(cannot_fit());
-        }
-        let pad = pads[0];
-        let old_len = tlvs[pad].value.len();
-        let fixed = base
-            + tlvs
+    let mut list = crate::tlv::TlvList::parse(&data[base..]).map_err(|_| cannot_fit())?;
+    if controlled {
+        use crate::ber::BerConformanceReason::{PaddingResized, Type12Nonconformant};
+        let old_size = list.wire_size();
+        list.remove_extra_padding_tlvs();
+        let budget = cap
+            .checked_sub(base + list.wire_size())
+            .ok_or_else(cannot_fit)?;
+        // A 1..3 byte remainder cannot hold a header. An omitted or empty
+        // padding TLV is legal in a controlled reply (§5.3.4).
+        list.add_reply_padding(budget);
+        if budget >= TLV_HEADER_SIZE
+            && reasons
                 .iter()
-                .map(crate::tlv::RawTlv::wire_size)
-                .sum::<usize>()
-            - old_len;
-        let new_len = cap.checked_sub(fixed).ok_or_else(cannot_fit)?;
-        tlvs[pad].value.resize(new_len, 0);
-        // A Type 12 size change alone still permits pattern repair. An
-        // invalid request must stay unmeasured even on a later MTU retry.
-        if reasons
-            .iter()
-            .all(|r| r == crate::ber::BerConformanceReason::PaddingResized)
+                .all(|r| matches!(r, PaddingResized | Type12Nonconformant))
         {
-            crate::ber::repair_reflected_padding(&mut tlvs)?;
+            // Invalid BER requests retain opaque zero padding even on retry.
+            list.repair_reflected_padding().ok_or_else(cannot_fit)?;
         }
-        old_len != new_len
+        if list.wire_size() != old_size {
+            reasons.insert(PaddingResized);
+        }
+        // Every route/admin clamp sets C, even if removing optional
+        // headers alone brought the packet down to the requested budget.
+        list.mark_control_nonconformant(reasons);
     } else {
-        crate::ber::fit_padding(&mut tlvs, cap, base).map_err(|_| cannot_fit())?
-    };
-    let mut fitted = crate::tlv::TlvList::new();
-    for mut tlv in tlvs {
-        if resized && crate::ber::is_ber(tlv.tlv_type) {
-            tlv.set_conformant_reflected();
-            reasons.insert(crate::ber::BerConformanceReason::PaddingResized);
+        let mut tlvs: Vec<_> = list.iter().cloned().collect();
+        let resized = crate::ber::fit_padding(&mut tlvs, cap, base).map_err(|_| cannot_fit())?;
+        list = crate::tlv::TlvList::new();
+        for mut tlv in tlvs {
+            if resized && crate::ber::is_ber(tlv.tlv_type) {
+                tlv.set_conformant_reflected();
+                reasons.insert(crate::ber::BerConformanceReason::PaddingResized);
+            }
+            list.push(tlv).map_err(|_| cannot_fit())?;
         }
-        if controlled && tlv.tlv_type == TlvType::ReflectedControl && tlv.is_processable() {
-            tlv.set_conformant_reflected();
-        }
-        fitted.push(tlv).map_err(|_| cannot_fit())?;
     }
     data.truncate(base);
-    data.extend_from_slice(&fitted.to_bytes());
+    list.write_to(data);
     Ok(controlled)
 }
 

@@ -14,6 +14,11 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Fixed
 
+- A Type 12 reflector now preserves forward BER when a reply resizes,
+  omits or empties its padding. If the requested length would split a
+  pattern, the reflector sends one shorter reply with C on Type 12 and
+  BER. The new `type12_nonconformant` counter tracks Type 12 limits that
+  also set BER C.
 - With Type 12, the sender now counts forward BER once per transmitted
   probe and reverse BER once per distinct reflector sequence number.
   A valid reply with empty or omitted padding can report forward BER.

@@ -67,12 +67,19 @@ HMAC verification and session admission:
 The reflector skips measurement and padding repair for invalid BER requests.
 Valid requests receive repaired padding. Signing follows all reply changes.
 
-When a reply must shrink to fit the route MTU, the reflector first removes
-optional reflected-header TLVs and then shortens BER padding. A Type 12 reply
-clamped to the MTU fills the exact budget with the pattern, possibly ending in
-a partial repetition, and sets C on the BER TLV because the denominator
-changed. A standalone BER reply keeps whole repetitions. If the mandatory
-fields cannot fit, or the pattern is unusable, the reply is dropped. Route-MTU
+Type 12 can change the size of the reflected padding without invalidating
+the forward count. The reflector repeats the full pattern to fill the
+requested value, uses an empty Extra Padding TLV when only its header fits,
+or omits it when the base and other TLVs already meet the requested length.
+Every copy carries the same forward result.
+
+When the requested length would split a pattern or leave less than four
+bytes for a padding header, the reflector sends the largest shorter reply
+it can encode. It sets C on Type 12 and BER and sends just one copy. The
+same flags apply to other Type 12 limits, even if the padding size stays
+unchanged. For route MTU fitting, optional reflected-header TLVs are
+removed first. A standalone BER reply must retain at least one whole
+pattern. A reply is dropped if mandatory fields cannot fit. Route-MTU
 sizing works on Linux, on Windows, and on macOS for native unicast IPv6; see
 [Reply size and route MTU](usage.md#reply-size-and-route-mtu). There is no
 end-to-end path-MTU probing.
@@ -96,8 +103,8 @@ With Type 12, the sender accepts a reply with resized, empty or omitted
 padding if the reflector acknowledges the control and reports no conformance
 error. It counts the first valid forward result once per probe and each
 valid reverse result once per reflector sequence number. Empty or omitted
-padding yields no reverse sample. The current stamp-suite reflector still
-sets C when it resizes or removes padding, so those replies remain excluded.
+padding yields no reverse sample. C on either Type 12 or BER excludes both
+directions.
 See [measurement semantics](measurements.md#integrity-and-ber).
 
 ## Zero-checksum ingress boundary
@@ -164,7 +171,8 @@ reasons, so a failed trimmed attempt does not label a later untrimmed reply.
 | `short_pattern` | The pattern sub-TLV declares fewer than four bytes. |
 | `empty_padding` | An Extra Padding TLV in the request has no value bytes. |
 | `padding_misaligned` | Padding length is not a whole number of patterns. |
-| `padding_resized` | Local Type 12 or MTU shaping changes the BER denominator. |
+| `padding_resized` | A clamp or pattern alignment changes the padding size the reflector would otherwise send. |
+| `type12_nonconformant` | The reflector also applies a Type 12 C flag to BER, including limits that leave padding unchanged. |
 
 One datagram can raise several reasons, but the same reason counts once.
 Validation stops at the first malformed child, so additional problems in the

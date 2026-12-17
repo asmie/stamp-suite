@@ -93,7 +93,8 @@ instead of being ignored.
       "padding_misaligned": 0,
       "padding_resized": 0,
       "short_pattern": 0,
-      "empty_padding": 0
+      "empty_padding": 0,
+      "type12_nonconformant": 0
     },
     "tlv_conformance": {
       "type12_count_limit": 0,
@@ -136,11 +137,13 @@ check, not from reading the payload, so it is counted even if verification
 then sets the I flag. These counters do not report every fault in an invalid
 packet.
 
-`padding_resized` also counts replies where Type 12 or an MTU limit changed
-the padding size, which makes the original BER denominator invalid. Opaque
-echoes add no BER reason. `short_pattern` counts pattern lengths below four
-bytes, and `empty_padding` counts zero-length request padding. All nine keys
-are present even when their counts are zero. See
+`padding_resized` counts padding changes forced by a clamp or an incomplete
+pattern at the requested length. A successful Type 12 resize adds no error.
+`type12_nonconformant` counts replies where a Type 12 limit also sets C on
+BER, even if the padding size stays the same. Opaque echoes add no BER
+reason. `short_pattern` counts pattern lengths below four bytes, and
+`empty_padding` counts zero-length request padding. All ten keys are
+present even when their counts are zero. See
 [BER diagnostics](ber-migration.md#conformance-diagnostics).
 
 `counters.tlv_conformance` uses the same rules for other C conditions: Type 12
@@ -160,7 +163,7 @@ can be missing from `/metrics`. The Type 12 reasons are:
 | `type12_volume_limit` | The requested total bytes are above the configured maximum. |
 | `type12_duration_limit` | The requested burst, (count - 1) × interval, lasts longer than the configured maximum. |
 | `type12_route_mtu` | The route's payload budget is the limiting factor when a processed Type 12 reply is shaped. |
-| `type12_padding_unencodable` | The requested size leaves a gap too small to hold a padding TLV header. |
+| `type12_padding_unencodable` | The requested size leaves a gap too small for a padding TLV header or requires a partial BER pattern. |
 
 If the route budget and a configured cap give the same limit during shaping,
 both reasons count. When a send attempt fails, the reasons it found at send

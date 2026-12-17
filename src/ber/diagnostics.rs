@@ -13,10 +13,11 @@ pub enum BerConformanceReason {
     PaddingResized,
     ShortPattern,
     EmptyPadding,
+    Type12Nonconformant,
 }
 
 impl BerConformanceReason {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::MissingPadding,
         Self::DuplicatePadding,
         Self::DuplicateBer,
@@ -26,6 +27,7 @@ impl BerConformanceReason {
         Self::PaddingResized,
         Self::ShortPattern,
         Self::EmptyPadding,
+        Self::Type12Nonconformant,
     ];
 
     /// Stable counter label; never contains peer-supplied data.
@@ -40,6 +42,7 @@ impl BerConformanceReason {
             Self::PaddingResized => "padding_resized",
             Self::ShortPattern => "short_pattern",
             Self::EmptyPadding => "empty_padding",
+            Self::Type12Nonconformant => "type12_nonconformant",
         }
     }
 }
