@@ -303,7 +303,7 @@ fn type12_unsent_diagnostics_do_not_count() {
 fn type12_simultaneous_limits_count_once_and_remain_independent_of_ber() {
     for auth in [false, true] {
         for ipv6 in [false, true] {
-            let raw = chain(&[control(400, 3, 0), tlv(243, &[0; 8])]);
+            let raw = chain(&[control(400, 3, 0), tlv(15, &[0; 8])]);
             let mut tx = reflect(&raw, auth, ipv6, |ctx| {
                 ctx.reflected_control_max_count = 1;
                 ctx.reflected_control_min_interval_ns = 1001;

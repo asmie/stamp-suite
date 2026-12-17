@@ -122,17 +122,16 @@ UDP ports are recorded to help with diagnosis. A replay does not reuse them.
 ## Independent successor BER profile
 
 [`scripts/interop_ber.py`](../scripts/interop_ber.py) is a separate sender and
-reflector for `draft-ietf-bpm-stamp-ber-01`, written with only the Python
-standard library. It uses the agreed experimental outer Type 243 and pattern
-sub-TLV Type 241. Neither value is an IANA assignment. It imports no Rust code
-and no other peer implementation. Run it after each build, one at a time with
-the other live suites:
+reflector written with only the Python standard library. It uses the temporary
+IANA allocations from `draft-ietf-bpm-stamp-ber-02` (outer Type 15 and pattern
+sub-TLV Type 13). It imports no Rust code or other peer implementation.
+Run it separately from the other live suites after each build.
 
 ```sh
 python3 scripts/interop_ber.py --binary target/debug/stamp-suite --report /tmp/ber-interop.json
 ```
 
-The `successor-ber-v1` profile requires 60 cases: both address families ×
+The `successor-ber-v2` profile requires 60 cases: both address families ×
 three integrity profiles (open, keyed open, authenticated) × ten
 configurations. Each group of ten has the stateful and stateless reflector
 tests and eight sender tests (default or explicit five-byte pattern × baseline,

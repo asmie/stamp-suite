@@ -111,7 +111,7 @@ impl Peer {
         packet[timestamp + 10..timestamp + 12].copy_from_slice(&42u16.to_be_bytes());
         self.mode.seal(&mut packet);
         if ber {
-            packet.extend_from_slice(&[0x80, 243, 0, 8]);
+            packet.extend_from_slice(&[0x80, 15, 0, 8]);
             packet.extend_from_slice(&[0; 8]);
             self.mode.append_hmac_tlv(&mut packet);
             // Padding follows HMAC and is deliberately outside its coverage.
@@ -204,7 +204,7 @@ fn zero_checksum_framing_admission_preserves_session_state() {
         let _case = Case::new(format!("{mode:?}"));
         let peer = Peer::start_with_policies(mode, true, true);
         let mut malformed = vec![vec![0x80], vec![0x80, 250, 0, 2, 0]];
-        for (kind, prefix) in [(2, 4), (3, 4), (10, 0), (12, 8), (243, 8)] {
+        for (kind, prefix) in [(2, 4), (3, 4), (10, 0), (12, 8), (15, 8)] {
             for child in [&[0x80][..], &[0x80, 250, 0, 2, 0][..]] {
                 let mut bytes = vec![0x80, kind, 0, (prefix + child.len()) as u8];
                 bytes.resize(4 + prefix, 0);
@@ -229,7 +229,7 @@ fn zero_checksum_framing_admission_preserves_session_state() {
             // replies still work when the framing policy is enabled.
             let response = peer.exchange(&valid);
             let base = mode.base();
-            assert_eq!(&response[base..base + 4], &[0, 243, 0, 8]);
+            assert_eq!(&response[base..base + 4], &[0, 15, 0, 8]);
             mode.assert_sealed(&response);
             if mode.keyed() {
                 assert_eq!(
@@ -404,7 +404,7 @@ fn zero_checksum_padding_errors_survive_kernel_checks_and_preserve_hmac() {
         let base = mode.base();
         assert_eq!(
             &reply[base..base + 12],
-            &[0, 243, 0, 8, 0, 0, 0, 4, 0, 0, 0, 4]
+            &[0, 15, 0, 8, 0, 0, 0, 4, 0, 0, 0, 4]
         );
         assert_eq!(
             &reply[reply.len() - 8..],

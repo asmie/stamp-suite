@@ -383,8 +383,8 @@ fn live_route_mtu_changes_and_alternate_destinations() {
                     6,
                     &[
                         (
-                            243,
-                            vec![0, 0, 0, 0, 0, 0, 0, 0, 0x80, 241, 0, 4, 255, 0, 255, 0],
+                            15,
+                            vec![0, 0, 0, 0, 0, 0, 0, 0, 0x80, 13, 0, 4, 255, 0, 255, 0],
                         ),
                         (1, [0xFF, 0, 0xFF, 0].repeat(padding_size / 4)),
                     ],
@@ -397,11 +397,11 @@ fn live_route_mtu_changes_and_alternate_destinations() {
                         .filter(|&&kind| kind != 8)
                         .copied()
                         .collect::<Vec<_>>(),
-                    [243, 1]
+                    [15, 1]
                 );
                 for (kind, flags, value) in &ber {
                     match kind {
-                        243 => assert_eq!(*flags, 0x10, "trimmed BER metadata needs C"),
+                        15 => assert_eq!(*flags, 0x10, "trimmed BER metadata needs C"),
                         1 => {
                             assert!(
                                 !value.is_empty()
@@ -445,7 +445,7 @@ fn live_route_mtu_changes_and_alternate_destinations() {
                     };
                     let mut metadata = vec![0; 8];
                     if explicit {
-                        metadata.extend_from_slice(&[0x80, 241, 0, 5, 1, 2, 3, 4, 5]);
+                        metadata.extend_from_slice(&[0x80, 13, 0, 5, 1, 2, 3, 4, 5]);
                     }
                     let mut control = vec![0x05, 0xdc, 0, 3]; // 1500 bytes, 3 copies
                     control.extend_from_slice(&1_000_000u32.to_be_bytes());
@@ -456,7 +456,7 @@ fn live_route_mtu_changes_and_alternate_destinations() {
                         auth,
                         10 + u32::from(explicit),
                         &[
-                            (243, metadata),
+                            (15, metadata),
                             (12, control),
                             (1, pattern.repeat(repetitions)),
                         ],
@@ -468,7 +468,7 @@ fn live_route_mtu_changes_and_alternate_destinations() {
                     );
                     for (kind, flags, value) in reply {
                         match kind {
-                            243 => {
+                            15 => {
                                 assert_eq!(flags, 0x10, "resized BER needs C");
                                 assert_eq!(&value[..8], &[0; 8], "preserve measured counters");
                             }
@@ -576,7 +576,7 @@ fn sender_wire_tlvs(bytes: &[u8], mode: u8, seq: u32) -> Vec<(u8, Vec<u8>)> {
             assert!(mode == 1 || mode == 3);
             // BER leaves repairable padding outside HMAC coverage.
             if pos + 4 + size != bytes.len() {
-                assert!(tlvs.iter().any(|(kind, _)| *kind == 243));
+                assert!(tlvs.iter().any(|(kind, _)| *kind == 15));
                 let tail = &bytes[pos + 4 + size..];
                 assert_eq!(&tail[..2], &[0x80, 1]);
                 assert_eq!(
@@ -614,9 +614,9 @@ fn ber_reply(request: &[u8], mode: u8, tlvs: &[(u8, Vec<u8>)]) -> Vec<u8> {
     reply[seq..seq + 4].copy_from_slice(&request[..4]);
     reply[echo_err..echo_err + 2].copy_from_slice(&request[err..err + 2]);
     reply[ttl] = 64;
-    let mut metadata = tlvs.iter().find(|t| t.0 == 243).unwrap().1.clone();
+    let mut metadata = tlvs.iter().find(|t| t.0 == 15).unwrap().1.clone();
     metadata[8] = 0; // Recognize the explicit pattern sub-TLV.
-    reply.extend_from_slice(&[0, 243]);
+    reply.extend_from_slice(&[0, 15]);
     reply.extend_from_slice(&(metadata.len() as u16).to_be_bytes());
     reply.extend_from_slice(&metadata);
     if mode != 0 {

@@ -4,20 +4,6 @@
 //! On IANA assignment, update the constant, bump the minor version and
 //! record the wire change in CHANGELOG.md. See doc/conformance/README.md.
 
-// Top-level Types 240–242 carried draft-gandhi-ippm-stamp-ber-07 TLVs up to
-// release 1.0.x (pattern, count, maximum burst). They are retired: endpoints
-// treat them as unrecognized and answer with U. Do not reuse them for another
-// layout without a minor release.
-
-/// Residual BER in Padding, draft-ietf-bpm-stamp-ber-01 §4 (TBA1).
-/// Local experimental outer type; peers must agree on this revision/allocation.
-/// The retired outer Types 240–242 are never reinterpreted as this format.
-pub const RESIDUAL_BER_TLV_TYPE: u8 = 243;
-
-/// Bit Pattern in Padding sub-TLV, draft-ietf-bpm-stamp-ber-01 §4.1 (TBA2).
-/// This is in the separate sub-TLV registry, not the retired outer Type 241.
-pub const RESIDUAL_BER_PATTERN_SUBTLV_TYPE: u8 = 241;
-
 /// Reflected IPv6 Extension Header Data TLV
 /// (draft-ietf-ippm-stamp-ext-hdr-26 §§4.1, 4.2).
 /// Experimental Type 246 stands in for TBA1. Replace when IANA assigns it;

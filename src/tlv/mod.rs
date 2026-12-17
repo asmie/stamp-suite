@@ -29,10 +29,10 @@ pub use diagnostics::{TlvConformanceErrors, TlvConformanceReason};
 pub use framing::{check_tlv_framing, TlvFrames, TlvFramingError, TlvFramingErrorKind};
 
 // Trait
-pub use self::core::{RESIDUAL_BER_PATTERN_SUBTLV_TYPE, RESIDUAL_BER_TLV_TYPE};
 pub use traits::TypedTlv;
 
-// Successor BER value codec and endpoint allocations.
+// Residual BER value codec and endpoint allocations.
+pub use self::core::{RESIDUAL_BER_PATTERN_SUBTLV_TYPE, RESIDUAL_BER_TLV_TYPE};
 pub use residual_ber::{
     ResidualBerError, ResidualBerSubTlv, ResidualBerValue, RESIDUAL_BER_DEFAULT_PATTERN,
     RESIDUAL_BER_FIXED_VALUE_SIZE, RESIDUAL_BER_MIN_PATTERN_SIZE,

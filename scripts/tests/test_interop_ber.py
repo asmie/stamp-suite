@@ -39,7 +39,7 @@ class BerOracleChecks(unittest.TestCase):
         self.assertEqual(wire.bits(bytes.fromhex('8181'), bytes(4)), (4, 2))
 
     def test_framing_rejects_truncation_but_preserves_duplicates(self):
-        for data in (b'\x80', b'\x80\xf3\x00\x08\x00', wire.tlv(1, b'') + b'\x00'):
+        for data in (b'\x80', b'\x80\x0f\x00\x08\x00', wire.tlv(1, b'') + b'\x00'):
             with self.subTest(data=data.hex()), self.assertRaises(wire.WireError):
                 wire.fields(data)
         self.assertEqual(len(wire.fields(wire.tlv(1, b'') * 2)), 2)
@@ -122,6 +122,7 @@ class BerOracleChecks(unittest.TestCase):
             good = wire.encode_packet('auth', items)
             wire.verify_sender_request(good, 'auth', pattern, 60, explicit=explicit)
             for invalid in ([(128, wire.BER, wire.metadata(1))] + items[1:],
+                            [(128, 243, items[0][2])] + items[1:],
                             [(128, 241, bytes(4))] + items[1:], items + items[:1],
                             items[:1] + [(128, 1, bytes(60))]):
                 packet = wire.encode_packet('auth', invalid)

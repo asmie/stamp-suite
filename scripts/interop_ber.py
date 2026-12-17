@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VECTORS = ROOT / 'tests/fixtures/residual-ber/requests.json'
 KEY = bytes.fromhex('ab' * 16)  # public fixture key
 DEFAULT = bytes.fromhex('ff00ff00')
-BER, PATTERN = 243, 241  # local experimental allocations, not IANA assignments
+BER, PATTERN = 15, 13  # draft-ietf-bpm-stamp-ber-02 §§4, 4.1
 MODES = ('open', 'keyed', 'auth')
 
 
@@ -122,8 +122,9 @@ def make_vectors():
     add('opaque-after-m', [(128, BER, metadata() + short + opaque), (128, 1, pad)],
         [(0, BER, metadata() + tlv(PATTERN, b'\x01\x02\x03', 64) + opaque), (0, 1, pad)])
     legacy = [(128, 240, DEFAULT[:2]), (128, 241, bytes(4)), (128, 242, bytes(4))]
+    legacy.append((128, 243, bytes(8) + tlv(241, DEFAULT)))
     add('retired-legacy', legacy + [(128, 1, b'\x07' * 4)], legacy + [(0, 1, b'\x07' * 4)])
-    return dict(schema_version=1, profile='successor-ber-v1', source='draft-ietf-bpm-stamp-ber-01',
+    return dict(schema_version=1, profile='successor-ber-v2', source='draft-ietf-bpm-stamp-ber-02 §§4, 4.1 (codepoints)',
                 outer_type=BER, pattern_subtlv_type=PATTERN, vectors=result)
 
 

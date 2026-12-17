@@ -33,7 +33,7 @@ fn incomplete_extensions() -> Vec<Vec<u8>> {
     // Known child regions: Location, Timestamp Information, Return Path,
     // Reflected Control and Residual BER. Check both incomplete headers/values,
     // including error flags which must not bypass structural admission.
-    for (kind, prefix) in [(2, 4), (3, 4), (10, 0), (12, 8), (243, 8)] {
+    for (kind, prefix) in [(2, 4), (3, 4), (10, 0), (12, 8), (15, 8)] {
         for child in [&[0x80, 250][..], &[0x80, 250, 0, 2, 0][..]] {
             for flags in [0x80, 0x40, 0x20] {
                 let mut bytes = vec![flags, kind, 0, (prefix + child.len()) as u8];
@@ -126,7 +126,7 @@ fn framing_admission_keeps_complete_semantic_errors_and_opaque_values() {
             ..tests::test_ctx(0, 0)
         };
         for (extensions, expected_flag) in [
-            (vec![0x80, 243, 0, 7, 0, 0, 0, 0, 0, 0, 0], 0x40),
+            (vec![0x80, 15, 0, 7, 0, 0, 0, 0, 0, 0, 0], 0x40),
             (vec![0x80, 250, 0, 1, 0xff], 0x80),
             (vec![0x80, 1, 0, 1, 0xff], 0),
         ] {
@@ -167,7 +167,7 @@ fn framing_admission_keeps_complete_semantic_errors_and_opaque_values() {
             }
         }
         // Default behavior still returns the malformed frame; validation is opt-in.
-        let malformed = packet(mode, 0, &[0x80, 243, 0, 8, 0], &key);
+        let malformed = packet(mode, 0, &[0x80, 15, 0, 8, 0], &key);
         assert!(process_stamp_packet(
             &malformed,
             "127.0.0.1:4000".parse().unwrap(),

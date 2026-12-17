@@ -1311,7 +1311,7 @@ fn test_assemble_unauth_with_tlvs_marks_unknown() {
 
     // Create packet with unknown TLV type
     let mut original_data = sender_packet.to_bytes().to_vec();
-    let tlv = RawTlv::new(TlvType::Unknown(15), vec![0xBB; 4]);
+    let tlv = RawTlv::new(TlvType::Unknown(243), vec![0xBB; 4]);
     original_data.extend_from_slice(&tlv.to_bytes());
 
     let response = assemble_unauth_answer_with_tlvs(
@@ -1331,7 +1331,7 @@ fn test_assemble_unauth_with_tlvs_marks_unknown() {
     // Check U-flag is set (0x80, the most significant flags bit, RFC 8972 §4)
     // Byte 0: Flags (U=0x80), Byte 1: Type
     assert_eq!(response.data[44], 0x80); // U-flag set in flags byte
-    assert_eq!(response.data[45], 15); // Type 15 in type byte
+    assert_eq!(response.data[45], 243); // retired experimental BER type
     assert_eq!(response.data.len(), 44 + TLV_HEADER_SIZE + 4);
 }
 

@@ -90,8 +90,9 @@ Error Estimate multiplier or an invalid PTP nanoseconds value; see
   and steering are not implemented; SR-MPLS return paths receive U.
 - Three IETF drafts: reflected IP headers (draft-ietf-ippm-stamp-ext-hdr-26,
   Types 246/247), CoS and ECN (draft-ietf-bpm-stamp-cos-ecn-00) and residual
-  bit error rate (draft-ietf-bpm-stamp-ber-01). The header and BER TLVs use
-  experimental codepoints, so both peers must agree on them. On Linux, an
+  bit error rate (BER). BER uses the temporary IANA codepoints from
+  draft-ietf-bpm-stamp-ber-02 (Type 15 and pattern sub-TLV 13).
+  [Upgrade both BER peers together](doc/ber-migration.md). On Linux, an
   authenticated IPv4 BER sender can send checksum-zero requests with
   [`--zero-udp-checksum`](doc/usage.md#zero-checksum-ber-transmission).
 - Text, JSON lines and CSV output. Optional Prometheus metrics, SNMP AgentX
@@ -214,7 +215,7 @@ These can change in a minor release:
 
 - Extensions that follow IETF drafts: BER, CoS/ECN and reflected headers
   (Types 246/247). Their options, defaults and wire formats follow the draft
-  revision each release implements, and their codepoints are experimental.
+  revision each release implements. Codepoints may change as IANA assigns them.
 - The minimum supported Rust version.
 - The Rust library API, which is internal.
 

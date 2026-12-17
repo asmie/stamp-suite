@@ -133,7 +133,7 @@ stamp-suite reflector behaves that way with `--tlv-mode ignore`.
 | RFC 10052 | Reflected Test Packet Control TLV (Type 12): several or larger replies per test packet | [draft-asymmetrical-pkts](conformance/draft-asymmetrical-pkts.md) |
 | draft-ietf-ippm-stamp-ext-hdr-26 | Reflected IPv6 extension headers (Type 246) and fixed headers (Type 247) | [draft-stamp-ext-hdr](conformance/draft-stamp-ext-hdr.md) |
 | draft-ietf-bpm-stamp-cos-ecn-00 | CoS/ECN profile with admitted DSCP fallback, third-value C and RPE=01 capability reporting | [draft-stamp-cos-ecn](conformance/draft-stamp-cos-ecn.md) |
-| draft-ietf-bpm-stamp-ber-01 | Residual BER count/burst with nested pattern (experimental Type 243 / sub-TLV 241) | [matrix and evidence](conformance/draft-stamp-ber.md) |
+| draft-ietf-bpm-stamp-ber-02 §4 | Residual BER count/burst with nested pattern (temporary Type 15 / sub-TLV 13) | [matrix and evidence](conformance/draft-stamp-ber.md) |
 
 Types 240 to 251 are experimental codepoints, so both ends have to agree on
 what they mean. See [experimental codepoints](conformance/README.md#experimental-codepoints).

@@ -1,10 +1,9 @@
 # BER migration
 
-Since 1.1.0, both roles measure residual bit errors with
-[draft-ietf-bpm-stamp-ber-01](https://www.ietf.org/archive/id/draft-ietf-bpm-stamp-ber-01.txt)
-(2 November 2026). Releases up to 1.0.x used `draft-gandhi-ippm-stamp-ber-07`.
-The two wire formats are incompatible, so a 1.0.x peer and a 1.1.0 peer
-cannot measure BER against each other.
+Both endpoints now use the temporary IANA assignments from
+[draft-ietf-bpm-stamp-ber-02 §4](https://www.ietf.org/archive/id/draft-ietf-bpm-stamp-ber-02.txt#section-4).
+The wire numbers changed even though the count, burst and pattern fields have
+the same layout as in 1.1.x. Upgrade both endpoints to keep measuring BER.
 
 ## Upgrading
 
@@ -26,13 +25,12 @@ cannot measure BER against each other.
 |---|---|
 | gandhi -07 and ippm -00 | Separate top-level pattern, count and optional maximum-burst TLVs; two-byte default pattern. |
 | ippm -01 | One TLV with a four-byte count; optional pattern and maximum-burst sub-TLVs. Explicit patterns have a length divisible by four. |
-| bpm -01 (current) | One TLV with two fixed four-byte fields: count, then maximum burst. Optional pattern sub-TLV; its value needs at least four bytes. Default pattern is `FF00FF00`. |
+| bpm -01 (1.1.x) | One TLV with two fixed four-byte fields: count, then maximum burst. Optional pattern sub-TLV; its value needs at least four bytes. Default pattern is `FF00FF00`. |
+| bpm -02 wire numbers | Same fields as bpm -01. Type 15 replaces Type 243 and nested Type 13 replaces Type 241. |
 
-The BER TLV uses experimental Type 243, and its pattern sub-TLV uses
-experimental Type 241, until IANA assigns TBA1 and TBA2. Both peers must agree
-on these codepoints. They avoid the old Type 242 (which collided with
-Heartbeat) and Types 9 and 10, which RFC 9503 assigns. The allocations are
-listed in `src/tlv/experimental.rs` and the conformance inventory.
+The [IANA STAMP registries](https://www.iana.org/assignments/stamp-tlv-types)
+list both temporary allocations through 7 December 2027. Type 13 here
+belongs to the sub-TLV registry. The endpoint constants are in `src/tlv/core.rs`.
 
 The value is at least eight bytes and may contain any number of sub-TLVs, with
 at most one known pattern sub-TLV. A burst of zero with a nonzero count means
@@ -42,8 +40,8 @@ burst sample count.
 
 ## Old peers
 
-Nothing guesses the format from a TLV's length. A 1.1.0 endpoint answers the
-retired Types 240–242 with U. A peer that does not support Type 243 should
+Nothing guesses the format from a TLV's length. The reflector answers
+retired outer Types 240–243 with U. A peer that does not support Type 15 should
 answer with U too, and the sender then disables BER while delay and loss
 measurements continue. A reflector without TLV support, such as
 `--tlv-mode ignore`, returns the request's U flags unchanged and has the same

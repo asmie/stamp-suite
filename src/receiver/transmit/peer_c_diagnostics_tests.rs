@@ -18,7 +18,7 @@ fn container(kind: u8, children: &[u8], count: u16) -> Vec<u8> {
             fixed.extend(1000u32.to_be_bytes());
             fixed
         }
-        243 => vec![0; 8],
+        15 => vec![0; 8],
         _ => panic!("unknown layout"),
     };
     value.extend(children);
@@ -79,10 +79,10 @@ fn verify(bytes: &[u8], auth: bool) -> TlvList {
 fn preserved_peer_c_uses_known_layouts_and_preserves_failed_integrity_values() {
     for auth in [false, true] {
         for ipv6 in [false, true] {
-            for kind in [2, 3, 10, 12, 243] {
+            for kind in [2, 3, 10, 12, 15] {
                 for bad_mac in [false, true] {
                     let parent = container(kind, &child(TlvFlags::C, 239, &[1, 2, 3]), 1);
-                    let raw = if kind == 243 {
+                    let raw = if kind == 15 {
                         chain(&[parent, tlv(1, &[255, 0, 255, 0])])
                     } else {
                         parent
@@ -90,7 +90,7 @@ fn preserved_peer_c_uses_known_layouts_and_preserves_failed_integrity_values() {
                     let mut tx = reflect(&raw, auth, ipv6, bad_mac, |_| {});
                     // Return Path and successful BER processing normalize these
                     // child flags. Other paths retain the peer's C.
-                    let expected = bad_mac || !matches!(kind, 10 | 243);
+                    let expected = bad_mac || !matches!(kind, 10 | 15);
                     assert_eq!(
                         tx.response.tlv_conformance.contains(Reason::PeerCPreserved),
                         expected,
@@ -143,7 +143,7 @@ fn preserved_peer_c_uses_known_layouts_and_preserves_failed_integrity_values() {
 fn peer_c_observation_stops_at_incomplete_children_and_never_scans_values() {
     for auth in [false, true] {
         for ipv6 in [false, true] {
-            for kind in [2, 3, 10, 12, 243] {
+            for kind in [2, 3, 10, 12, 15] {
                 for (children, expected) in [
                     (child(0, 239, &child(TlvFlags::C, 238, &[])), false),
                     (vec![TlvFlags::C, 239, 255, 255, 0, 0], false),

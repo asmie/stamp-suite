@@ -7,8 +7,16 @@ use thiserror::Error;
 // `crate::tlv::core::…` import paths resolve.
 pub use super::experimental::{
     REFLECTED_CONTROL_SUBTLV_IPV6_EXT_HDR_CONTROL, REFLECTED_FIXED_HDR_TLV_TYPE,
-    REFLECTED_IPV6_EXT_HDR_TLV_TYPE, RESIDUAL_BER_PATTERN_SUBTLV_TYPE, RESIDUAL_BER_TLV_TYPE,
+    REFLECTED_IPV6_EXT_HDR_TLV_TYPE,
 };
+
+/// Residual BER in Padding, temporary IANA allocation (draft-ietf-bpm-stamp-ber-02 §4).
+/// Former experimental outer Types 240–243 remain unrecognized.
+pub const RESIDUAL_BER_TLV_TYPE: u8 = 15;
+
+/// Bit Pattern in Padding, temporary IANA allocation in the separate STAMP
+/// sub-TLV registry (draft-ietf-bpm-stamp-ber-02 §4.1).
+pub const RESIDUAL_BER_PATTERN_SUBTLV_TYPE: u8 = 13;
 
 /// TLV header size in bytes (1 byte flags, 1 byte type, 2 bytes length).
 pub const TLV_HEADER_SIZE: usize = 4;
@@ -260,7 +268,7 @@ pub enum TlvType {
     MicroSessionId = 11,
     /// Reflected Test Packet Control TLV (12) - RFC 10052 §3.
     ReflectedControl = 12,
-    /// Residual BER in Padding (experimental Type 243), BPM BER revision 01.
+    /// Residual BER in Padding (15), draft-ietf-bpm-stamp-ber-02 §4.
     ResidualBer = RESIDUAL_BER_TLV_TYPE,
     /// Reflected IPv6 Extension Header Data TLV (246) -
     /// draft-ietf-ippm-stamp-ext-hdr-26 §§4.1, 4.2. Reflects received IPv6
@@ -750,7 +758,8 @@ mod tests {
         assert_eq!(TlvType::from_byte(8), TlvType::Hmac);
         assert_eq!(TlvType::from_byte(9), TlvType::DestinationNodeAddress);
         assert_eq!(TlvType::from_byte(10), TlvType::ReturnPath);
-        assert_eq!(TlvType::from_byte(15), TlvType::Unknown(15));
+        assert_eq!(TlvType::from_byte(15), TlvType::ResidualBer);
+        assert_eq!(TlvType::from_byte(243), TlvType::Unknown(243));
         assert_eq!(TlvType::from_byte(200), TlvType::Unknown(200));
     }
 
@@ -761,6 +770,8 @@ mod tests {
         assert_eq!(TlvType::Hmac.to_byte(), 8);
         assert_eq!(TlvType::DestinationNodeAddress.to_byte(), 9);
         assert_eq!(TlvType::ReturnPath.to_byte(), 10);
+        assert_eq!(TlvType::ResidualBer.to_byte(), 15);
+        assert_eq!(RESIDUAL_BER_PATTERN_SUBTLV_TYPE, 13);
         assert_eq!(TlvType::Unknown(200).to_byte(), 200);
     }
 

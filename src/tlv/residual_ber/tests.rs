@@ -7,6 +7,8 @@ const VECTORS: &str = include_str!("../../../tests/fixtures/residual-ber/values.
 fn independent_successor_vectors_preserve_counters_patterns_and_opaque_sub_tlvs() {
     let vectors: serde_json::Value = serde_json::from_str(VECTORS).unwrap();
     let pattern_type = vectors["pattern_type"].as_u64().unwrap() as u8;
+    assert_eq!(vectors["outer_type"], TlvType::ResidualBer.to_byte());
+    assert_eq!(pattern_type, crate::tlv::RESIDUAL_BER_PATTERN_SUBTLV_TYPE);
     for vector in vectors["valid"].as_array().unwrap() {
         let bytes = hex::decode(vector["value_hex"].as_str().unwrap()).unwrap();
         let value = ResidualBerValue::decode_value(&bytes).unwrap();
@@ -66,23 +68,23 @@ fn independent_negative_vectors_distinguish_framing_and_pattern_errors() {
 
 #[test]
 fn requests_zero_counters_and_separate_pattern_absence_from_empty() {
-    let default = ResidualBerValue::request(240, None).unwrap();
+    let default = ResidualBerValue::request(13, None).unwrap();
     assert_eq!(default, ResidualBerValue::default());
-    assert_eq!(default.explicit_pattern(240).unwrap(), None);
+    assert_eq!(default.explicit_pattern(13).unwrap(), None);
     assert_eq!(RESIDUAL_BER_DEFAULT_PATTERN, [0xff, 0, 0xff, 0]);
     for size in 0..RESIDUAL_BER_MIN_PATTERN_SIZE {
         assert!(matches!(
-            ResidualBerValue::request(240, Some(&vec![0xaa; size])),
+            ResidualBerValue::request(13, Some(&vec![0xaa; size])),
             Err(ResidualBerError::ShortPattern { .. })
         ));
     }
-    // Revision 01 requires at least four bytes, not a multiple of four.
-    let explicit = ResidualBerValue::request(240, Some(&[1, 2, 3, 4, 5])).unwrap();
+    // A five-byte pattern is valid.
+    let explicit = ResidualBerValue::request(13, Some(&[1, 2, 3, 4, 5])).unwrap();
     assert_eq!(explicit.count, 0);
     assert_eq!(explicit.max_burst, 0);
     assert_eq!(explicit.sub_tlvs[0].flags, TlvFlags::U);
     assert_eq!(
-        explicit.explicit_pattern(240).unwrap(),
+        explicit.explicit_pattern(13).unwrap(),
         Some([1, 2, 3, 4, 5].as_slice())
     );
     assert_eq!(explicit.explicit_pattern(241).unwrap(), None);
@@ -141,13 +143,13 @@ fn draft_listed_peer_captures_are_older_than_the_successor_layout() {
 #[test]
 fn aggregate_length_limit_is_checked_before_writing() {
     let maximum_pattern = usize::from(u16::MAX) - RESIDUAL_BER_FIXED_VALUE_SIZE - TLV_HEADER_SIZE;
-    let mut value = ResidualBerValue::request(240, Some(&vec![0x55; maximum_pattern])).unwrap();
+    let mut value = ResidualBerValue::request(13, Some(&vec![0x55; maximum_pattern])).unwrap();
     let mut encoded = Vec::new();
     value.encode_value(&mut encoded).unwrap();
     assert_eq!(encoded.len(), usize::from(u16::MAX));
     assert_eq!(ResidualBerValue::decode_value(&encoded).unwrap(), value);
     assert_eq!(
-        ResidualBerValue::request(240, Some(&vec![0; maximum_pattern + 1])),
+        ResidualBerValue::request(13, Some(&vec![0; maximum_pattern + 1])),
         Err(ResidualBerError::ValueTooLong)
     );
     value.sub_tlvs[0].value.push(0);
@@ -186,7 +188,7 @@ proptest! {
     #[test]
     fn arbitrary_input_is_bounded_and_decodes_losslessly(bytes in prop::collection::vec(any::<u8>(), 0..4096)) {
         if let Ok(value) = ResidualBerValue::decode_value(&bytes) {
-            let _ = value.explicit_pattern(240);
+            let _ = value.explicit_pattern(13);
             let mut out = Vec::new();
             value.encode_value(&mut out).unwrap();
             prop_assert_eq!(out, bytes);

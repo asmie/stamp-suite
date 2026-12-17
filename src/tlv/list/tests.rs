@@ -800,7 +800,7 @@ fn test_apply_reflector_flags() {
     let mut list = TlvList::new();
     list.push(RawTlv::new(TlvType::ExtraPadding, vec![0; 4]))
         .unwrap();
-    list.push(RawTlv::new(TlvType::Unknown(15), vec![1, 2]))
+    list.push(RawTlv::new(TlvType::Unknown(243), vec![1, 2]))
         .unwrap();
     list.set_hmac(&key, &base_packet);
 

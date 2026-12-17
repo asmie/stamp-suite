@@ -5,6 +5,13 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ## [Unreleased]
 
+### Breaking changes
+
+- BER uses the temporary IANA assignments from draft-ietf-bpm-stamp-ber-02,
+  outer Type 15 and pattern sub-TLV Type 13. Upgrade both peers together.
+  A reflector returns U for the former experimental Type 243, so mixed
+  versions lose BER measurements. See [BER migration](doc/ber-migration.md).
+
 ## [1.1.0] - 2026-11-18
 
 ### Breaking changes

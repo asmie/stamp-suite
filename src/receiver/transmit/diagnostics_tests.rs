@@ -14,13 +14,13 @@ pub(super) fn chain(parts: &[Vec<u8>]) -> Vec<u8> {
 }
 
 fn cases() -> Vec<(&'static str, Vec<u8>, Vec<Reason>)> {
-    let ber = tlv(243, &[0; 8]);
+    let ber = tlv(15, &[0; 8]);
     let pad = tlv(1, &[0xff, 0, 0xff, 0]);
     let mut duplicate_pattern = vec![0; 8];
-    duplicate_pattern.extend(tlv(241, &[1, 2, 3, 4]));
-    duplicate_pattern.extend(tlv(241, &[1, 2, 3, 4]));
+    duplicate_pattern.extend(tlv(13, &[1, 2, 3, 4]));
+    duplicate_pattern.extend(tlv(13, &[1, 2, 3, 4]));
     let mut short_pattern = vec![0; 8];
-    short_pattern.extend(tlv(241, &[1, 2, 3]));
+    short_pattern.extend(tlv(13, &[1, 2, 3]));
     let mut unknown = vec![0; 8];
     unknown.extend(tlv(240, &[0; 4]));
     vec![
@@ -42,12 +42,12 @@ fn cases() -> Vec<(&'static str, Vec<u8>, Vec<Reason>)> {
         ),
         (
             "short value",
-            chain(&[tlv(243, &[0; 7]), pad.clone()]),
+            chain(&[tlv(15, &[0; 7]), pad.clone()]),
             vec![Reason::ShortBerValue],
         ),
         (
             "duplicate pattern",
-            chain(&[tlv(243, &duplicate_pattern), pad.clone()]),
+            chain(&[tlv(15, &duplicate_pattern), pad.clone()]),
             vec![Reason::DuplicatePattern],
         ),
         (
@@ -58,12 +58,12 @@ fn cases() -> Vec<(&'static str, Vec<u8>, Vec<Reason>)> {
         ("clean", chain(&[ber, pad.clone()]), vec![]),
         (
             "unknown nested",
-            chain(&[tlv(243, &unknown), pad.clone()]),
+            chain(&[tlv(15, &unknown), pad.clone()]),
             vec![],
         ),
         (
             "nested M only",
-            chain(&[tlv(243, &short_pattern), pad]),
+            chain(&[tlv(15, &short_pattern), pad]),
             vec![],
         ),
     ]
@@ -205,7 +205,7 @@ fn ber_reasons_match_reflected_c_flags_in_open_auth_ipv4_ipv6() {
 fn failed_suppressed_cancelled_and_integrity_failed_replies_do_not_count() {
     for auth in [false, true] {
         for ipv6 in [false, true] {
-            let raw = tlv(243, &[0; 8]);
+            let raw = tlv(15, &[0; 8]);
             let mut tx = reflect(&raw, auth, ipv6, false, false).unwrap();
             let counters = Arc::new(ReflectorCounters::new());
             assert!(tx
@@ -241,7 +241,7 @@ fn failed_suppressed_cancelled_and_integrity_failed_replies_do_not_count() {
 
 #[test]
 fn burst_copies_count_each_reason_once_per_successful_datagram() {
-    let raw = chain(&[tlv(243, &[0; 8]), tlv(243, &[0; 8])]);
+    let raw = chain(&[tlv(15, &[0; 8]), tlv(15, &[0; 8])]);
     let mut tx = reflect(&raw, false, false, false, false).unwrap();
     tx.remaining = 3;
     let counters = ReflectorCounters::new();
@@ -258,7 +258,7 @@ fn burst_copies_count_each_reason_once_per_successful_datagram() {
 fn mtu_retry_does_not_leak_failed_attempt_diagnostics() {
     for auth in [false, true] {
         for ipv6 in [false, true] {
-            let raw = chain(&[tlv(243, &[0; 8]), tlv(1, &[0; 1600])]);
+            let raw = chain(&[tlv(15, &[0; 8]), tlv(1, &[0; 1600])]);
             let mut tx = reflect(&raw, auth, ipv6, false, false).unwrap();
             // Require a route budget on every platform for this fake transport.
             tx.plan = Some(TransportPlan::new(
@@ -319,7 +319,7 @@ fn type12_resize_is_reported_and_opaque_echoes_are_not_classified() {
     for auth in [false, true] {
         for ipv6 in [false, true] {
             let raw = chain(&[
-                tlv(243, &[0; 8]),
+                tlv(15, &[0; 8]),
                 tlv(1, &[0; 8]),
                 tlv(12, &[0, 200, 0, 1, 0, 0, 3, 232, 0, 0, 0, 0]),
             ]);
@@ -363,7 +363,7 @@ fn type12_resize_is_reported_and_opaque_echoes_are_not_classified() {
     let mut ctx = super::super::tests::test_ctx(0, 0);
     ctx.tlv_mode = crate::configuration::TlvHandlingMode::Ignore;
     let mut data = vec![0; UNAUTH_BASE_SIZE];
-    data.extend_from_slice(&[0x10, 243, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0]);
+    data.extend_from_slice(&[0x10, 15, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0]);
     let response = super::super::process_stamp_packet(
         &data,
         "127.0.0.1:4000".parse().unwrap(),
@@ -529,7 +529,7 @@ fn prometheus_uses_only_fixed_reason_labels_and_honors_runtime_disable() {
 fn expired_rate_limited_and_partial_sends_do_not_count_ber_conditions() {
     for auth in [false, true] {
         for ipv6 in [false, true] {
-            let raw = tlv(243, &[0; 8]);
+            let raw = tlv(15, &[0; 8]);
             let counters = ReflectorCounters::new();
             let mut tx = reflect(&raw, auth, ipv6, false, false).unwrap();
             assert!(tx

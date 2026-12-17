@@ -1,6 +1,6 @@
-//! Value codec for draft-ietf-bpm-stamp-ber-01 §§4–4.1.
+//! Value codec for draft-ietf-bpm-stamp-ber-02 §§4–4.1.
 //!
-//! The endpoint adapter uses the documented experimental outer/sub-TLV types.
+//! The endpoint adapter uses the temporary IANA outer and sub-TLV types.
 //! Successful value decoding alone does not identify a peer's draft revision.
 //! Structural decoding preserves unknown sub-TLVs and their flag octets;
 //! endpoint code applies flag, HMAC and session-admission checks separately.

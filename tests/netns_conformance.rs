@@ -798,7 +798,7 @@ fn scenario_7_ber_onwire() {
         "Extra Padding carries the 0xFF00 pattern"
     );
 
-    // Reply: on a clean channel, the Bit Error Count TLV (Type 241) reads 0.
+    // Reply: on a clean channel, the bit error count in Type 15 reads 0.
     let reply = *replies(&pkts, port)
         .first()
         .expect("a reflected reply on the wire");

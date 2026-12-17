@@ -1,16 +1,16 @@
 {
   "schema_version": 1,
-  "profile": "successor-ber-v1",
-  "source": "draft-ietf-bpm-stamp-ber-01",
-  "outer_type": 243,
-  "pattern_subtlv_type": 241,
+  "profile": "successor-ber-v2",
+  "source": "draft-ietf-bpm-stamp-ber-02 \u00a7\u00a74, 4.1 (codepoints)",
+  "outer_type": 15,
+  "pattern_subtlv_type": 13,
   "vectors": [
     {
       "id": "clean-default",
       "request": [
         {
           "flags": 128,
-          "type": 243,
+          "type": 15,
           "value_hex": "0000000000000000"
         },
         {
@@ -22,7 +22,7 @@
       "expected": [
         {
           "flags": 0,
-          "type": 243,
+          "type": 15,
           "value_hex": "0000000000000000"
         },
         {
@@ -37,7 +37,7 @@
       "request": [
         {
           "flags": 128,
-          "type": 243,
+          "type": 15,
           "value_hex": "0000000000000000"
         },
         {
@@ -49,7 +49,7 @@
       "expected": [
         {
           "flags": 0,
-          "type": 243,
+          "type": 15,
           "value_hex": "0000000400000004"
         },
         {
@@ -64,8 +64,8 @@
       "request": [
         {
           "flags": 128,
-          "type": 243,
-          "value_hex": "000000000000000080f10004aa55aa55"
+          "type": 15,
+          "value_hex": "0000000000000000800d0004aa55aa55"
         },
         {
           "flags": 128,
@@ -76,8 +76,8 @@
       "expected": [
         {
           "flags": 0,
-          "type": 243,
-          "value_hex": "000000040000000400f10004aa55aa55"
+          "type": 15,
+          "value_hex": "0000000400000004000d0004aa55aa55"
         },
         {
           "flags": 0,
@@ -91,8 +91,8 @@
       "request": [
         {
           "flags": 128,
-          "type": 243,
-          "value_hex": "000000000000000080f10005aa55cc330f"
+          "type": 15,
+          "value_hex": "0000000000000000800d0005aa55cc330f"
         },
         {
           "flags": 128,
@@ -103,8 +103,8 @@
       "expected": [
         {
           "flags": 0,
-          "type": 243,
-          "value_hex": "000000040000000400f10005aa55cc330f"
+          "type": 15,
+          "value_hex": "0000000400000004000d0005aa55cc330f"
         },
         {
           "flags": 0,
@@ -118,7 +118,7 @@
       "request": [
         {
           "flags": 128,
-          "type": 243,
+          "type": 15,
           "value_hex": "0000000000000000b7f50003010203"
         },
         {
@@ -130,7 +130,7 @@
       "expected": [
         {
           "flags": 0,
-          "type": 243,
+          "type": 15,
           "value_hex": "000000000000000080f50003010203"
         },
         {
@@ -145,14 +145,14 @@
       "request": [
         {
           "flags": 128,
-          "type": 243,
+          "type": 15,
           "value_hex": "0000000000000000"
         }
       ],
       "expected": [
         {
           "flags": 16,
-          "type": 243,
+          "type": 15,
           "value_hex": "0000000000000000"
         }
       ]
@@ -162,7 +162,7 @@
       "request": [
         {
           "flags": 128,
-          "type": 243,
+          "type": 15,
           "value_hex": "0000000000000000"
         },
         {
@@ -179,7 +179,7 @@
       "expected": [
         {
           "flags": 16,
-          "type": 243,
+          "type": 15,
           "value_hex": "0000000000000000"
         },
         {
@@ -199,12 +199,12 @@
       "request": [
         {
           "flags": 128,
-          "type": 243,
+          "type": 15,
           "value_hex": "0000000000000000"
         },
         {
           "flags": 128,
-          "type": 243,
+          "type": 15,
           "value_hex": "0000000000000000"
         },
         {
@@ -216,12 +216,12 @@
       "expected": [
         {
           "flags": 16,
-          "type": 243,
+          "type": 15,
           "value_hex": "0000000000000000"
         },
         {
           "flags": 16,
-          "type": 243,
+          "type": 15,
           "value_hex": "0000000000000000"
         },
         {
@@ -236,8 +236,8 @@
       "request": [
         {
           "flags": 128,
-          "type": 243,
-          "value_hex": "000000000000000080f10004ff00ff0080f10004ff00ff00"
+          "type": 15,
+          "value_hex": "0000000000000000800d0004ff00ff00800d0004ff00ff00"
         },
         {
           "flags": 128,
@@ -248,8 +248,8 @@
       "expected": [
         {
           "flags": 16,
-          "type": 243,
-          "value_hex": "000000000000000000f10004ff00ff0000f10004ff00ff00"
+          "type": 15,
+          "value_hex": "0000000000000000000d0004ff00ff00000d0004ff00ff00"
         },
         {
           "flags": 0,
@@ -263,7 +263,7 @@
       "request": [
         {
           "flags": 128,
-          "type": 243,
+          "type": 15,
           "value_hex": "0000000000000000"
         },
         {
@@ -275,7 +275,7 @@
       "expected": [
         {
           "flags": 16,
-          "type": 243,
+          "type": 15,
           "value_hex": "0000000000000000"
         },
         {
@@ -290,7 +290,7 @@
       "request": [
         {
           "flags": 128,
-          "type": 243,
+          "type": 15,
           "value_hex": "00000000000000"
         },
         {
@@ -302,7 +302,7 @@
       "expected": [
         {
           "flags": 80,
-          "type": 243,
+          "type": 15,
           "value_hex": "00000000000000"
         },
         {
@@ -317,8 +317,8 @@
       "request": [
         {
           "flags": 128,
-          "type": 243,
-          "value_hex": "000000000000000080f10003010203"
+          "type": 15,
+          "value_hex": "0000000000000000800d0003010203"
         },
         {
           "flags": 128,
@@ -329,8 +329,8 @@
       "expected": [
         {
           "flags": 0,
-          "type": 243,
-          "value_hex": "000000000000000040f10003010203"
+          "type": 15,
+          "value_hex": "0000000000000000400d0003010203"
         },
         {
           "flags": 0,
@@ -344,8 +344,8 @@
       "request": [
         {
           "flags": 128,
-          "type": 243,
-          "value_hex": "000000000000000080f100040102"
+          "type": 15,
+          "value_hex": "0000000000000000800d00040102"
         },
         {
           "flags": 128,
@@ -356,8 +356,8 @@
       "expected": [
         {
           "flags": 64,
-          "type": 243,
-          "value_hex": "000000000000000040f100040102"
+          "type": 15,
+          "value_hex": "0000000000000000400d00040102"
         },
         {
           "flags": 128,
@@ -371,8 +371,8 @@
       "request": [
         {
           "flags": 128,
-          "type": 243,
-          "value_hex": "000000000000000080f1"
+          "type": 15,
+          "value_hex": "0000000000000000800d"
         },
         {
           "flags": 128,
@@ -383,8 +383,8 @@
       "expected": [
         {
           "flags": 64,
-          "type": 243,
-          "value_hex": "000000000000000080f1"
+          "type": 15,
+          "value_hex": "0000000000000000800d"
         },
         {
           "flags": 128,
@@ -398,8 +398,8 @@
       "request": [
         {
           "flags": 128,
-          "type": 243,
-          "value_hex": "000000000000000080f10004ff00ff0080f5000501"
+          "type": 15,
+          "value_hex": "0000000000000000800d0004ff00ff0080f5000501"
         },
         {
           "flags": 128,
@@ -410,8 +410,8 @@
       "expected": [
         {
           "flags": 64,
-          "type": 243,
-          "value_hex": "000000000000000000f10004ff00ff00c0f5000501"
+          "type": 15,
+          "value_hex": "0000000000000000000d0004ff00ff00c0f5000501"
         },
         {
           "flags": 128,
@@ -425,8 +425,8 @@
       "request": [
         {
           "flags": 128,
-          "type": 243,
-          "value_hex": "000000000000000080f10003010203b7f5000501"
+          "type": 15,
+          "value_hex": "0000000000000000800d0003010203b7f5000501"
         },
         {
           "flags": 128,
@@ -437,8 +437,8 @@
       "expected": [
         {
           "flags": 0,
-          "type": 243,
-          "value_hex": "000000000000000040f10003010203b7f5000501"
+          "type": 15,
+          "value_hex": "0000000000000000400d0003010203b7f5000501"
         },
         {
           "flags": 0,
@@ -467,6 +467,11 @@
         },
         {
           "flags": 128,
+          "type": 243,
+          "value_hex": "000000000000000080f10004ff00ff00"
+        },
+        {
+          "flags": 128,
           "type": 1,
           "value_hex": "07070707"
         }
@@ -486,6 +491,11 @@
           "flags": 128,
           "type": 242,
           "value_hex": "00000000"
+        },
+        {
+          "flags": 128,
+          "type": 243,
+          "value_hex": "000000000000000080f10004ff00ff00"
         },
         {
           "flags": 0,

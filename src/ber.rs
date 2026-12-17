@@ -917,7 +917,7 @@ mod tests {
                 assert!(result.is_none());
             }
         }
-        let list = edited_reply(|value| value.extend_from_slice(&[0, 241, 0, 4, 255, 0, 255, 0]));
+        let list = edited_reply(|value| value.extend_from_slice(&[0, 13, 0, 4, 255, 0, 255, 0]));
         assert!(observation(&list, true, &RESIDUAL_BER_DEFAULT_PATTERN, 4).is_none());
         for flags in [0, TlvFlags::U] {
             let list = edited_reply(|value| value.extend_from_slice(&[flags, 245, 0, 0]));

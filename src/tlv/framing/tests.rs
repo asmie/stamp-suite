@@ -1,7 +1,7 @@
 use super::*;
 use proptest::prelude::*;
 
-const CONTAINERS: [(u8, usize); 5] = [(2, 4), (3, 4), (10, 0), (12, 8), (243, 8)];
+const CONTAINERS: [(u8, usize); 5] = [(2, 4), (3, 4), (10, 0), (12, 8), (15, 8)];
 
 fn frame(kind: u8, value: &[u8]) -> Vec<u8> {
     let mut bytes = vec![0x80, kind];
@@ -134,8 +134,8 @@ fn framing_success_does_not_validate_semantic_lengths_or_integrity() {
     }
     // A short, but completely framed, BER pattern remains a semantic M case.
     let mut ber = vec![0; 8];
-    ber.extend_from_slice(&frame(241, &[1, 2, 3]));
-    assert_eq!(check_tlv_framing(&frame(243, &ber)), Ok(()));
+    ber.extend_from_slice(&frame(13, &[1, 2, 3]));
+    assert_eq!(check_tlv_framing(&frame(15, &ber)), Ok(()));
     // Duplicate/short HMAC values and illegal placement belong to integrity
     // policy. A framing-only checker cannot declare their digests valid.
     let bytes = [frame(8, &[0; 3]), frame(8, &[]), frame(250, &[1])].concat();

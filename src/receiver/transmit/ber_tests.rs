@@ -76,7 +76,7 @@ fn single_ber_reply_checks_mtu_preserves_patterns_and_resigns() {
                         );
                         let list = TlvList::parse(&data[base..]).unwrap();
                         let kinds: Vec<_> = list.iter().map(|tlv| tlv.tlv_type.to_byte()).collect();
-                        assert_eq!(&kinds[..2], &[243, 1]);
+                        assert_eq!(&kinds[..2], &[15, 1]);
                         for tlv in list.non_hmac_tlvs() {
                             if crate::ber::is_ber(tlv.tlv_type) {
                                 assert!(tlv.flags.conformant_reflected);
@@ -207,7 +207,7 @@ fn generated_hmac_after_malformed_ber_uses_actual_stateful_sequence() {
         let mut data = vec![0; base];
         // Complete framing, but BER's known value is short: M+C. Padding
         // follows the generated HMAC and is opaque after the M boundary.
-        data.extend_from_slice(&[0x50, 243, 0, 7]);
+        data.extend_from_slice(&[0x50, 15, 0, 7]);
         data.extend_from_slice(&[0; 7]);
         let at = data.len();
         let digest = key.compute_parts([&data[..4], &data[base..at]]);

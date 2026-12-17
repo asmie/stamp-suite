@@ -37,7 +37,7 @@ promise for the CLI, the configuration or the wire format.
 | `tlv/framing.rs` | Allocation-free framing inspection shared by the sender, the reflector and `--validate-tlv-framing`. |
 | `tlv/list/` | `TlvList`: parsing, ownership, HMAC placement and serialization; `processing.rs` holds the in-place reflector updates and `diagnostics.rs` the `peer_c_preserved` count. |
 | `tlv/diagnostics.rs` | `TlvConformanceReason`: the fixed reasons for C flags the reflector sets on Type 12, header, CoS and nested control TLVs. |
-| `tlv/residual_ber.rs` | Value codec for the Residual BER TLV and its pattern sub-TLV (draft-ietf-bpm-stamp-ber-01 §4). |
+| `tlv/residual_ber.rs` | Value codec for the Residual BER TLV and its pattern sub-TLV (draft-ietf-bpm-stamp-ber-02 §4). |
 | `tlv/traits.rs` | `TypedTlv` trait for conversion between `RawTlv` and typed values. |
 | `tlv/typed/` | One file per TLV type with its value layout. |
 | `crypto.rs` | HMAC-SHA-256 keys, key files and directories, base and TLV HMAC computation and verification. |
@@ -547,7 +547,7 @@ reject a session or it is being retired.
 | 10 | Return Path | Suppression, opt-in alternate address or SRv6; SR-MPLS unsupported |
 | 11 | Micro-session ID | Numeric validation; no physical LAG member association |
 | 12 | Reflected Test Packet Control | Opt-in asymmetric replies and address group filters |
-| 243 | Residual BER count, burst and optional nested pattern (sub-TLV 241) | Experimental; legacy outer Types 240–242 are retired |
+| 15 | Residual BER count, burst and optional nested pattern (sub-TLV 13) | Temporary IANA assignments |
 | 246, 247 | Reflected IPv6 extension and fixed header data | Experimental; pnet reflects both, nix on Linux reflects Type 246 and sets C on Type 247 |
 
 See [experimental codepoints](conformance/README.md#experimental-codepoints)
@@ -737,12 +737,12 @@ rest. `reply_queue_rejected` counts refused requests, and
 drop count goes up by one for each rejected request, and by one for each
 request whose remaining copies were cancelled.
 
-### Residual BER TLV (draft-ietf-bpm-stamp-ber-01)
+### Residual BER TLV
 
-Experimental outer Type 243 carries the error count and maximum burst in
-eight fixed bytes, followed by an optional pattern sub-TLV (experimental
-Type 241). Without the sub-TLV the pattern is `ff00ff00`. A pattern carried in
-the sub-TLV must be at least four bytes. The reflector checks the padding it received,
+Outer Type 15 carries the error count and maximum burst in
+eight fixed bytes, followed by an optional pattern sub-TLV (Type 13).
+Without the sub-TLV the pattern is `ff00ff00`. An explicit pattern must be at
+least four bytes. The reflector checks the padding it received,
 reports the forward errors, and repairs the padding for the reverse
 measurement. Missing or duplicate padding or BER TLVs, duplicate patterns and
 misalignment get C on the outer TLV. A short outer value gets M+C. A short
@@ -756,7 +756,7 @@ A U on the BER TLV, wherever it sits in the reply, makes the sender log one
 warning and stop requesting BER; delay and loss measurement carries on. This
 includes a reflector in `--tlv-mode ignore`, which also returns Extra Padding
 with U. A count with a zero burst can mean the burst is unavailable, and
-it is not recorded as a clean burst sample. Legacy Types 240–242 get U, and
+it is not recorded as a clean burst sample. Legacy Types 240–243 get U, and
 `--ber-omit-burst` is a migration error. See
 [migration and peer compatibility](ber-migration.md).
 

@@ -1358,10 +1358,9 @@ skipped. If the final output fails, the run stops with an error. See
 
 ## Residual bit error rate
 
-`--ber` uses the combined Residual BER in Padding TLV from
-`draft-ietf-bpm-stamp-ber-01`, with the experimental outer Type 243 and an
-optional pattern sub-TLV of Type 241. These are local allocations, so both
-peers must agree on them. The old outer Types 240–242 now get U. If a peer
+`--ber` uses the temporary IANA assignments from `draft-ietf-bpm-stamp-ber-02`
+for Residual BER in Padding (Type 15) and its optional pattern sub-TLV
+(Type 13). The retired outer Types 240–243 get U. If a peer
 returns U for the new TLV or one of its sub-TLVs, wherever it sits in the
 reply, the sender logs one warning, turns BER off and keeps measuring delay
 and loss. A reflector with `--tlv-mode ignore` returns the sender's U flags
@@ -1381,8 +1380,8 @@ with a zero burst field mean the burst length is unavailable: the error count
 is still usable, but burst statistics leave that sample out. Invalid parent or
 nested flags, failed integrity, wrong patterns or resized padding never produce
 a clean sample. See [measurement semantics](measurements.md#integrity-and-ber)
-and [migration details](ber-migration.md). This wire change came with release
-1.1.0 and does not work with the 1.0.x BER profile.
+and [migration details](ber-migration.md). Upgrade both endpoints when
+moving from 1.0.x or 1.1.x.
 
 ### Zero-checksum BER transmission
 

@@ -141,7 +141,7 @@ fn valid_base_keeps_malformed_and_integrity_error_tlv_responses() {
             let mut bytes = packet(auth, 0, 1, 1, &key);
             let base = bytes.len();
             let length = if invalid_digest { 8 } else { 7 };
-            bytes.extend_from_slice(&[0x80, 243, 0, length]);
+            bytes.extend_from_slice(&[0x80, 15, 0, length]);
             bytes.resize(bytes.len() + usize::from(length), 0);
             let mut covered = bytes[..4].to_vec();
             covered.extend_from_slice(&bytes[base..]);

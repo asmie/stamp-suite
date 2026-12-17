@@ -3042,7 +3042,7 @@ async fn test_ber_emits_one_successor_tlv_and_rejects_legacy_omit_flag() {
     assert!(types.contains(&TlvType::ExtraPadding));
     assert!(types
         .iter()
-        .all(|kind| ![240, 241, 242].contains(&kind.to_byte())));
+        .all(|kind| ![240, 241, 242, 243].contains(&kind.to_byte())));
     let conf = wire_test_config(0, &["--ber", "--ber-omit-burst"]);
     assert!(conf.validate().unwrap_err().to_string().contains("retired"));
 }

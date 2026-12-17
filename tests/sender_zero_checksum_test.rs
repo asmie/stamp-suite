@@ -141,11 +141,11 @@ fn check_request(request: &[u8], sequence: u32, ptp: bool, explicit: bool) -> Ve
     let actual = fields(request);
     assert_eq!(
         actual.iter().map(|field| field.0).collect::<Vec<_>>(),
-        [243, 8, 1]
+        [15, 8, 1]
     );
     let mut metadata = vec![0; 8];
     if explicit {
-        metadata.extend_from_slice(&[0x80, 241, 0, 5, 0xa5, 0x12, 0xf0, 0x0d, 0x33]);
+        metadata.extend_from_slice(&[0x80, 13, 0, 5, 0xa5, 0x12, 0xf0, 0x0d, 0x33]);
     }
     assert_eq!(actual[0].2, metadata);
     let covered = [&request[..4], &request[112..actual[1].1]].concat();
@@ -175,7 +175,7 @@ fn reply(request: &[u8], mut metadata: Vec<u8>, errors: u32) -> Vec<u8> {
     if metadata.len() > 8 {
         metadata[8] = 0;
     }
-    bytes.extend_from_slice(&[0, 243]);
+    bytes.extend_from_slice(&[0, 15]);
     bytes.extend_from_slice(&(metadata.len() as u16).to_be_bytes());
     bytes.extend_from_slice(&metadata);
     let digest = wire_hmac::digest(&KEY, &[&bytes[..4], &bytes[112..]].concat());

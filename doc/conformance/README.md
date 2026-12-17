@@ -92,26 +92,29 @@ compiles, is not evidence of runtime behavior.
 | CoS/ECN | ECN capability reporting from BPM revision 00 is implemented. RPE=01 says that marking is unavailable, including on Windows, and sender diagnostics recognize it. The DSCP fallback uses the received value only if policy admits it, and otherwise picks a third value that policy permits. An empty policy answers on DSCP 0 with RPD=01 and C. If the backend cannot enforce a restricted policy, the reflector sends no reply to the CoS request. For this profile, the frozen RFC 8972 text's unconditional fallback to DSCP2 is Partial. Consistency with RFC 3168 and RFC 9330 controllers is also Partial. Reverse feedback works on Linux and macOS. | [Successor changes](draft-stamp-cos-ecn.md#bpm-00-successor-changes), [empty policy](draft-stamp-cos-ecn.md#empty-policy) |
 | Platforms and hardware | There is no evidence yet from physical LAGs or NIC timestamps. macOS has software receive timestamps. The Windows checks run without a capture driver, so they show nothing about capture through one. A cross-build is not a native runtime test. | [Release procedures](../releasing.md), [hardware timestamps](../testing-hardware-timestamps.md) |
 
+## Temporary BER codepoints
+
+The [IANA STAMP registries](https://www.iana.org/assignments/stamp-tlv-types)
+list Type 15 for Residual BER in Padding and sub-TLV Type 13 for its pattern.
+Both allocations expire on 7 December 2027 unless renewed or made permanent.
+`src/tlv/core.rs` defines both numbers. The [BER matrix](draft-stamp-ber.md)
+tracks the remaining transition from revision 01 to 02.
+
+Requests using retired outer Types 240–243 get U. Type 242 collided with
+another implementation's Heartbeat TLV. The current TLV always carries
+the burst field, so `--ber-omit-burst` is a startup error. For details on
+Teaparty's incompatible layouts, see [BER migration](../ber-migration.md#interoperability).
+
 ## Experimental codepoints
 
-These codepoints are local allocations, defined in
-`src/tlv/experimental.rs`. IANA has not assigned them, so both peers must
-agree on what they mean.
+The reflected-header extensions still use local allocations defined in
+`src/tlv/experimental.rs`. Both peers must agree on their meaning.
 
 | Codepoint | Registry | Constant | Specification | Needs |
 |---|---|---|---|---|
-| Type 243 | STAMP TLV Types (Experimental, 240-251) | `RESIDUAL_BER_TLV_TYPE` | draft-ietf-bpm-stamp-ber-01 §4 | IANA allocation of TBA1; agreement with the peer |
-| Sub-TLV Type 241 (of Type 243) | STAMP Sub-TLV Types (Experimental, 240-251) | `RESIDUAL_BER_PATTERN_SUBTLV_TYPE` | draft-ietf-bpm-stamp-ber-01 §4.1 | IANA allocation of TBA2; agreement with the peer |
 | Type 246 | STAMP TLV Types (Experimental, 240-251) | `REFLECTED_IPV6_EXT_HDR_TLV_TYPE` | draft-ietf-ippm-stamp-ext-hdr-26 §4.1, §4.2 | IANA allocation of TBA1 |
 | Type 247 | STAMP TLV Types (Experimental, 240-251) | `REFLECTED_FIXED_HDR_TLV_TYPE` | draft-ietf-ippm-stamp-ext-hdr-26 §6.1, §6.2 | IANA allocation of TBA2 |
 | Sub-TLV Type 240 (of Type 12) | STAMP Sub-TLV Types (Experimental, 240-251) | `REFLECTED_CONTROL_SUBTLV_IPV6_EXT_HDR_CONTROL` | draft-ietf-ippm-stamp-ext-hdr-26 §5.1 | IANA allocation of TBA3 |
-
-The old outer Types 240–242 are retired, and requests that use them get U.
-Type 242 collided with another implementation's Heartbeat TLV. The successor
-TLV always carries the burst field, so `--ber-omit-burst` is a startup error.
-The BER matrix and the standards pin follow BPM revision 01. Teaparty's BER
-layouts are incompatible with this profile; see
-[BER migration](../ber-migration.md#interoperability).
 
 When a final allocation changes a codepoint on the wire, update its constant,
 note the change in `CHANGELOG.md`, and bump the minor version, as the

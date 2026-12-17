@@ -374,7 +374,7 @@ fn simultaneous_cos_nested_header_and_ber_reasons_count_each_successful_copy() {
                 control(&[tlv(240, &[]), tlv(240, &[])], 3),
                 tlv(4, &[186, 0, 0, 0]),
                 tlv(247, &[0; 20]),
-                tlv(243, &[0; 8]),
+                tlv(15, &[0; 8]),
             ]);
             let mut tx = reflect(&raw, auth, ipv6);
             let counters = ReflectorCounters::new();
@@ -478,7 +478,7 @@ fn structural_short_ber_c_is_counted_even_when_hmac_later_fails() {
             for len in [7, 8] {
                 for bad_hmac in [false, true] {
                     for successful in [false, true] {
-                        let raw = tlv(243, &vec![0; len]);
+                        let raw = tlv(15, &vec![0; len]);
                         let mut tx =
                             reflect_configured(&raw, auth, ipv6, bad_hmac, false, |_| {}).unwrap();
                         let original_digest =

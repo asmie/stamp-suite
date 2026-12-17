@@ -1075,9 +1075,9 @@ pub struct Configuration {
     )]
     pub max_sessions: u32,
 
-    /// Enable successor Residual BER in Padding (draft-ietf-bpm-stamp-ber-01).
-    /// Uses experimental outer Type 243 and optional pattern sub-TLV Type 241.
-    /// Both peers must agree on this format; legacy Types 240–242 are retired.
+    /// Enable Residual BER in Padding with the draft-ietf-bpm-stamp-ber-02 codepoints.
+    /// Uses outer Type 15 and optional pattern sub-TLV Type 13.
+    /// Upgrade both peers together. Experimental outer Types 240–243 are retired.
     /// Sender-side only; the reflector measures and repairs Extra Padding.
     #[clap(long, help_heading = "Bit Error Rate", hide_short_help = true)]
     pub ber: bool,

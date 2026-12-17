@@ -168,7 +168,7 @@ fn macos_ipv6_reflector_shapes_datagrams_and_restores_independent_policies() {
                 }
                 _ => {
                     assert!(cap - len < 5);
-                    assert_ne!(tlvs.iter().find(|t| t.0 == 243).unwrap().1 & TlvFlags::C, 0);
+                    assert_ne!(tlvs.iter().find(|t| t.0 == 15).unwrap().1 & TlvFlags::C, 0);
                     let padding = tlvs.iter().find(|t| t.0 == 1).unwrap().2;
                     assert_eq!(padding.len() % 5, 0);
                     for repeat in padding.chunks_exact(5) {

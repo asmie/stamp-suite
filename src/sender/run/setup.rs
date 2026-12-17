@@ -434,7 +434,7 @@ pub(super) fn static_tlvs(
         log::info!("Extra Padding TLV enabled ({bytes} value octets)");
     }
 
-    // BPM BER-01: one combined TLV and known-pattern Extra Padding.
+    // Send one combined BER TLV and known-pattern Extra Padding.
     let mut ber_pattern = None;
     if conf.ber {
         let pattern = crate::ber::parse_pattern(conf.ber_pattern.as_deref().unwrap_or("ff00ff00"))
@@ -453,7 +453,8 @@ pub(super) fn static_tlvs(
         .map_err(|e| crate::StartupError::config(format!("Invalid BER value: {e}")))?;
         extra_tlvs.push(value);
         log::info!(
-            "Residual BER enabled (experimental Type 243, padding_size={}, pattern={})",
+            "Residual BER enabled (Type {}, padding_size={}, pattern={})",
+            crate::tlv::RESIDUAL_BER_TLV_TYPE,
             conf.ber_padding_size,
             hex::encode(&pattern)
         );

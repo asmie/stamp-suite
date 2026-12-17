@@ -105,13 +105,13 @@ async fn measurement(ip: &str, auth: bool, unsupported: bool) {
                 .unwrap()
                 .data;
             if unsupported && i == 0 {
-                let count = offset(&reflected, base, 243);
+                let count = offset(&reflected, base, 15);
                 reflected[count] |= 0x80;
             }
             if !unsupported {
                 let padding = offset(&reflected, base, 1);
                 assert_eq!(&reflected[padding + 4..padding + 20], &[0xff, 0].repeat(8));
-                let count = offset(&reflected, base, 243);
+                let count = offset(&reflected, base, 15);
                 assert_eq!(reflected[count], 0);
                 assert_eq!(&reflected[count + 4..count + 8], &4u32.to_be_bytes());
                 // One independent reverse error; HMAC must remain valid.
@@ -250,9 +250,9 @@ fn reflector_reports_conformance_errors_and_repairs_both_serializations() {
     ] {
         let mut value = vec![0; 8];
         for _ in 0..patterns {
-            value.extend_from_slice(&[0x80, 241, 0, 4, 255, 0, 255, 0]);
+            value.extend_from_slice(&[0x80, 13, 0, 4, 255, 0, 255, 0]);
         }
-        let mut fields = vec![(243, value); bers];
+        let mut fields = vec![(15, value); bers];
         for _ in 0..pads {
             fields.push((1, vec![0; size]));
         }
@@ -262,7 +262,7 @@ fn reflector_reports_conformance_errors_and_repairs_both_serializations() {
             assert!(tlv.flags.conformant_reflected);
         }
     }
-    let reply = reflect_fields(&[(243, vec![0; 8]), (1, vec![0; 4])]);
+    let reply = reflect_fields(&[(15, vec![0; 8]), (1, vec![0; 4])]);
     assert_eq!(
         reply
             .iter()
@@ -294,14 +294,14 @@ fn reflect_fields(fields: &[(u8, Vec<u8>)]) -> TlvList {
 #[test]
 fn nested_unknown_and_short_patterns_preserve_values_and_stop_at_m() {
     let mut value = vec![0; 8];
-    value.extend_from_slice(&[0xf0, 245, 0, 3, 1, 2, 3, 0x80, 241, 0, 4, 255, 0, 255, 0]);
-    let reply = reflect_fields(&[(243, value), (1, vec![255, 0, 255, 0])]);
+    value.extend_from_slice(&[0xf0, 245, 0, 3, 1, 2, 3, 0x80, 13, 0, 4, 255, 0, 255, 0]);
+    let reply = reflect_fields(&[(15, value), (1, vec![255, 0, 255, 0])]);
     let value = &reply.non_hmac_tlvs()[0].value;
     assert_eq!(&value[8..15], &[0x80, 245, 0, 3, 1, 2, 3]);
     assert_eq!(value[15], 0);
     let mut short = vec![0; 8];
-    short.extend_from_slice(&[0x80, 241, 0, 3, 1, 2, 3, 0xb7, 245, 0, 0]);
-    let reply = reflect_fields(&[(243, short), (1, vec![7; 4])]);
+    short.extend_from_slice(&[0x80, 13, 0, 3, 1, 2, 3, 0xb7, 245, 0, 0]);
+    let reply = reflect_fields(&[(15, short), (1, vec![7; 4])]);
     assert_eq!(reply.non_hmac_tlvs()[0].value[8], 0x40);
     assert_eq!(
         reply.non_hmac_tlvs()[0].value[15],
@@ -313,13 +313,13 @@ fn nested_unknown_and_short_patterns_preserve_values_and_stop_at_m() {
 
 #[test]
 fn malformed_outer_and_nested_framing_preserve_the_outer_stop_boundary() {
-    let reply = reflect_fields(&[(243, vec![0; 7]), (4, vec![184, 0, 0, 0])]);
+    let reply = reflect_fields(&[(15, vec![0; 7]), (4, vec![184, 0, 0, 0])]);
     assert!(reply.non_hmac_tlvs()[0].is_malformed());
     assert!(reply.non_hmac_tlvs()[0].flags.conformant_reflected);
     assert!(reply.non_hmac_tlvs()[1].is_unrecognized());
     let mut truncated = vec![0; 8];
-    truncated.extend_from_slice(&[0x80, 241, 0, 4, 1, 2]);
-    let reply = reflect_fields(&[(243, truncated), (4, vec![184, 0, 0, 0]), (1, vec![0; 4])]);
+    truncated.extend_from_slice(&[0x80, 13, 0, 4, 1, 2]);
+    let reply = reflect_fields(&[(15, truncated), (4, vec![184, 0, 0, 0]), (1, vec![0; 4])]);
     assert!(reply.non_hmac_tlvs()[0].is_malformed());
     assert_eq!(reply.non_hmac_tlvs()[0].value[8], 0x40);
     assert!(reply.non_hmac_tlvs()[1].is_unrecognized());
@@ -332,21 +332,38 @@ fn retired_legacy_types_are_unknown_and_do_not_repair_padding() {
         (240, vec![255, 0]),
         (241, vec![0; 4]),
         (242, vec![0; 4]),
+        // Revision 01 used the same fixed fields with a nested Type 241.
+        (
+            243,
+            vec![0, 0, 0, 0, 0, 0, 0, 0, 0x80, 241, 0, 4, 1, 2, 3, 4],
+        ),
         (1, vec![7; 4]),
     ]);
     for tlv in reply.iter().filter(|t| t.tlv_type != TlvType::ExtraPadding) {
         assert!(tlv.is_unrecognized());
         assert!(!tlv.flags.conformant_reflected);
     }
-    assert_eq!(reply.non_hmac_tlvs()[3].value, [7; 4]);
+    assert_eq!(reply.non_hmac_tlvs()[4].value, [7; 4]);
+}
+
+#[test]
+fn retired_pattern_in_type_15_is_unrecognized_and_preserved() {
+    let mut value = vec![0; 8];
+    value.extend_from_slice(&[0x80, 241, 0, 4, 1, 2, 3, 4]);
+    let reply = reflect_fields(&[(15, value.clone()), (1, vec![255, 0, 255, 0])]);
+    let ber = &reply.non_hmac_tlvs()[0];
+    assert_eq!(ber.tlv_type, TlvType::ResidualBer);
+    assert!(!ber.is_unrecognized());
+    // The old pattern stays opaque with U set. The default matches the padding.
+    assert_eq!(ber.value, value);
 }
 
 #[test]
 fn invalid_hmac_does_not_rewrite_nested_flags_or_padding() {
     let mut value = vec![0; 8];
-    value.extend_from_slice(&[0xf0, 241, 0, 4, 255, 0, 255, 0]);
+    value.extend_from_slice(&[0xf0, 13, 0, 4, 255, 0, 255, 0]);
     let mut packet = vec![0; 44];
-    packet.extend_from_slice(&[0x80, 243, 0, 16]);
+    packet.extend_from_slice(&[0x80, 15, 0, 16]);
     packet.extend_from_slice(&value);
     packet.extend_from_slice(&[0x80, 1, 0, 4, 1, 2, 3, 4, 0x80, 8, 0, 16]);
     packet.extend_from_slice(&[0; 16]);
@@ -419,7 +436,7 @@ fn real_reflector_signs_repaired_ber_padding() {
             let list = TlvList::parse(&buf[base..len]).unwrap();
             assert!(list.verify_hmac(&key, &buf[..4], &buf[base..len]).is_ok());
             assert!(list.iter().all(|t| !t.is_integrity_failed()));
-            let count = offset(&buf[..len], base, 243);
+            let count = offset(&buf[..len], base, 15);
             assert_eq!(&buf[count + 4..count + 8], &2u32.to_be_bytes());
             let pad = offset(&buf[..len], base, 1);
             assert_eq!(&buf[pad + 4..len], &[0xff, 0].repeat(8));
@@ -430,11 +447,11 @@ fn real_reflector_signs_repaired_ber_padding() {
 
 #[test]
 fn successor_fixed_counters_and_nested_pattern_are_processed() {
-    // Independent wire bytes: outer Type 243, eight fixed bytes, then
-    // pattern sub-TLV Type 241 with a four-byte FF00FF00 value.
+    // Independent wire bytes: outer Type 15, eight fixed bytes, then
+    // pattern sub-TLV Type 13 with a four-byte FF00FF00 value.
     let mut packet = vec![0; 44];
     packet.extend_from_slice(&[
-        0x80, 243, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 241, 0, 4, 255, 0, 255, 0,
+        0x80, 15, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 13, 0, 4, 255, 0, 255, 0,
     ]);
     packet.extend_from_slice(&[0x80, 1, 0, 4, 0xfc, 0xc0, 255, 0]);
     let reply = process_stamp_packet(
@@ -445,7 +462,7 @@ fn successor_fixed_counters_and_nested_pattern_are_processed() {
         &make_ctx(),
     )
     .unwrap();
-    let at = offset(&reply.data, 44, 243);
+    let at = offset(&reply.data, 44, 15);
     assert_eq!(
         reply.data[at], 0,
         "successor BER must be recognized and conformant"
@@ -459,8 +476,8 @@ fn successor_fixed_counters_and_nested_pattern_are_processed() {
 #[test]
 fn nested_framing_keeps_the_acknowledged_prefix_and_opaque_remainder() {
     let mut value = vec![0; 8];
-    value.extend_from_slice(&[0x80, 241, 0, 4, 255, 0, 255, 0, 0x80, 245, 0, 5, 1]);
-    let reply = reflect_fields(&[(243, value), (1, vec![0; 4])]);
+    value.extend_from_slice(&[0x80, 13, 0, 4, 255, 0, 255, 0, 0x80, 245, 0, 5, 1]);
+    let reply = reflect_fields(&[(15, value), (1, vec![0; 4])]);
     let raw = &reply.non_hmac_tlvs()[0];
     assert!(raw.is_malformed());
     assert_eq!(
@@ -469,8 +486,8 @@ fn nested_framing_keeps_the_acknowledged_prefix_and_opaque_remainder() {
     );
     assert_eq!(raw.value[16], 0xc0, "unknown truncated child gets U+M");
     let mut value = vec![0; 8];
-    value.extend_from_slice(&[0x80, 241, 0, 3, 1, 2, 3, 0xb7, 245, 0, 5, 1]);
-    let reply = reflect_fields(&[(243, value), (1, vec![7; 4])]);
+    value.extend_from_slice(&[0x80, 13, 0, 3, 1, 2, 3, 0xb7, 245, 0, 5, 1]);
+    let reply = reflect_fields(&[(15, value), (1, vec![7; 4])]);
     let raw = &reply.non_hmac_tlvs()[0];
     assert!(
         !raw.is_malformed(),

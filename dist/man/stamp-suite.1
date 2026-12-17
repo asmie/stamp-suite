@@ -505,7 +505,7 @@ Reflector: send Return Address replies to the requested address (RFC 9503 §4.1.
 .SH "BIT ERROR RATE"
 .TP
 \fB\-\-ber\fR
-Enable successor Residual BER in Padding (draft\-ietf\-bpm\-stamp\-ber\-01). Uses experimental outer Type 243 and optional pattern sub\-TLV Type 241. Both peers must agree on this format; legacy Types 240–242 are retired. Sender\-side only; the reflector measures and repairs Extra Padding
+Enable Residual BER in Padding with the draft\-ietf\-bpm\-stamp\-ber\-02 codepoints. Uses outer Type 15 and optional pattern sub\-TLV Type 13. Upgrade both peers together. Experimental outer Types 240–243 are retired. Sender\-side only; the reflector measures and repairs Extra Padding
 .TP
 \fB\-\-zero\-udp\-checksum\fR
 Linux IPv4 sender: omit the UDP transmit checksum for authenticated BER. Requires \-\-ber and authenticated mode with TLV HMAC enabled. Replies use normal receive checksum validation. Open mode and IPv6 are unsupported
