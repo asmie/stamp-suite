@@ -762,6 +762,13 @@ to bit and packet error statistics. The burst measurement is unavailable.
 Legacy Types 240–243 get U, and `--ber-omit-burst` is a migration error. See
 [migration and peer compatibility](ber-migration.md).
 
+After reply admission, the sender uses the probe history to recover the
+original padding size and record the first valid forward BER result. For
+Type 12, the reflector sequence history also tracks whether a reverse
+sample has already been counted. These flags share the bounded histories
+used for delay and Follow-Up correlation. Each direction uses its own
+padding bit count. See [BER measurements](measurements.md#integrity-and-ber).
+
 A BER interval lasts `--ber-interval` × `--send-delay`. The length is fixed at
 startup and stays the same under ECN backoff. Thresholds are per million. Only
 a completed interval that goes above a threshold raises an alarm. Empty
@@ -782,9 +789,9 @@ own C and stops the burst. Standalone BER trimming keeps whole repetitions.
 Controlled fitting needs the mandatory fields and the padding header to fit.
 If they do not, the reply is dropped instead of being sent with a malformed
 TLV tail.
-Use symmetric replies for BER. UDP checksums and link CRC or FEC can discard
-corrupt packets before delivery, so this measures residual errors in
-delivered packets, not raw link BER.
+
+UDP checksums and link CRC or FEC can discard corrupt packets before
+delivery, so this measures residual errors in delivered packets.
 
 C flags set for BER, Type 12, header reflection, CoS and nested control
 reasons have fixed counters, and each reason is logged with its own throttle

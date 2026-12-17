@@ -14,6 +14,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Fixed
 
+- With Type 12, the sender now counts forward BER once per transmitted
+  probe and reverse BER once per distinct reflector sequence number.
+  A valid reply with empty or omitted padding can report forward BER.
 - The sender now disables BER when the peer marks Extra Padding as
   unrecognized. Delay and loss measurements continue. A missing or
   mismatched explicit pattern drops both BER results for that reply,

@@ -236,6 +236,7 @@ impl SenderRun {
         let ber = conf.ber.then(|| {
             BerCollector::new(
                 sent_pattern,
+                reflected_control_requested,
                 extra_tlvs
                     .iter()
                     .find(|t| t.tlv_type == TlvType::ExtraPadding)

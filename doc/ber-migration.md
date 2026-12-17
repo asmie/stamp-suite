@@ -85,11 +85,20 @@ one warning, reports `disabled_by_peer` and continues measuring delay and
 loss. It ignores U after a malformed TLV or BER sub-TLV because the peer
 can echo the original flags on unprocessed extensions.
 
-C alone, duplicate patterns or a changed padding size drop that reply's
-BER sample. When you set `--ber-pattern`, the peer must return the same
-pattern sub-TLV, even for `ff00ff00`. A missing or changed pattern makes
+C alone or duplicate patterns drop that reply's BER sample. A change
+in padding size also drops the sample for symmetric probes. When you set
+`--ber-pattern`, the peer must return the same pattern sub-TLV, even for
+`ff00ff00`. A missing or changed pattern makes
 both directions unavailable for that reply. The sender fits whole pattern
 repetitions to the route MTU after accounting for the BER TLV itself.
+
+With Type 12, the sender accepts a reply with resized, empty or omitted
+padding if the reflector acknowledges the control and reports no conformance
+error. It counts the first valid forward result once per probe and each
+valid reverse result once per reflector sequence number. Empty or omitted
+padding yields no reverse sample. The current stamp-suite reflector still
+sets C when it resizes or removes padding, so those replies remain excluded.
+See [measurement semantics](measurements.md#integrity-and-ber).
 
 ## Zero-checksum ingress boundary
 

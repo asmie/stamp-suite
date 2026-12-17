@@ -270,11 +270,28 @@ values also need a verified HMAC TLV. Missing, invalid or unverifiable
 metadata adds no directional sample, but the authenticated base reply is
 still counted. Without a key, these measurements are not authenticated.
 
-BER records one observation per probe, taken from the first accepted reply to
-a pending probe. Burst copies therefore do not count the forward bit errors
-again or inflate the reverse BER totals. The `ber` object holds the
-directional totals, intervals, alarms and omission counts. It is not a
-per-copy BER metric. See [BER history](statistics.md#memory-and-ber-history),
+With symmetric probes, BER uses the first accepted reply to a pending probe.
+With Reflected Test Packet Control (Type 12), the sender keeps two counts
+within the [reply history](#probes-reply-copies-and-duplicates).
+
+- **Forward** uses the first valid result for each transmitted probe. Its
+  denominator is the number of padding bits sent in that probe, even if a
+  later change in route MTU changes the padding size.
+- **Reverse** uses each distinct reflector sequence number once. A changed
+  send timestamp alone does not make a new BER sample. Each sample contributes
+  the actual number of returned padding bits.
+
+A recognized Type 12 reply can resize padding in whole pattern repetitions.
+Empty or omitted padding allows only a forward result. An impossible forward
+count or burst still permits a valid reverse result. C on Type 12 or BER
+excludes both results. A later valid copy can supply a missing result.
+For example, one probe with 16 padding bytes and three valid replies with
+8 padding bytes and distinct reflector sequences contributes 128 forward
+bits and 192 reverse bits. The top-level RTT count increases by one.
+
+The `ber` object holds directional totals, intervals, alarms and omission
+counts. An interval can have samples in just one direction.
+See [BER history](statistics.md#memory-and-ber-history),
 the [TLV reference](architecture.md#tlv-extensions-reference) and the
 [BER draft conformance](conformance/draft-stamp-ber.md).
 

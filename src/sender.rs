@@ -36,7 +36,7 @@ use std::{
 use tokio::net::UdpSocket;
 
 use crate::{
-    ber::{observation, BerCollector},
+    ber::BerCollector,
     clock_format::ClockFormat,
     configuration::{
         decode_selector, is_auth, Configuration, MalformedMode, TlvHmacMode, ZeroSsidAction,
@@ -241,7 +241,7 @@ pub fn fuzz_reply(
     for seq in 0..4u32 {
         let timestamp = generate_timestamp(ClockFormat::NTP);
         let probe = PendingPacket {
-            ber_padding: None,
+            ber_padding: Some(64),
             send_time: now,
             send_timestamp: timestamp,
             wire_timestamp,
@@ -251,6 +251,7 @@ pub fn fuzz_reply(
     }
     let mut ber = BerCollector::new(
         None,
+        true,
         64,
         Duration::from_secs(1),
         now,
@@ -335,7 +336,7 @@ fn process_response(
     // possible (before parsing) for the reverse one-way-delay computation.
     let sender_recv_ts = kernel_t4.unwrap_or_else(|| generate_timestamp(clock_source));
 
-    let mut ber_observation = None;
+    let mut ber_tlvs = None;
 
     // Parse the reply and, in extension mode, validate its TLVs. Lenient
     // parsing permits missing trailing fields, but admission still requires
@@ -422,19 +423,7 @@ fn process_response(
                 None
             };
 
-            if let Some(ber) = ctx.ber.as_ref() {
-                ber_observation = observation(
-                    &ext_packet.tlvs,
-                    telemetry
-                        .as_ref()
-                        .is_some_and(|t| t.hmac.permits_measurements()),
-                    ber.sent_pattern.as_deref(),
-                    ctx.pending
-                        .get(&seq_num)
-                        .and_then(|p| p.ber_padding)
-                        .unwrap_or(ber.summary.padding_bytes),
-                );
-            }
+            ber_tlvs = Some(ext_packet.tlvs);
 
             (
                 seq_num,
@@ -530,19 +519,7 @@ fn process_response(
             None
         };
 
-        if let Some(ber) = ctx.ber.as_ref() {
-            ber_observation = observation(
-                &ext_packet.tlvs,
-                telemetry
-                    .as_ref()
-                    .is_some_and(|t| t.hmac.permits_measurements()),
-                ber.sent_pattern.as_deref(),
-                ctx.pending
-                    .get(&base.sess_sender_seq_number)
-                    .and_then(|p| p.ber_padding)
-                    .unwrap_or(ber.summary.padding_bytes),
-            );
-        }
+        ber_tlvs = Some(ext_packet.tlvs);
 
         (
             base.sess_sender_seq_number,
@@ -666,6 +643,14 @@ fn process_response(
             follow: telemetry.as_ref().and_then(|t| t.follow_up),
             quality: ctx.local_error_estimate.map(|e| (e, remote_error)),
         });
+        if let (Some(ber), Some(tlvs)) = (ctx.ber.as_mut(), ber_tlvs) {
+            if ber.control_requested || ctx.pending.contains_key(&seq_num) {
+                let integrity_ok = telemetry
+                    .as_ref()
+                    .is_some_and(|t| t.hmac.permits_measurements());
+                measurements.record_ber(key, ber, &tlvs, integrity_ok, recv_time);
+            }
+        }
     }
 
     // Disarm Access Report retries on a usable echo (RFC 8972 §4.6).
@@ -705,9 +690,6 @@ fn process_response(
     }
 
     if let Some(pending_packet) = ctx.pending.remove(&seq_num) {
-        if let (Some(ber), Some(observation)) = (ctx.ber.as_mut(), ber_observation) {
-            ber.record(observation, recv_time);
-        }
         *ctx.latched_reflector_msid = next_reflector_msid;
         let rtt_ns = recv_time
             .duration_since(pending_packet.send_time)

@@ -1380,8 +1380,15 @@ fails validation.
 The BER fields in JSON, CSV and text output keep their names. Nonzero errors
 with a zero burst field mean the burst length is unavailable: the error count
 is still usable, but burst statistics leave that sample out. Invalid parent or
-nested flags, failed integrity, wrong patterns or resized padding never produce
-a clean sample. See [measurement semantics](measurements.md#integrity-and-ber)
+nested flags, failed integrity or wrong patterns exclude the sample.
+
+With `--reflected-control-count` above 1, the sender counts forward BER once
+per probe and reverse BER once per distinct reflector sequence number. Use
+a stateful reflector for distinct sequence numbers. A valid Type 12 reply
+can resize padding in whole repetitions or omit padding for a forward-only
+result. Replies with C remain excluded, including replies resized by the
+current stamp-suite reflector.
+See [measurement semantics](measurements.md#integrity-and-ber)
 and [migration details](ber-migration.md). Upgrade both endpoints when
 moving from 1.0.x or 1.1.x.
 

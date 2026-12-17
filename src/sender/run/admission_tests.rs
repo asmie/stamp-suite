@@ -4,15 +4,16 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 async fn open(ip: &str, auth: bool, limit: u32, clock: ClockFormat) -> (SenderRun, UdpSocket) {
-    open_ecn(ip, auth, limit, clock, 2).await
+    open_profile(ip, auth, limit, clock, 2, false).await
 }
 
-async fn open_ecn(
+async fn open_profile(
     ip: &str,
     auth: bool,
     limit: u32,
     clock: ClockFormat,
     ecn: u8,
+    ber: bool,
 ) -> (SenderRun, UdpSocket) {
     let peer = UdpSocket::bind((ip, 0)).await.unwrap();
     let mut conf = Configuration::parse_from([
@@ -45,6 +46,11 @@ async fn open_ecn(
         "abababababababababababababababab",
     ]);
     conf.max_pending_probes = limit;
+    if ber {
+        conf.ber = true;
+        conf.ber_padding_size = 16;
+        conf.reflected_control_length = if auth { 208 } else { 140 };
+    }
     conf.clock_source = clock;
     if auth {
         conf.auth_mode = crate::configuration::AuthMode::Authenticated;
@@ -69,6 +75,10 @@ fn sign(input: &[u8]) -> Vec<u8> {
 // Independent wire encoder, including valid base/TLV signatures for the stale
 // reply. Rejection must come from probe identity, not an unrelated HMAC error.
 fn reflected(request: &[u8], auth: bool, count: u32) -> Vec<u8> {
+    signed_reply(reply_fields(request, auth, count), auth)
+}
+
+fn reply_fields(request: &[u8], auth: bool, count: u32) -> Vec<u8> {
     let base = if auth { 112 } else { 44 };
     let mut bytes = vec![0; base];
     let (t3, error, t2, seq, t1, ttl) = if auth {
@@ -90,6 +100,11 @@ fn reflected(request: &[u8], auth: bool, count: u32) -> Vec<u8> {
     bytes.extend_from_slice(&count.to_be_bytes());
     bytes.extend_from_slice(&count.to_be_bytes());
     bytes.extend_from_slice(&count.to_be_bytes());
+    bytes
+}
+
+fn signed_reply(mut bytes: Vec<u8>, auth: bool) -> Vec<u8> {
+    let base = if auth { 112 } else { 44 };
     let mut covered = bytes[..4].to_vec();
     covered.extend_from_slice(&bytes[base..]);
     bytes.extend_from_slice(&[0, 8, 0, 16]);
@@ -227,6 +242,116 @@ async fn retained_late_and_additional_copies_require_the_original_echo() {
     }
 }
 
+// Type 12 and BER metadata are signed. Only the returned padding follows
+// the TLV HMAC. The forward count exceeds the size of the short reply.
+fn ber_copy(request: &[u8], auth: bool, seq: u32, t3: u8, padding: Option<&[u8]>) -> Vec<u8> {
+    let mut bytes = reply_fields(request, auth, 1);
+    bytes[..4].copy_from_slice(&seq.to_be_bytes());
+    bytes[if auth { 23 } else { 11 }] = t3;
+    let length = if auth { 208 } else { 140 };
+    bytes.extend_from_slice(&[0, 12, 0, 12, 0, length, 0, 3, 0, 15, 66, 64, 0, 0, 0, 0]);
+    bytes.extend_from_slice(&[0, 15, 0, 8, 0, 0, 0, 72, 0, 0, 0, 4]);
+    let mut bytes = signed_reply(bytes, auth);
+    if let Some(pad) = padding {
+        bytes.extend_from_slice(&[0, 1, 0, pad.len() as u8]);
+        bytes.extend_from_slice(pad);
+    }
+    bytes
+}
+
+#[tokio::test]
+async fn type12_ber_counts_one_forward_and_unique_reverse_sequences() {
+    for ip in ["127.0.0.1", "::1"] {
+        for auth in [false, true] {
+            let (mut sender, peer) = open_profile(ip, auth, 2, ClockFormat::NTP, 2, true).await;
+            let request = probe(&mut sender, &peer).await;
+            let first = ber_copy(&request, auth, 100, 1, Some(&[0xfe, 0, 0xff, 0]));
+            receive(&mut sender, &first);
+            receive(&mut sender, &first); // exact duplicate
+
+            // A different T3 is a distinct delay observation but the same BER copy.
+            receive(
+                &mut sender,
+                &ber_copy(&request, auth, 100, 2, Some(&[0; 4])),
+            );
+            // A reordered copy with a different reflector sequence counts.
+            let pad = [0xff, 0, 0xff, 0, 0xff, 0, 0xff, 3];
+            receive(&mut sender, &ber_copy(&request, auth, 99, 3, Some(&pad)));
+
+            let stats = &sender.ber.as_ref().unwrap().summary;
+            assert_eq!(stats.forward.packets_received, 1);
+            assert_eq!(stats.forward.padding_bits, 128);
+            assert_eq!(stats.forward.bit_errors, 72);
+            assert_eq!(stats.reverse.packets_received, 2);
+            assert_eq!(stats.reverse.padding_bits, 96);
+            assert_eq!(stats.reverse.bit_errors, 3);
+            assert_eq!(stats.reverse.max_burst_bits, Some(2));
+            assert_eq!(stats.reverse.bit_error_ratio, Some(3.0 / 96.0));
+            assert_eq!(sender.packets_received, 1);
+            let delay = sender.measurements.snapshot();
+            assert_eq!(delay.unique_replies, 3);
+            assert_eq!(delay.duplicate_replies, 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn type12_ber_reused_sender_sequence_requires_the_new_wire_timestamp() {
+    let (mut sender, peer) = open_profile("127.0.0.1", true, 2, ClockFormat::NTP, 2, true).await;
+    let pad = [0xff, 0, 0xff, 0];
+    let old = probe(&mut sender, &peer).await;
+    receive(&mut sender, &ber_copy(&old, true, 99, 1, Some(&pad)));
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    let new = probe(&mut sender, &peer).await;
+    assert_eq!(old[..4], new[..4]);
+    assert_ne!(old[16..24], new[16..24]);
+
+    // A delayed copy of the old probe must not consume either new sample.
+    receive(&mut sender, &ber_copy(&old, true, 100, 2, Some(&[0; 4])));
+    assert_eq!(sender.measurements.snapshot().mismatched_replies, 1);
+    receive(&mut sender, &ber_copy(&new, true, 100, 3, Some(&pad)));
+    let stats = &sender.ber.as_ref().unwrap().summary;
+    assert_eq!(stats.forward.packets_received, 2);
+    assert_eq!(stats.reverse.packets_received, 2);
+    assert_eq!(stats.reverse.bit_errors, 0);
+}
+
+#[tokio::test]
+async fn type12_ber_retains_original_size_after_an_unusable_first_copy() {
+    for auth in [false, true] {
+        let (mut sender, peer) =
+            open_profile("127.0.0.1", auth, 2, ClockFormat::NTP, 2, true).await;
+        // Without required MSID, failed TLV integrity excludes BER but
+        // still admits the authenticated base for delay measurements.
+        Arc::make_mut(&mut sender.conf).micro_session_id = None;
+        let request = probe(&mut sender, &peer).await;
+        let mut bad = ber_copy(&request, auth, 99, 1, None);
+        *bad.last_mut().unwrap() ^= 1; // corrupt the TLV HMAC
+        receive(&mut sender, &bad);
+        assert!(sender.pending.is_empty());
+        let stats = &sender.ber.as_ref().unwrap().summary;
+        assert_eq!(stats.forward.packets_received, 0);
+        assert_eq!(stats.reverse.packets_received, 0);
+
+        // A later probe's smaller MTU budget must not invalidate 72/128.
+        sender.ber.as_mut().unwrap().summary.padding_bytes = 4;
+        receive(&mut sender, &ber_copy(&request, auth, 100, 2, None));
+        let stats = &sender.ber.as_ref().unwrap().summary;
+        assert_eq!(stats.forward.padding_bits, 128);
+        assert_eq!(stats.reverse.packets_received, 0);
+
+        receive(
+            &mut sender,
+            &ber_copy(&request, auth, 101, 3, Some(&[0xff, 0, 0xff, 0])),
+        );
+        let stats = &sender.ber.as_ref().unwrap().summary;
+        assert_eq!(stats.forward.packets_received, 1);
+        assert_eq!(stats.reverse.packets_received, 1);
+        assert_eq!(stats.reverse.padding_bits, 32);
+        assert_eq!(sender.packets_received, 1);
+    }
+}
+
 #[tokio::test]
 async fn short_replies_need_full_echo_but_may_omit_trailing_fields() {
     for ip in ["127.0.0.1", "::1"] {
@@ -347,7 +472,8 @@ async fn ecn_reporting_receives_ip_metadata_for_all_requested_codepoints() {
     for ip in ["127.0.0.1", "::1"] {
         for auth in [false, true] {
             for ecn in 0..4 {
-                let (mut sender, peer) = open_ecn(ip, auth, 2, ClockFormat::NTP, ecn).await;
+                let (mut sender, peer) =
+                    open_profile(ip, auth, 2, ClockFormat::NTP, ecn, false).await;
                 assert_eq!(sender.congestion.is_some(), matches!(ecn, 1 | 2));
                 assert_eq!(
                     sender
@@ -405,7 +531,7 @@ async fn ecn_directional_reports_pair_signed_cos_with_received_ip_markings() {
             for requested in 0..4u8 {
                 for observed in 0..4u8 {
                     let (mut sender, peer) =
-                        open_ecn(ip, auth, 2, ClockFormat::NTP, requested).await;
+                        open_profile(ip, auth, 2, ClockFormat::NTP, requested, false).await;
                     let request = probe(&mut sender, &peer).await;
                     let mut bytes = reflected(&request, auth, 1);
                     let base = if auth { 112 } else { 44 };

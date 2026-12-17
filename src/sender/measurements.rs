@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::PendingPacket;
 use crate::{
+    ber::{observation, BerCollector, Observation},
     clock_format::ClockFormat,
     error_estimate::ErrorEstimate,
     stats::ClockQuality,
@@ -141,6 +142,7 @@ struct Probe {
     packet: PendingPacket,
     ordinal: Option<u32>,
     answered: bool,
+    ber_forward_recorded: bool,
     replies: u16,
 }
 #[derive(Clone, Copy)]
@@ -152,6 +154,7 @@ struct ReplyRecord {
 }
 struct Correlation {
     corrected: bool,
+    ber_reverse_recorded: bool,
     count: usize,
     unique: Option<ReplyRecord>,
 }
@@ -347,6 +350,7 @@ impl Measurements {
                 packet,
                 ordinal,
                 answered: false,
+                ber_forward_recorded: false,
                 replies: 0,
             },
         );
@@ -512,12 +516,64 @@ impl Measurements {
             })
             .or_insert(Correlation {
                 corrected: false,
+                ber_reverse_recorded: false,
                 count: 1,
                 // Echoed sequence numbers cannot identify one copy of a
                 // requested stateless burst, even before other copies arrive.
                 unique: (!(self.copies > 1 && key.sender == key.reflector)).then_some(record),
             });
     }
+
+    /// Called after accept and observe. Reuse the bounded probe and reply
+    /// history so a copy can arrive after the pending slot was released.
+    pub(super) fn record_ber(
+        &mut self,
+        key: ReplyKey,
+        ber: &mut BerCollector,
+        tlvs: &crate::tlv::TlvList,
+        integrity_ok: bool,
+        now: std::time::Instant,
+    ) {
+        if ber.summary.disabled_by_peer {
+            return;
+        }
+        let Some(probe) = self.probes.get_mut(&key.sender) else {
+            return;
+        };
+        // A later probe can have a different padding budget after an MTU change.
+        let Some(sent_padding) = probe.packet.ber_padding else {
+            return;
+        };
+        let Some(mut result) = observation(
+            tlvs,
+            integrity_ok,
+            ber.sent_pattern.as_deref(),
+            sent_padding,
+            ber.control_requested,
+        ) else {
+            return;
+        };
+        if let Observation::Sample { forward, reverse } = &mut result {
+            // The first valid forward result belongs to this transmitted probe.
+            // T3 can differ across stateless copies with the same reflector
+            // sequence, but those copies still provide only one reverse sample.
+            if probe.ber_forward_recorded {
+                *forward = None;
+            }
+            probe.ber_forward_recorded |= forward.is_some();
+            if ber.control_requested {
+                let Some(reply) = self.correlations.get_mut(&key.reflector) else {
+                    return;
+                };
+                if reply.ber_reverse_recorded {
+                    *reverse = None;
+                }
+                reply.ber_reverse_recorded |= reverse.is_some();
+            }
+        }
+        ber.record(result, now);
+    }
+
     pub(super) fn snapshot(&self) -> MeasurementSummary {
         let mut summary = self.summary.clone();
         if let Some(m) = self.monitor.as_ref() {
