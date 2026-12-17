@@ -12,6 +12,13 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
   A reflector returns U for the former experimental Type 243, so mixed
   versions lose BER measurements. See [BER migration](doc/ber-migration.md).
 
+### Fixed
+
+- The reflector now flags empty BER request padding and patterns shorter
+  than four bytes with C on the BER TLV. A short pattern also gets M on
+  the sub-TLV and stops processing of later extensions. The new
+  `empty_padding` and `short_pattern` counters identify these failures.
+
 ## [1.1.0] - 2026-11-18
 
 ### Breaking changes

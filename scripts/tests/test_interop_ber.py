@@ -25,8 +25,8 @@ class BerOracleChecks(unittest.TestCase):
 
     def test_frozen_vectors_and_distinct_case_matrix(self):
         self.assertEqual(json.loads(wire.VECTORS.read_text()), wire.make_vectors())
-        self.assertEqual(len(self.vectors), 17)
-        self.assertEqual(len({v['id'] for v in self.vectors}), 17)
+        self.assertIn('empty-padding', {v['id'] for v in self.vectors})
+        self.assertEqual(len({v['id'] for v in self.vectors}), 18)
         cases = list(wire.configurations())
         self.assertEqual(len(cases), 60)
         self.assertEqual(len({json.dumps(c, sort_keys=True) for c in cases}), 60)
@@ -54,8 +54,8 @@ class BerOracleChecks(unittest.TestCase):
     def test_all_recorded_reflector_vectors_and_failure_echoes(self):
         self.assertEqual(len(self.observed['reflectors']), 12)
         for case in self.observed['reflectors']:
-            self.assertEqual(len(case['replies']), 17)
-            for index in range(17):
+            self.assertEqual(len(case['replies']), len(self.vectors))
+            for index in range(len(self.vectors)):
                 with self.subTest(case=case['mode'], ip=case['ip'], stateful=case['stateful'], index=index):
                     wire.verify_reflector_reply(**self.arguments(case, index))
             if case['mode'] != 'open':
@@ -64,7 +64,7 @@ class BerOracleChecks(unittest.TestCase):
                 expected = [(32, t, v) for _, t, v, _ in wire.fields(sent, 112 if case['mode'] == 'auth' else 44)
                             if t != 8]
                 wire.verify_reflector_reply(bytes.fromhex(echo['reply']), sent, case['mode'], expected,
-                                            17 if case['stateful'] else None, failure_echo=True)
+                                            len(self.vectors) if case['stateful'] else None, failure_echo=True)
 
     def authenticated(self):
         case = next(c for c in self.observed['reflectors'] if c['mode'] == 'auth' and c['stateful'])
@@ -112,7 +112,7 @@ class BerOracleChecks(unittest.TestCase):
             changed = bytearray(reply)
             changed[offset] ^= 1
             with self.subTest(offset=offset), self.assertRaises(wire.WireError):
-                wire.verify_reflector_reply(bytes(changed), sent, 'auth', expected, 17, failure_echo=True)
+                wire.verify_reflector_reply(bytes(changed), sent, 'auth', expected, len(self.vectors), failure_echo=True)
 
     def test_sender_request_contract_rejects_wrong_counters_pattern_and_legacy(self):
         for explicit in (False, True):

@@ -55,16 +55,17 @@ The reflector checks BER before the other TLV updates, after base and TLV
 HMAC verification and session admission:
 
 - A BER value shorter than eight bytes gets M and C.
-- A short known pattern sub-TLV gets M on that sub-TLV. Processing stops at a
-  malformed boundary and the rest is echoed unchanged; it is never replaced
-  by the default pattern.
+- A pattern shorter than four bytes gets M on the sub-TLV and C on the
+  BER TLV. Later child bytes stay opaque. Later extension TLVs get U and
+  retain their values. The reflector still signs the reply when required.
 - Unknown sub-TLVs get U and keep their values.
-- Missing or duplicate padding, duplicate BER or pattern TLVs, and padding
-  that is not a whole number of patterns get C on the BER TLV.
+- Missing, empty, duplicate or misaligned request padding gets C on the BER
+  TLV. Duplicate BER TLVs and duplicate pattern sub-TLVs also trigger C.
 - Values that failed HMAC verification, and their padding, are echoed
   unchanged.
 
-Padding is repaired and the reply is signed after all other changes.
+The reflector skips measurement and padding repair for invalid BER requests.
+Valid requests receive repaired padding. Signing follows all reply changes.
 
 When a reply must shrink to fit the route MTU, the reflector first removes
 optional reflected-header TLVs and then shortens BER padding. A Type 12 reply
@@ -148,15 +149,16 @@ reasons, so a failed trimmed attempt does not label a later untrimmed reply.
 | `duplicate_ber` | More than one BER TLV is present. |
 | `short_ber_value` | Recognized BER value is shorter than eight bytes (M+C), including when a later HMAC failure adds I. |
 | `duplicate_pattern` | More than one known pattern sub-TLV is encountered. |
+| `short_pattern` | The pattern sub-TLV declares fewer than four bytes. |
+| `empty_padding` | An Extra Padding TLV in the request has no value bytes. |
 | `padding_misaligned` | Padding length is not a whole number of patterns. |
 | `padding_resized` | Local Type 12 or MTU shaping changes the BER denominator. |
 
 One datagram can raise several reasons, but the same reason counts once.
-Validation still stops where it did before, so these counts are not a complete
-diagnosis of an invalid packet. Errors that carry only M on a sub-TLV add no
-reason. A C flag copied from the peer in a known container is counted
-separately as `peer_c_preserved`; it never admits a BER sample or implies a
-local fault.
+Validation stops at the first malformed child, so additional problems in the
+unprocessed values may go unreported. A C flag copied from the peer in a
+known container counts separately as `peer_c_preserved`. It never admits a
+BER sample or implies a local fault.
 
 Counts are lifetime totals for the reflector, kept across session expiry, under
 `counters.ber_conformance` in [control status](control-plane.md#status).

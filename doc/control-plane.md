@@ -91,7 +91,9 @@ instead of being ignored.
       "short_ber_value": 0,
       "duplicate_pattern": 0,
       "padding_misaligned": 0,
-      "padding_resized": 0
+      "padding_resized": 0,
+      "short_pattern": 0,
+      "empty_padding": 0
     },
     "tlv_conformance": {
       "type12_count_limit": 0,
@@ -136,8 +138,9 @@ packet.
 
 `padding_resized` also counts replies where Type 12 or an MTU limit changed
 the padding size, which makes the original BER denominator invalid. Opaque
-echoes and nested errors that set only M add no BER reason. All seven keys are
-always present, even when they are zero. See
+echoes add no BER reason. `short_pattern` counts pattern lengths below four
+bytes, and `empty_padding` counts zero-length request padding. All nine keys
+are present even when their counts are zero. See
 [BER diagnostics](ber-migration.md#conformance-diagnostics).
 
 `counters.tlv_conformance` uses the same rules for other C conditions: Type 12

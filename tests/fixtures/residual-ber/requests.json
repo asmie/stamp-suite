@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "profile": "successor-ber-v2",
-  "source": "draft-ietf-bpm-stamp-ber-02 \u00a7\u00a74, 4.1 (codepoints)",
+  "source": "draft-ietf-bpm-stamp-ber-02 \u00a7\u00a74, 5.3.2",
   "outer_type": 15,
   "pattern_subtlv_type": 13,
   "vectors": [
@@ -154,6 +154,33 @@
           "flags": 16,
           "type": 15,
           "value_hex": "0000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "empty-padding",
+      "request": [
+        {
+          "flags": 128,
+          "type": 15,
+          "value_hex": "0000000000000000"
+        },
+        {
+          "flags": 128,
+          "type": 1,
+          "value_hex": ""
+        }
+      ],
+      "expected": [
+        {
+          "flags": 16,
+          "type": 15,
+          "value_hex": "0000000000000000"
+        },
+        {
+          "flags": 0,
+          "type": 1,
+          "value_hex": ""
         }
       ]
     },
@@ -328,12 +355,12 @@
       ],
       "expected": [
         {
-          "flags": 0,
+          "flags": 16,
           "type": 15,
           "value_hex": "0000000000000000400d0003010203"
         },
         {
-          "flags": 0,
+          "flags": 128,
           "type": 1,
           "value_hex": "07070707"
         }
@@ -436,12 +463,12 @@
       ],
       "expected": [
         {
-          "flags": 0,
+          "flags": 16,
           "type": 15,
           "value_hex": "0000000000000000400d0003010203b7f5000501"
         },
         {
-          "flags": 0,
+          "flags": 128,
           "type": 1,
           "value_hex": "ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00"
         }

@@ -688,90 +688,60 @@ impl TlvList {
         reasons
     }
 
-    /// Measure and repair successor BER padding (BPM BER-01 §§4–5.2.1).
-    /// This runs after HMAC admission, before other semantic TLV processing.
+    /// Validate BER before measuring or repairing padding (BPM BER-02 §§4, 5.3.2).
+    /// Call only after HMAC admission, before other semantic TLV processing.
     pub fn process_ber(&mut self) -> BerConformanceErrors {
         let mut reasons = BerConformanceErrors::default();
-        let (mut ber, mut ber_count, mut ber_processable) = (None, 0, false);
-        let (mut padding, mut padding_count) = (None, 0);
-        for (i, tlv) in self.non_hmac_tlvs().iter().enumerate() {
+        if !self.has_ber {
+            return reasons;
+        }
+        let mut ber = None;
+        let mut padding = None;
+        let mut pattern = None;
+        let mut stopped = false;
+        // The non-HMAC prefix retains encounter order, including padding that
+        // followed the HMAC on the wire. The HMAC itself is signed separately.
+        for (i, tlv) in self.non_hmac_tlvs_mut().iter_mut().enumerate() {
+            if stopped {
+                tlv.clear_reflector_flags();
+                tlv.set_unrecognized();
+            }
             match tlv.tlv_type {
                 TlvType::ResidualBer => {
-                    ber.get_or_insert(i);
-                    ber_count += 1;
-                    ber_processable |= tlv.is_processable();
+                    if ber.is_some() {
+                        reasons.insert(BerConformanceReason::DuplicateBer);
+                    }
+                    if tlv.is_processable() {
+                        ber.get_or_insert(i);
+                        match validate_ber_children(tlv, &mut reasons) {
+                            Ok(range) => pattern = range,
+                            Err(()) => stopped = true,
+                        }
+                    }
                 }
                 TlvType::ExtraPadding => {
-                    padding.get_or_insert(i);
-                    padding_count += 1;
+                    if padding.replace(i).is_some() {
+                        reasons.insert(BerConformanceReason::DuplicatePadding);
+                    }
+                    if tlv.value.is_empty() {
+                        reasons.insert(BerConformanceReason::EmptyPadding);
+                    }
                 }
                 _ => {}
             }
         }
-        if !ber_processable {
-            return reasons;
-        }
-        let (Some(ber), Some(padding), 1, 1) = (ber, padding, ber_count, padding_count) else {
-            if ber_count > 1 {
-                reasons.insert(BerConformanceReason::DuplicateBer);
-            }
-            if padding_count == 0 {
+        let Some(ber) = ber else {
+            // No admitted BER owner, e.g. after an earlier malformed TLV.
+            return BerConformanceErrors::default();
+        };
+        let Some(padding) = padding.filter(|_| reasons.is_empty()) else {
+            if padding.is_none() {
                 reasons.insert(BerConformanceReason::MissingPadding);
-            }
-            if padding_count > 1 {
-                reasons.insert(BerConformanceReason::DuplicatePadding);
             }
             Self::mark_ber_tlvs_nonconformant(self.non_hmac_tlvs_mut());
             return reasons;
         };
-        if !self.non_hmac_tlvs()[padding].is_processable() {
-            return reasons;
-        }
-        // Normalize the flags of complete sub-TLVs up to the first malformed
-        // boundary, and note where the pattern is. Whole-value decoding would
-        // lose the processed prefix when a later sub-TLV is truncated.
-        let raw = &mut self.non_hmac_tlvs_mut()[ber];
-        if raw.value.len() < RESIDUAL_BER_FIXED_VALUE_SIZE
-            || raw.value.len() > usize::from(u16::MAX)
-        {
-            if raw.value.len() < RESIDUAL_BER_FIXED_VALUE_SIZE {
-                raw.set_conformant_reflected();
-                reasons.insert(BerConformanceReason::ShortBerValue);
-            }
-            raw.set_malformed();
-            self.mark_unprocessed_after_malformed();
-            return reasons;
-        }
-        let mut pattern = None;
-        let mut pattern_count = 0;
-        let mut offset = RESIDUAL_BER_FIXED_VALUE_SIZE;
-        while offset < raw.value.len() {
-            let Some(sub) = TlvSpan::at(&raw.value, offset) else {
-                // A short header, or a value past the end of the BER value.
-                if raw.value.len() - offset >= TLV_HEADER_SIZE {
-                    raw.value[offset] = ber_sub_tlv_flags(&raw.value, offset) | TlvFlags::M;
-                }
-                raw.set_malformed();
-                self.mark_unprocessed_after_malformed();
-                return reasons;
-            };
-            if is_ber_pattern(&raw.value, offset) {
-                pattern_count += 1;
-                if sub.len < RESIDUAL_BER_MIN_PATTERN_SIZE {
-                    raw.value[offset] = TlvFlags::M;
-                    break;
-                }
-                pattern = Some(sub.value());
-            }
-            raw.value[offset] = ber_sub_tlv_flags(&raw.value, offset);
-            offset = sub.end();
-        }
-        if pattern_count > 1 {
-            raw.set_conformant_reflected();
-            reasons.insert(BerConformanceReason::DuplicatePattern);
-        }
-        if offset < raw.value.len() || pattern_count > 1 {
-            // Stopped at a short pattern (M), or the pattern is ambiguous (C).
+        if stopped || !self.non_hmac_tlvs()[padding].is_processable() {
             return reasons;
         }
         let (raw, pad) = ber_and_padding_mut(self.non_hmac_tlvs_mut(), ber, padding);
@@ -1209,10 +1179,9 @@ impl TlvList {
     }
 
     fn mark_ber_tlvs_nonconformant(tlvs: &mut [RawTlv]) {
-        for tlv in tlvs
-            .iter_mut()
-            .filter(|t| t.is_processable() && t.tlv_type == TlvType::ResidualBer)
-        {
+        for tlv in tlvs.iter_mut().filter(|t| {
+            t.tlv_type == TlvType::ResidualBer && !t.is_unrecognized() && !t.is_integrity_failed()
+        }) {
             tlv.set_conformant_reflected();
         }
     }
@@ -1351,6 +1320,53 @@ fn log_reflected_hdr_selector_no_match_once() {
              draft-ietf-ippm-stamp-ext-hdr-26 §4.1/§6.1."
         );
     }
+}
+
+/// Normalize only the processed prefix. An error stops the outer chain even
+/// when M belongs to the child alone. The returned range borrows no bytes.
+fn validate_ber_children(
+    raw: &mut RawTlv,
+    reasons: &mut BerConformanceErrors,
+) -> Result<Option<std::ops::Range<usize>>, ()> {
+    if raw.value.len() < RESIDUAL_BER_FIXED_VALUE_SIZE {
+        raw.set_conformant_reflected();
+        reasons.insert(BerConformanceReason::ShortBerValue);
+        raw.set_malformed();
+        return Err(());
+    }
+    if raw.value.len() > usize::from(u16::MAX) {
+        raw.set_malformed();
+        return Err(());
+    }
+    let mut pattern = None;
+    let mut offset = RESIDUAL_BER_FIXED_VALUE_SIZE;
+    while offset < raw.value.len() {
+        let Some(sub) = TlvSpan::at(&raw.value, offset) else {
+            if let Some(header) = raw.value[offset..].get(..TLV_HEADER_SIZE) {
+                // A truncated child can also declare a sub-minimum length.
+                let declared = usize::from(u16::from_be_bytes([header[2], header[3]]));
+                if is_ber_pattern(header, 0) && declared < RESIDUAL_BER_MIN_PATTERN_SIZE {
+                    reasons.insert(BerConformanceReason::ShortPattern);
+                }
+                raw.value[offset] = ber_sub_tlv_flags(&raw.value, offset) | TlvFlags::M;
+            }
+            raw.set_malformed();
+            return Err(());
+        };
+        if is_ber_pattern(&raw.value, offset) {
+            if pattern.replace(sub.value()).is_some() {
+                reasons.insert(BerConformanceReason::DuplicatePattern);
+            }
+            if sub.len < RESIDUAL_BER_MIN_PATTERN_SIZE {
+                raw.value[offset] = TlvFlags::M;
+                reasons.insert(BerConformanceReason::ShortPattern);
+                return Err(());
+            }
+        }
+        raw.value[offset] = ber_sub_tlv_flags(&raw.value, offset);
+        offset = sub.end();
+    }
+    Ok(pattern)
 }
 
 /// Whether the sub-TLV at `offset` in a BER value is the pattern sub-TLV.

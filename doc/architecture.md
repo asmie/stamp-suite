@@ -108,7 +108,7 @@ promise for the CLI, the configuration or the wire format.
 | `net_scope.rs` | Interface zones for IPv6 link-local endpoints. |
 | `hwtstamp.rs` | Kernel and NIC timestamping with per-packet provenance. |
 | `stats.rs`, `stats/` | Statistics collection and text/JSON/CSV output; `stats/quantiles.rs` holds the fixed-memory quantiles and `stats/clock_quality.rs` the declared clock quality. |
-| `ber.rs`, `ber/diagnostics.rs` | Residual bit error measurement (draft-ietf-bpm-stamp-ber-01) and the seven fixed reasons for BER C flags the reflector sets. |
+| `ber.rs`, `ber/diagnostics.rs` | Residual bit error measurement and the nine fixed reasons for BER C flags the reflector sets. |
 | `log_throttle.rs` | Throttled logging for events a remote peer can trigger on every packet. |
 
 ### Monitoring and control (optional features)
@@ -744,10 +744,10 @@ eight fixed bytes, followed by an optional pattern sub-TLV (Type 13).
 Without the sub-TLV the pattern is `ff00ff00`. An explicit pattern must be at
 least four bytes. The reflector checks the padding it received,
 reports the forward errors, and repairs the padding for the reverse
-measurement. Missing or duplicate padding or BER TLVs, duplicate patterns and
-misalignment get C on the outer TLV. A short outer value gets M+C. A short
-value in a known pattern sub-TLV gets M on the sub-TLV. Unknown nested values
-are echoed with U.
+measurement. Missing, empty, duplicate or misaligned request padding, duplicate
+BER TLVs and duplicate patterns get C on the BER TLV. A short outer value
+gets M+C. A short pattern gets M on the child and C on the parent. Either
+M stops processing of later extensions. Unknown nested values get U.
 
 BER padding goes after the HMAC, outside the bytes it covers, so corruption in
 the padding can be measured without touching the signed metadata. Parent and

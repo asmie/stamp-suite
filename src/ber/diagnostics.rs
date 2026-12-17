@@ -11,10 +11,12 @@ pub enum BerConformanceReason {
     DuplicatePattern,
     PaddingMisaligned,
     PaddingResized,
+    ShortPattern,
+    EmptyPadding,
 }
 
 impl BerConformanceReason {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::MissingPadding,
         Self::DuplicatePadding,
         Self::DuplicateBer,
@@ -22,6 +24,8 @@ impl BerConformanceReason {
         Self::DuplicatePattern,
         Self::PaddingMisaligned,
         Self::PaddingResized,
+        Self::ShortPattern,
+        Self::EmptyPadding,
     ];
 
     /// Stable counter label; never contains peer-supplied data.
@@ -34,13 +38,15 @@ impl BerConformanceReason {
             Self::DuplicatePattern => "duplicate_pattern",
             Self::PaddingMisaligned => "padding_misaligned",
             Self::PaddingResized => "padding_resized",
+            Self::ShortPattern => "short_pattern",
+            Self::EmptyPadding => "empty_padding",
         }
     }
 }
 
 /// At most one occurrence of each reason per reflected datagram.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct BerConformanceErrors(u8);
+pub struct BerConformanceErrors(u16);
 
 impl BerConformanceErrors {
     pub fn is_empty(self) -> bool {

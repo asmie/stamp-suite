@@ -200,7 +200,14 @@ pub(super) fn fit_ber_reply(
             - old_len;
         let new_len = cap.checked_sub(fixed).ok_or_else(cannot_fit)?;
         tlvs[pad].value.resize(new_len, 0);
-        crate::ber::repair_reflected_padding(&mut tlvs)?;
+        // A Type 12 size change alone still permits pattern repair. An
+        // invalid request must stay unmeasured even on a later MTU retry.
+        if reasons
+            .iter()
+            .all(|r| r == crate::ber::BerConformanceReason::PaddingResized)
+        {
+            crate::ber::repair_reflected_padding(&mut tlvs)?;
+        }
         old_len != new_len
     } else {
         crate::ber::fit_padding(&mut tlvs, cap, base).map_err(|_| cannot_fit())?

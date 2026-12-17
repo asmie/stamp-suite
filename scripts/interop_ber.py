@@ -95,6 +95,8 @@ def make_vectors():
     add('unknown-child', [(128, BER, metadata() + unknown), (128, 1, pad)],
         [(0, BER, metadata() + tlv(245, b'\x01\x02\x03', 128)), (0, 1, pad)])
     add('missing-padding', [(128, BER, metadata())], [(16, BER, metadata())])
+    add('empty-padding', [(128, BER, metadata()), (128, 1, b'')],
+        [(16, BER, metadata()), (0, 1, b'')])
     add('duplicate-padding', [(128, BER, metadata()), (128, 1, b'\x07' * 4), (128, 1, pad)],
         [(16, BER, metadata()), (0, 1, b'\x07' * 4), (0, 1, pad)])
     add('duplicate-ber', [(128, BER, metadata()), (128, BER, metadata()), (128, 1, pad)],
@@ -109,7 +111,7 @@ def make_vectors():
         [(0x50, BER, bytes(7)), (128, 1, pad)])
     short = tlv(PATTERN, b'\x01\x02\x03')
     add('short-pattern', [(128, BER, metadata() + short), (128, 1, b'\x07' * 4)],
-        [(0, BER, metadata() + tlv(PATTERN, b'\x01\x02\x03', 64)), (0, 1, b'\x07' * 4)])
+        [(16, BER, metadata() + tlv(PATTERN, b'\x01\x02\x03', 64)), (128, 1, b'\x07' * 4)])
     fragment = bytes([128, PATTERN, 0, 4, 1, 2])
     add('nested-truncation', [(128, BER, metadata() + fragment), (128, 1, pad)],
         [(64, BER, metadata() + bytes([64]) + fragment[1:]), (128, 1, pad)])
@@ -120,11 +122,11 @@ def make_vectors():
         [(64, BER, metadata(pattern=DEFAULT) + bytes([192]) + fragment[1:]), (128, 1, pad)])
     opaque = bytes([0xb7, 245, 0, 5, 1])
     add('opaque-after-m', [(128, BER, metadata() + short + opaque), (128, 1, pad)],
-        [(0, BER, metadata() + tlv(PATTERN, b'\x01\x02\x03', 64) + opaque), (0, 1, pad)])
+        [(16, BER, metadata() + tlv(PATTERN, b'\x01\x02\x03', 64) + opaque), (128, 1, pad)])
     legacy = [(128, 240, DEFAULT[:2]), (128, 241, bytes(4)), (128, 242, bytes(4))]
     legacy.append((128, 243, bytes(8) + tlv(241, DEFAULT)))
     add('retired-legacy', legacy + [(128, 1, b'\x07' * 4)], legacy + [(0, 1, b'\x07' * 4)])
-    return dict(schema_version=1, profile='successor-ber-v2', source='draft-ietf-bpm-stamp-ber-02 §§4, 4.1 (codepoints)',
+    return dict(schema_version=1, profile='successor-ber-v2', source='draft-ietf-bpm-stamp-ber-02 §§4, 5.3.2',
                 outer_type=BER, pattern_subtlv_type=PATTERN, vectors=result)
 
 

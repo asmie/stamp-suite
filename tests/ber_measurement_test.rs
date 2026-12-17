@@ -312,6 +312,71 @@ fn nested_unknown_and_short_patterns_preserve_values_and_stop_at_m() {
 }
 
 #[test]
+fn short_pattern_stops_later_extensions_in_either_padding_order() {
+    // A later malformed Return Path would normally have its own child marked M.
+    // Once the pattern fails, its entire value must instead stay opaque.
+    let path = vec![0x80, 2, 0, 16, 0xaa];
+    let padding = (1, vec![7; 4]);
+    for size in 0..4 {
+        let mut value = vec![0; 8];
+        value.extend_from_slice(&[0x90, 13, 0, size]);
+        value.extend_from_slice(&[1, 2, 3][..usize::from(size)]);
+        for padding_first in [false, true] {
+            let mut fields = vec![
+                (15, value.clone()),
+                (4, vec![184, 0, 0, 0]),
+                (10, path.clone()),
+            ];
+            let pad_index = if padding_first { 0 } else { fields.len() };
+            fields.insert(pad_index, padding.clone());
+            let reply = reflect_fields(&fields);
+            let tlvs = reply.non_hmac_tlvs();
+            let index = usize::from(padding_first);
+            let ber = &tlvs[index];
+            assert_eq!(ber.flags.to_byte(), 0x10, "C on the parent only");
+            assert_eq!(&ber.value[..8], &[0; 8]);
+            assert_eq!(ber.value[8], 0x40, "M on the child only");
+            assert_eq!(&ber.value[9..], &value[9..]);
+            assert_eq!(tlvs[pad_index].value, padding.1);
+            assert_eq!(tlvs[pad_index].is_unrecognized(), !padding_first);
+            for (tlv, (_, original)) in tlvs[index + 1..].iter().zip(&fields[index + 1..]) {
+                assert_eq!(tlv.flags.to_byte(), 0x80);
+                assert_eq!(&tlv.value, original);
+            }
+        }
+    }
+}
+
+#[test]
+fn truncated_short_pattern_reports_both_framing_and_length_errors() {
+    let mut value = vec![0; 8];
+    value.extend_from_slice(&[0x80, 13, 0, 3, 1]);
+    let reply = reflect_fields(&[(15, value), (1, vec![7; 4])]);
+    let fields = reply.non_hmac_tlvs();
+    assert_eq!(fields[0].flags.to_byte(), 0x50);
+    assert_eq!(fields[0].value[8], 0x40);
+    assert!(fields[1].is_unrecognized());
+    assert_eq!(fields[1].value, [7; 4]);
+}
+
+#[test]
+fn empty_request_padding_sets_c_without_stopping_later_tlvs() {
+    for pattern in [None, Some([1, 2, 3, 4, 5])] {
+        let mut value = vec![0; 8];
+        if let Some(bytes) = pattern {
+            value.extend_from_slice(&[0x80, 13, 0, 5]);
+            value.extend_from_slice(&bytes);
+        }
+        let reply = reflect_fields(&[(15, value), (1, vec![]), (4, vec![184, 0, 0, 0])]);
+        let tlvs = reply.non_hmac_tlvs();
+        assert_eq!(tlvs[0].flags.to_byte(), 0x10);
+        assert_eq!(&tlvs[0].value[..8], &[0; 8]);
+        assert!(tlvs[1].value.is_empty());
+        assert!(tlvs[2].is_processable());
+    }
+}
+
+#[test]
 fn malformed_outer_and_nested_framing_preserve_the_outer_stop_boundary() {
     let reply = reflect_fields(&[(15, vec![0; 7]), (4, vec![184, 0, 0, 0])]);
     assert!(reply.non_hmac_tlvs()[0].is_malformed());

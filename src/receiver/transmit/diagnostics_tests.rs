@@ -55,6 +55,11 @@ fn cases() -> Vec<(&'static str, Vec<u8>, Vec<Reason>)> {
             chain(&[ber.clone(), tlv(1, &[1, 2, 3])]),
             vec![Reason::PaddingMisaligned],
         ),
+        (
+            "empty padding",
+            chain(&[ber.clone(), tlv(1, &[])]),
+            vec![Reason::EmptyPadding],
+        ),
         ("clean", chain(&[ber, pad.clone()]), vec![]),
         (
             "unknown nested",
@@ -62,9 +67,14 @@ fn cases() -> Vec<(&'static str, Vec<u8>, Vec<Reason>)> {
             vec![],
         ),
         (
-            "nested M only",
+            "short pattern",
             chain(&[tlv(15, &short_pattern), pad]),
-            vec![],
+            vec![Reason::ShortPattern],
+        ),
+        (
+            "short pattern without padding",
+            tlv(15, &short_pattern),
+            vec![Reason::MissingPadding, Reason::ShortPattern],
         ),
     ]
 }
@@ -202,6 +212,26 @@ fn ber_reasons_match_reflected_c_flags_in_open_auth_ipv4_ipv6() {
 }
 
 #[test]
+fn failed_integrity_keeps_short_patterns_and_empty_padding_opaque() {
+    let mut value = vec![0; 8];
+    value.extend(tlv(13, &[1, 2, 3]));
+    let raw = chain(&[tlv(15, &value), tlv(1, &[])]);
+    for auth in [false, true] {
+        let tx = reflect(&raw, auth, false, true, false).unwrap();
+        assert!(tx.response.ber_conformance.is_empty());
+        let base = if auth {
+            AUTH_BASE_SIZE
+        } else {
+            UNAUTH_BASE_SIZE
+        };
+        let list = TlvList::parse(&tx.response.data[base..]).unwrap();
+        assert!(list.iter().all(|tlv| tlv.flags.to_byte() == TlvFlags::I));
+        assert_eq!(list.non_hmac_tlvs()[0].value, value);
+        assert!(list.non_hmac_tlvs()[1].value.is_empty());
+    }
+}
+
+#[test]
 fn failed_suppressed_cancelled_and_integrity_failed_replies_do_not_count() {
     for auth in [false, true] {
         for ipv6 in [false, true] {
@@ -312,6 +342,46 @@ fn mtu_retry_does_not_leak_failed_attempt_diagnostics() {
             assert_eq!(counters.ber_conformance_count(Reason::PaddingResized), 1);
         }
     }
+}
+
+#[test]
+fn mtu_clamp_does_not_repair_invalid_request_padding() {
+    // Type 12 asks for a longer reply. Its generated zero padding must
+    // stay opaque when the MTU forces a second resize at send time.
+    let raw = chain(&[
+        tlv(15, &[0; 8]),
+        tlv(1, &[]),
+        tlv(12, &[0x05, 0xdc, 0, 1, 0, 0, 3, 232, 0, 0, 0, 0]),
+    ]);
+    let mut tx = reflect(&raw, true, false, false, false).unwrap();
+    let counters = ReflectorCounters::new();
+    let key = HmacKey::new(vec![0x42; 16]).unwrap();
+    tx.send_next_with_mtu(
+        &counters,
+        &RateLimiter::new(0),
+        |_, _, _| Ok(1200),
+        |bytes, _, _| {
+            assert_eq!(bytes.len(), 1200);
+            let tail = &bytes[AUTH_BASE_SIZE..];
+            let list = TlvList::parse(tail).unwrap();
+            list.verify_hmac(&key, &bytes[..4], tail).unwrap();
+            let ber = list
+                .iter()
+                .find(|t| t.tlv_type == TlvType::ResidualBer)
+                .unwrap();
+            assert!(ber.flags.conformant_reflected);
+            assert_eq!(ber.value, [0; 8]);
+            let pad = list
+                .iter()
+                .find(|t| t.tlv_type == TlvType::ExtraPadding)
+                .unwrap();
+            assert!(!pad.value.is_empty());
+            assert!(pad.value.iter().all(|&b| b == 0));
+            Ok(bytes.len())
+        },
+    )
+    .unwrap();
+    assert_eq!(counters.ber_conformance_count(Reason::EmptyPadding), 1);
 }
 
 #[test]

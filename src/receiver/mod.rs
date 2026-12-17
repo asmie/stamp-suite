@@ -828,7 +828,7 @@ struct SemanticResult {
 
 /// Applies semantic TLV processing on the reflector side (RFC 8972 §4).
 ///
-/// Called when HMAC verification passed and no malformed TLVs were found.
+/// Called after integrity and BER validation. Later TLVs after M already carry U.
 /// Returns `None` if the packet should be discarded (e.g. Micro-session ID mismatch).
 fn apply_semantic_tlv_processing(
     tlvs: &mut TlvList,
@@ -836,9 +836,6 @@ fn apply_semantic_tlv_processing(
     tlv_hmac_key: Option<&HmacKey>,
     base_bytes: &[u8],
 ) -> Option<SemanticResult> {
-    // Validate BER/nested framing before other semantic mutations. Integrity
-    // failures already carry I, so this leaves their opaque values untouched.
-    let mut ber_conformance = tlvs.process_ber();
     let mut tlv_conformance = crate::tlv::TlvConformanceErrors::default();
     let mut generated_reply_controls = false;
     // Sources describe clock discipline, never the selected wire encoding or S
@@ -1224,7 +1221,7 @@ fn apply_semantic_tlv_processing(
     // Sign after all TLV mutations, using reflector flags (U=0, RFC 8972 §4).
     // The caller passes a key only when this reply is to be signed (see
     // `assemble_tlv_reply` and `TlvList::set_hmac_response`, RFC 8972 §4.8).
-    ber_conformance.merge(tlvs.finish_ber_padding(ber_padding_len));
+    let ber_conformance = tlvs.finish_ber_padding(ber_padding_len);
 
     let tlv_hmac_generated =
         tlv_hmac_key.is_some_and(|key| tlvs.set_hmac_response(key, &base_bytes[..4]));

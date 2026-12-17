@@ -140,9 +140,9 @@ case instead of skipping it. `conformance.yml` runs this profile on both the
 default and the all-features build, and uploads the reports even when a case
 fails. The all-features build still selects nix.
 
-The [17 request/expected-field vectors](../tests/fixtures/residual-ber/requests.json)
+The [18 request/expected-field vectors](../tests/fixtures/residual-ber/requests.json)
 cover the default pattern clean and with errors, explicit four- and five-byte patterns,
-unknown children, missing and duplicate padding, duplicate BER and pattern
+unknown children, missing, empty and duplicate padding, duplicate BER and pattern
 TLVs, misalignment, short outer and nested values, truncated nested headers,
 acknowledged prefixes, opaque remainders and the retired legacy outer types.
 The reference bit counter builds an XOR bit string, and the four-bit error runs

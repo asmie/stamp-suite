@@ -7,9 +7,9 @@ Summary: 54 clauses: 49 Compliant, 4 Partial, 0 Gap, 1 N-A, 0 Excluded.
 
 ## Scope
 
-The behavioral baseline remains revision 01 during the migration. The two
-type rows use the temporary IANA assignments in
-[revision 02 §§4 and 9](https://www.ietf.org/archive/id/draft-ietf-bpm-stamp-ber-02.txt).
+The baseline remains revision 01 during the migration. The codepoints and
+reflector checks for short patterns and empty request padding follow
+[revision 02 §§4, 5.3.2 and 9](https://www.ietf.org/archive/id/draft-ietf-bpm-stamp-ber-02.txt).
 The retired outer Types 240–243 get U. A TLV's length never selects a format.
 See the [migration guide](../ber-migration.md).
 
@@ -45,7 +45,7 @@ structural length bounds.
 | ber-4-length | Require at least eight value octets. | MUST | Both | Compliant | `src/tlv/residual_ber.rs`; short-outer. Wire test: `scripts/interop_ber.py::reflector_case`. Wire test: `scripts/interop_ber.py::sender_case`. |
 | ber-4-short | Return M for shorter outer values. | MUST | Reflector | Compliant | `src/tlv/list/processing.rs::process_ber`; short-outer returns M+C, leaving later padding U. Wire test: `scripts/interop_ber.py::reflector_case`. |
 | ber-4.1-type | Use the Bit Pattern sub-TLV type. | MUST | Both | Compliant | `src/tlv/core.rs` defines sub-TLV Type 13 (revision 02 §4.1). Wire test: `scripts/interop_ber.py::reflector_case`. Wire test: `scripts/interop_ber.py::sender_case`. |
-| ber-4.1-length | Require at least four pattern octets; return nested M otherwise. | MUST | Both | Compliant | `src/configuration.rs`; vectors short-pattern and opaque-after-m; explicit-5 shows that the length need not be a multiple of four. Wire test: `scripts/interop_ber.py::reflector_case`. Wire test: `scripts/interop_ber.py::sender_case`. |
+| ber-4.1-length | Require at least four pattern octets. On a short pattern return child M and parent C and stop later extension processing. | MUST | Both | Compliant | `src/configuration.rs`; vectors short-pattern, opaque-after-m and explicit-5. Tests: `tests/ber_measurement_test.rs::short_pattern_stops_later_extensions_in_either_padding_order`, `tests/ber_measurement_test.rs::truncated_short_pattern_reports_both_framing_and_length_errors`. Wire test: `scripts/interop_ber.py::reflector_case`. Wire test: `scripts/interop_ber.py::sender_case`. |
 | ber-4.1-pattern | Repeat the supplied pattern in padding. | MUST | Both | Compliant | Vectors explicit-4 and explicit-5 check counters and repaired padding across pattern boundaries. Wire test: `scripts/interop_ber.py::reflector_case`. Wire test: `scripts/interop_ber.py::sender_case`. |
 | ber-5.1-pad-count | Send at most one Extra Padding TLV. | MUST NOT | Sender | Compliant | `src/sender.rs`; `scripts/interop_ber.py` checks every sender request. Wire test: `scripts/interop_ber.py::sender_case`. |
 | ber-5.1-ber-count | Send at most one Residual BER TLV. | MUST NOT | Sender | Compliant | The peer requires one BER value in each request, or none after it returned U. Wire test: `scripts/interop_ber.py::sender_case`. |
@@ -71,7 +71,7 @@ structural length bounds.
 | ber-5.2.1-duplicate-ber | Set C for duplicate BER TLVs. | MUST | Reflector | Compliant | Vector duplicate-ber checks C on both BER TLVs. Wire test: `scripts/interop_ber.py::reflector_case`. |
 | ber-5.2.1-short | Set C for outer values shorter than eight octets. | MUST | Reflector | Compliant | Vector short-outer checks M+C and the stateful signature over the final sequence number; `src/receiver/transmit/ber_tests.rs::generated_hmac_after_malformed_ber_uses_actual_stateful_sequence`. Wire test: `scripts/interop_ber.py::reflector_case`. |
 | ber-5.2.1-patterns | Set parent C for duplicate pattern children. | MUST | Reflector | Compliant | Vector duplicate-pattern checks both pattern sub-TLVs and C on the BER TLV. Wire test: `scripts/interop_ber.py::reflector_case`. |
-| ber-5.2.1-alignment | Set parent C for partial pattern repetitions. | MUST | Reflector | Compliant | Vector unaligned-default; the misaligned padding is returned unchanged. Wire test: `scripts/interop_ber.py::reflector_case`. |
+| ber-5.2.1-alignment | Set parent C for empty or misaligned request padding. | MUST | Reflector | Compliant | Vectors empty-padding and unaligned-default. Tests: `tests/ber_measurement_test.rs::empty_request_padding_sets_c_without_stopping_later_tlvs`, `src/receiver/transmit/diagnostics_tests.rs::mtu_clamp_does_not_repair_invalid_request_padding`, `src/receiver/transmit/diagnostics_tests.rs::failed_integrity_keeps_short_patterns_and_empty_padding_opaque`. Wire test: `scripts/interop_ber.py::reflector_case`. |
 | ber-5.3-lag | Measure each physical LAG member using micro-sessions. | Descriptive | Both | Partial | `src/tlv/typed/micro_session.rs`; numeric IDs work. IDs are not tied to physical members, traffic is not steered to a member, and the ingress member is not checked. See [RFC 9534](rfc9534.md). |
 | ber-5.3-link-mtu | Prefer padding that fills the link MTU. | RECOMMENDED | Sender | Partial | Operators set the padding size, and the sender shrinks it to fit the route MTU. It does not grow padding to fill the link MTU. |
 | ber-6.1-size | Configure aligned padding size. | MUST | Sender | Compliant | `src/configuration.rs` (`--ber-padding-size`); the peer uses 60 bytes for four- and five-byte patterns. Wire test: `scripts/interop_ber.py::sender_case`. |

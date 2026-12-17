@@ -682,6 +682,26 @@ impl TlvList {
         tlv_bytes: &[u8],
         require_hmac_tlv: bool,
     ) -> bool {
+        let verified = self.verify_reflector_tlvs(
+            hmac_key,
+            sequence_number_bytes,
+            tlv_bytes,
+            require_hmac_tlv,
+        );
+        if verified && self.allows_processing() {
+            self.mark_malformed_child();
+        }
+        verified
+    }
+
+    /// Derive outer flags and verify integrity before changing any nested bytes.
+    pub(crate) fn verify_reflector_tlvs(
+        &mut self,
+        hmac_key: Option<&HmacKey>,
+        sequence_number_bytes: &[u8],
+        tlv_bytes: &[u8],
+        require_hmac_tlv: bool,
+    ) -> bool {
         // RFC 8972 §4: the reflector overwrites U/M/I. The "Otherwise"
         // clauses require setting each to 0 when the named condition does not
         // hold, so clear them first and let the setters below raise as needed.
@@ -710,7 +730,7 @@ impl TlvList {
             return false;
         }
 
-        let hmac_ok = if let Some(key) = hmac_key {
+        if let Some(key) = hmac_key {
             if require_hmac_tlv && self.hmac_tlv().is_none() {
                 if !self.contains_only_extra_padding() {
                     self.mark_all_integrity_failed();
@@ -725,41 +745,35 @@ impl TlvList {
             false
         } else {
             true
-        };
+        }
+    }
 
-        // Values in integrity-failure and structurally malformed signed echoes
-        // must stay byte-for-byte intact.
-        // Only after verification succeeds may the malformed child's own
-        // header carry M. The enclosing container already has M, so no part of
-        // its value or any later outer TLV reaches semantic processing.
-        if hmac_ok && self.allows_processing() {
-            let mut return_path_seen = false;
-            for tlv in self.non_hmac_tlvs_mut() {
-                if tlv.tlv_type == TlvType::ReturnPath && !return_path_seen && tlv.is_malformed() {
-                    if let Some(offset) = ReturnPathTlv::malformed_sub_tlv_offset(&tlv.value, false)
-                    {
-                        if tlv.value.len().saturating_sub(offset) >= TLV_HEADER_SIZE {
-                            tlv.value[offset] = TlvFlags::M;
-                        }
+    /// After integrity and BER validation, only the first malformed container
+    /// can have a child marked M. A later container may be an opaque U echo.
+    pub(crate) fn mark_malformed_child(&mut self) {
+        let mut return_path_seen = false;
+        for tlv in self.non_hmac_tlvs_mut() {
+            if tlv.tlv_type == TlvType::ReturnPath && !return_path_seen && tlv.is_malformed() {
+                if let Some(offset) = ReturnPathTlv::malformed_sub_tlv_offset(&tlv.value, false) {
+                    if tlv.value.len().saturating_sub(offset) >= TLV_HEADER_SIZE {
+                        tlv.value[offset] = TlvFlags::M;
                     }
-                }
-                return_path_seen |= tlv.tlv_type == TlvType::ReturnPath;
-                if tlv.tlv_type == TlvType::Location && tlv.is_malformed() && !tlv.is_unrecognized()
-                {
-                    if let Some(offset) = LocationTlv::malformed_sub_tlv_offset(&tlv.value, false) {
-                        if offset >= crate::tlv::core::LOCATION_TLV_MIN_VALUE_SIZE
-                            && tlv.value.len() - offset >= TLV_HEADER_SIZE
-                        {
-                            tlv.value[offset] = TlvFlags::M;
-                        }
-                    }
-                }
-                if tlv.is_malformed() {
-                    break; // Later containers are copied, including nested headers.
                 }
             }
+            return_path_seen |= tlv.tlv_type == TlvType::ReturnPath;
+            if tlv.tlv_type == TlvType::Location && tlv.is_malformed() && !tlv.is_unrecognized() {
+                if let Some(offset) = LocationTlv::malformed_sub_tlv_offset(&tlv.value, false) {
+                    if offset >= crate::tlv::core::LOCATION_TLV_MIN_VALUE_SIZE
+                        && tlv.value.len() - offset >= TLV_HEADER_SIZE
+                    {
+                        tlv.value[offset] = TlvFlags::M;
+                    }
+                }
+            }
+            if tlv.is_malformed() {
+                break; // Later containers are copied, including nested headers.
+            }
         }
-        hmac_ok
     }
 
     /// RFC 8972 §4: "If a TLV is malformed, the processing of extension TLVs
@@ -863,7 +877,7 @@ impl TlvList {
                 TlvType::ResidualBer
                     if tlv.value.len() < crate::tlv::RESIDUAL_BER_FIXED_VALUE_SIZE =>
                 {
-                    // BPM BER-01 §§4, 5.2.1 require both M and C.
+                    // BPM BER-02 §§4, 5.3.2 require both M and C.
                     tlv.set_conformant_reflected();
                     true
                 }

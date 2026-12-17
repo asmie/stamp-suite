@@ -1323,7 +1323,7 @@ shutdown summary.
 
 `stamp_reflector_ber_conformance_total{reason="..."}` counts datagrams that
 were sent successfully with a BER C condition the reflector raised itself.
-The seven fixed reasons also appear in control status. Each reason is logged
+The nine fixed reasons also appear in control status. Each reason is logged
 on its 1st, 10th and 100th occurrence and on every later power of ten, counted
 separately per reason. The occurrences in between produce no per-packet debug
 message. Log entries contain reason labels and counts, but no packet contents
