@@ -201,7 +201,7 @@ impl SenderRun {
             setup::congestion_controller(conf, ecn_response_active, scale_reflected_control);
 
         let access_report_state = setup::access_report_state(conf);
-        let (mut extra_tlvs, ber_pattern) = setup::static_tlvs(conf, scale_reflected_control)?;
+        let (mut extra_tlvs, sent_pattern) = setup::static_tlvs(conf, scale_reflected_control)?;
 
         // RFC 8972 §4.8 origination is separate from holding a key: --tlv-hmac
         // off keeps the key for verifying replies without putting an HMAC TLV on
@@ -233,9 +233,9 @@ impl SenderRun {
             header_requests,
         )?;
 
-        let ber = ber_pattern.map(|pattern| {
+        let ber = conf.ber.then(|| {
             BerCollector::new(
-                pattern,
+                sent_pattern,
                 extra_tlvs
                     .iter()
                     .find(|t| t.tlv_type == TlvType::ExtraPadding)

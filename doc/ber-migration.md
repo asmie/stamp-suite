@@ -79,14 +79,17 @@ end-to-end path-MTU probing.
 
 ## Sender behavior
 
-The sender checks the reflected BER TLV and its sub-TLVs for U, M and I after
-integrity and session checks. It rejects duplicate or mismatched patterns and
-a changed padding size. U on the BER TLV or one of its sub-TLVs, wherever it
-sits in the reply, disables BER for the rest of the run: the sender logs one
-warning and reports `disabled_by_peer`. U or C on the Extra Padding TLV alone
-only drops that reply's sample, because the draft ties the fallback to the BER
-TLV (§5.1). Padding is sized in whole pattern repetitions after the BER TLV
-itself is counted, and follows the route MTU when it changes.
+After integrity and session checks, U on Extra Padding, the BER TLV or a
+BER sub-TLV disables BER for the rest of the run (§5.1). The sender logs
+one warning, reports `disabled_by_peer` and continues measuring delay and
+loss. It ignores U after a malformed TLV or BER sub-TLV because the peer
+can echo the original flags on unprocessed extensions.
+
+C alone, duplicate patterns or a changed padding size drop that reply's
+BER sample. When you set `--ber-pattern`, the peer must return the same
+pattern sub-TLV, even for `ff00ff00`. A missing or changed pattern makes
+both directions unavailable for that reply. The sender fits whole pattern
+repetitions to the route MTU after accounting for the BER TLV itself.
 
 ## Zero-checksum ingress boundary
 

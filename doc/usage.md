@@ -1361,12 +1361,14 @@ skipped. If the final output fails, the run stops with an error. See
 `--ber` uses the temporary IANA assignments from `draft-ietf-bpm-stamp-ber-02`
 for Residual BER in Padding (Type 15) and its optional pattern sub-TLV
 (Type 13). The retired outer Types 240–243 get U. If a peer
-returns U for the new TLV or one of its sub-TLVs, wherever it sits in the
-reply, the sender logs one warning, turns BER off and keeps measuring delay
-and loss. A reflector with `--tlv-mode ignore` returns the sender's U flags
-unchanged, so it also turns BER off.
+returns U for Extra Padding, the BER TLV or a BER sub-TLV, the sender
+logs one warning, turns BER off and keeps measuring delay and loss.
+A reflector with `--tlv-mode ignore` returns the sender's U flags unchanged,
+so it also turns BER off.
 
 The default padding pattern is `ff00ff00`, sent without a pattern sub-TLV.
+If you set `--ber-pattern` explicitly, even to `ff00ff00`, the peer must echo
+the pattern sub-TLV for either direction to contribute a BER sample.
 For a custom pattern, use `--ber-pattern aa55aa55 --ber-padding-size 64`. A
 pattern you set must be at least four bytes long, and the padding must hold a
 whole number of repetitions; a five-byte pattern works with a matching size.

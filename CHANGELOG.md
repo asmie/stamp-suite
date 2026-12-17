@@ -14,6 +14,10 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Fixed
 
+- The sender now disables BER when the peer marks Extra Padding as
+  unrecognized. Delay and loss measurements continue. A missing or
+  mismatched explicit pattern drops both BER results for that reply,
+  even when the requested pattern was `ff00ff00`.
 - The reflector now flags empty BER request padding and patterns shorter
   than four bytes with C on the BER TLV. A short pattern also gets M on
   the sub-TLV and stops processing of later extensions. The new

@@ -1,4 +1,4 @@
-//! Residual BER (draft-ietf-bpm-stamp-ber-01).
+//! Residual BER (draft-ietf-bpm-stamp-ber-02).
 //! Count the first accepted reply per pending probe; unusable metadata adds
 //! no sample. Intervals use monotonic receive time and a fixed multiple of
 //! the configured transmit interval.
@@ -16,7 +16,7 @@ pub(crate) const BER_HISTORY_LIMIT: usize = 1024;
 
 use crate::tlv::{
     RawTlv, ResidualBerValue, TlvFlags, TlvList, TlvType, RESIDUAL_BER_DEFAULT_PATTERN,
-    RESIDUAL_BER_MIN_PATTERN_SIZE, RESIDUAL_BER_PATTERN_SUBTLV_TYPE,
+    RESIDUAL_BER_PATTERN_SUBTLV_TYPE,
 };
 
 pub(crate) fn is_ber(kind: TlvType) -> bool {
@@ -49,14 +49,13 @@ pub(crate) enum Observation {
 /// `integrity_ok` is the sender's verdict on the reply's TLV HMAC: true only
 /// when the HMAC verified or no key is configured and none was sent.
 ///
-/// U on the BER TLV or on one of its sub-TLVs means the peer does not support
-/// BER (draft-ietf-bpm-stamp-ber-01 §5.1), whatever the TLV order. U or C on
-/// the Extra Padding TLV alone makes the reply unusable but is not that
-/// signal: the draft attaches the fallback only to the BER TLV.
+/// U on BER, a BER sub-TLV or Extra Padding disables BER (§5.1). Only
+/// consider flags in the processed prefix. After M, the reflector can echo
+/// the sender's U on every remaining TLV.
 pub(crate) fn observation(
     tlvs: &TlvList,
     integrity_ok: bool,
-    pattern: &[u8],
+    sent_pattern: Option<&[u8]>,
     padding_size: usize,
 ) -> Option<Observation> {
     if !integrity_ok || tlvs.iter().any(|t| t.is_integrity_failed()) {
@@ -64,65 +63,66 @@ pub(crate) fn observation(
     }
     let mut padding = None;
     let mut metadata = None;
-    let (mut padding_unusable, mut ber_unusable) = (false, false);
-    for tlv in tlvs.non_hmac_tlvs() {
+    let mut unusable = false;
+    let mut unsupported = false;
+    'extensions: for tlv in tlvs.non_hmac_tlvs() {
         if tlv.is_malformed() {
+            unusable |= is_ber(tlv.tlv_type) || tlv.tlv_type == TlvType::ExtraPadding;
             break;
         }
         if is_ber(tlv.tlv_type) {
             if tlv.is_unrecognized() {
-                return Some(Observation::Unsupported);
+                unsupported = true;
+                continue;
             }
-            // Keep scanning after an unusable BER TLV: a later U still counts.
-            if tlv.flags.conformant_reflected || metadata.is_some() {
-                ber_unusable = true;
-            } else {
-                match ResidualBerValue::decode_value(&tlv.value) {
-                    Ok(value) => metadata = Some(value),
-                    Err(_) => ber_unusable = true,
+            // Even a parent with C can carry a child with M. Check it before
+            // accepting U on later padding, and let I override any earlier U.
+            let Ok(value) = ResidualBerValue::decode_value(&tlv.value) else {
+                unusable = true;
+                break;
+            };
+            for sub in &value.sub_tlvs {
+                if sub.flags & TlvFlags::I != 0 {
+                    return None;
                 }
+                if sub.flags & TlvFlags::M != 0 {
+                    unusable = true;
+                    break 'extensions;
+                }
+                unsupported |= sub.flags & TlvFlags::U != 0;
+                unusable |=
+                    sub.flags & TlvFlags::C != 0 || sub.kind != RESIDUAL_BER_PATTERN_SUBTLV_TYPE;
             }
+            unusable |= tlv.flags.conformant_reflected || metadata.is_some();
+            metadata = Some(value);
         } else if tlv.tlv_type == TlvType::ExtraPadding {
-            padding_unusable |= tlv.is_unrecognized()
-                || tlv.flags.conformant_reflected
-                || padding.replace(tlv.value.as_slice()).is_some();
+            unsupported |= tlv.is_unrecognized();
+            unusable |= tlv.flags.conformant_reflected || padding.is_some();
+            padding = Some(tlv.value.as_slice());
         }
     }
-    if ber_unusable {
+    if unsupported {
+        return Some(Observation::Unsupported);
+    }
+    if unusable {
         return None;
     }
     let value = metadata?;
-    // U on any nested TLV disables BER; malformed/integrity/nonconformant
-    // metadata is unusable, never a clean observation.
-    if value
-        .sub_tlvs
-        .iter()
-        .any(|s| s.flags & (TlvFlags::M | TlvFlags::I | TlvFlags::C) != 0)
-    {
-        return None;
-    }
-    if value.sub_tlvs.iter().any(|s| s.flags & TlvFlags::U != 0) {
-        return Some(Observation::Unsupported);
-    }
-    if padding_unusable {
-        return None;
-    }
-    if value
-        .sub_tlvs
-        .iter()
-        .any(|s| s.kind != RESIDUAL_BER_PATTERN_SUBTLV_TYPE)
-    {
-        return None;
-    }
-    let actual_pattern = value
+    // Explicit FF00FF00 still requires a matching sub-TLV in the reply.
+    let pattern = sent_pattern.unwrap_or(&RESIDUAL_BER_DEFAULT_PATTERN);
+    match value
         .explicit_pattern(RESIDUAL_BER_PATTERN_SUBTLV_TYPE)
         .ok()?
-        .unwrap_or(&RESIDUAL_BER_DEFAULT_PATTERN);
-    if actual_pattern != pattern || pattern.len() < RESIDUAL_BER_MIN_PATTERN_SIZE {
-        return None;
+    {
+        Some(actual) if actual != pattern => return None,
+        None if sent_pattern.is_some() => return None,
+        _ => {}
     }
     let padding = padding?;
-    if padding.len() != padding_size || !padding.len().is_multiple_of(pattern.len()) {
+    if padding.is_empty()
+        || padding.len() != padding_size
+        || !padding.len().is_multiple_of(pattern.len())
+    {
         return None;
     }
     let bits = padding.len() as u64 * 8;
@@ -207,7 +207,8 @@ pub struct BerSummary {
 }
 
 pub(crate) struct BerCollector {
-    pub pattern: Vec<u8>,
+    /// None when the sender omitted the Bit Pattern sub-TLV.
+    pub sent_pattern: Option<Vec<u8>>,
     pub summary: BerSummary,
     start: Instant,
     interval: Duration,
@@ -220,14 +221,14 @@ pub(crate) struct BerCollector {
 }
 impl BerCollector {
     pub fn new(
-        pattern: Vec<u8>,
+        sent_pattern: Option<Vec<u8>>,
         padding: usize,
         interval: Duration,
         start: Instant,
         thresholds: [Option<f64>; 2],
     ) -> Self {
         Self {
-            pattern,
+            sent_pattern,
             start,
             interval,
             thresholds,
@@ -500,7 +501,7 @@ mod tests {
     fn long_run_bounds_history_and_preserves_totals_and_alarm_transitions() {
         let start = Instant::now();
         let mut collector =
-            BerCollector::new(vec![0], 1, Duration::from_millis(1), start, [Some(0.0); 2]);
+            BerCollector::new(None, 1, Duration::from_millis(1), start, [Some(0.0); 2]);
         let intervals = (BER_HISTORY_LIMIT * 2 + 20) as u64;
         for index in 0..intervals {
             let errors = if index % 2 == 0 { 1 } else { 0 };
@@ -576,7 +577,7 @@ mod tests {
     fn directional_intervals_ratios_and_threshold_crossings() {
         let start = Instant::now();
         let mut c = BerCollector::new(
-            vec![0xff, 0],
+            None,
             2,
             Duration::from_secs(1),
             start,
@@ -631,7 +632,7 @@ mod tests {
     #[test]
     fn incomplete_and_empty_windows_and_omitted_burst_are_honest() {
         let start = Instant::now();
-        let mut c = BerCollector::new(vec![0xff, 0], 2, Duration::from_secs(1), start, [None; 2]);
+        let mut c = BerCollector::new(None, 2, Duration::from_secs(1), start, [None; 2]);
         assert!(c.snapshot(start).forward.bit_error_ratio.is_none());
         c.record(
             Observation::Sample {
@@ -661,21 +662,9 @@ mod tests {
             (0, 1, 2, RESIDUAL_BER_DEFAULT_PATTERN.to_vec()),
             (0, 0, 0, vec![0xff]),
         ] {
-            assert!(observation(
-                &reply(flags, count, burst, pad),
-                true,
-                &RESIDUAL_BER_DEFAULT_PATTERN,
-                4
-            )
-            .is_none());
+            assert!(observation(&reply(flags, count, burst, pad), true, None, 4).is_none());
         }
-        let sample = observation(
-            &reply(0, 4, 2, vec![0xfe, 0, 0xff, 0]),
-            true,
-            &RESIDUAL_BER_DEFAULT_PATTERN,
-            4,
-        )
-        .unwrap();
+        let sample = observation(&reply(0, 4, 2, vec![0xfe, 0, 0xff, 0]), true, None, 4).unwrap();
         assert!(matches!(
             sample,
             Observation::Sample {
@@ -688,20 +677,20 @@ mod tests {
         let mut t = ResidualBerValue::default().to_raw().unwrap();
         t.flags = TlvFlags::default();
         duplicate.push(t).unwrap();
-        assert!(observation(&duplicate, true, &RESIDUAL_BER_DEFAULT_PATTERN, 4).is_none());
+        assert!(observation(&duplicate, true, None, 4).is_none());
     }
     #[test]
     fn unsupported_and_integrity_gate() {
         let list = reply(0x80, 0, 0, RESIDUAL_BER_DEFAULT_PATTERN.to_vec());
         assert!(matches!(
-            observation(&list, true, &RESIDUAL_BER_DEFAULT_PATTERN, 4),
+            observation(&list, true, None, 4),
             Some(Observation::Unsupported)
         ));
-        assert!(observation(&list, false, &RESIDUAL_BER_DEFAULT_PATTERN, 4).is_none());
+        assert!(observation(&list, false, None, 4).is_none());
         let mut flagged = reply(0, 4, 2, vec![0xfe, 0, 0xff, 0]);
-        assert!(observation(&flagged, true, &RESIDUAL_BER_DEFAULT_PATTERN, 4).is_some());
+        assert!(observation(&flagged, true, None, 4).is_some());
         flagged.mark_all_integrity_failed();
-        assert!(observation(&flagged, true, &RESIDUAL_BER_DEFAULT_PATTERN, 4).is_none());
+        assert!(observation(&flagged, true, None, 4).is_none());
     }
 
     /// Builds a reply from `(flags, raw)` entries in wire order.
@@ -715,7 +704,7 @@ mod tests {
     }
 
     #[test]
-    fn ber_u_disables_in_either_order_but_padding_u_alone_does_not() {
+    fn required_tlv_u_disables_ber_in_either_order() {
         let (ber, pad) = {
             let entries: Vec<_> = reply(0, 4, 2, vec![0xfe, 0, 0xff, 0])
                 .iter()
@@ -730,12 +719,7 @@ mod tests {
         };
         let other = RawTlv::new(TlvType::Location, vec![0; 4]);
         let run = |entries: Vec<(u8, RawTlv)>, integrity_ok: bool| {
-            observation(
-                &ordered(entries),
-                integrity_ok,
-                &RESIDUAL_BER_DEFAULT_PATTERN,
-                4,
-            )
+            observation(&ordered(entries), integrity_ok, None, 4)
         };
         let (u, c, m) = (TlvFlags::U, TlvFlags::C, TlvFlags::M);
         for padding_first in [false, true] {
@@ -766,10 +750,14 @@ mod tests {
                     Some(Observation::Unsupported)
                 ));
             }
-            // U or C on the padding alone, or U on an unrelated TLV, is not.
-            for padding_flags in [u, c] {
-                assert!(run(order((0, ber.clone()), (padding_flags, pad.clone())), true).is_none());
+            for ber_flags in [0, c] {
+                assert!(matches!(
+                    run(order((ber_flags, ber.clone()), (u, pad.clone())), true),
+                    Some(Observation::Unsupported)
+                ));
             }
+            // C alone drops this sample. U on an unrelated TLV is irrelevant.
+            assert!(run(order((0, ber.clone()), (c, pad.clone())), true).is_none());
             let mut with_other = order((0, ber.clone()), (0, pad.clone()));
             with_other.insert(usize::from(padding_first), (u, other.clone()));
             assert!(matches!(
@@ -781,6 +769,10 @@ mod tests {
             ));
             // Integrity failures and an earlier M still hide the U.
             assert!(run(order((u, ber.clone()), (u, pad.clone())), false).is_none());
+            assert!(run(order((0, ber.clone()), (u, pad.clone())), false).is_none());
+            let mut nested_i = ber.clone();
+            nested_i.value[8] = TlvFlags::I;
+            assert!(run(order((0, nested_i), (u, pad.clone())), true).is_none());
             assert!(run(
                 order((u | TlvFlags::I, ber.clone()), (u, pad.clone())),
                 true
@@ -789,9 +781,11 @@ mod tests {
             let mut after_m = order((u, ber.clone()), (u, pad.clone()));
             after_m.insert(0, (m, other.clone()));
             assert!(run(after_m, true).is_none());
-            // A C on the BER TLV keeps it unusable, even with nested U, but a
-            // later duplicate BER TLV with U still reports no support.
-            assert!(run(order((c, nested_u.clone()), (0, pad.clone())), true).is_none());
+            // C invalidates the sample but does not hide a processed U.
+            assert!(matches!(
+                run(order((c, nested_u.clone()), (0, pad.clone())), true),
+                Some(Observation::Unsupported)
+            ));
             let mut duplicate = order((c, ber.clone()), (0, pad.clone()));
             duplicate.push((u, ber.clone()));
             assert!(matches!(
@@ -802,9 +796,74 @@ mod tests {
     }
 
     #[test]
+    fn malformed_ber_hides_unprocessed_padding_u() {
+        let pad = ExtraPaddingTlv {
+            padding: RESIDUAL_BER_DEFAULT_PATTERN.to_vec(),
+        }
+        .to_raw();
+        let mut ber = ResidualBerValue::request(
+            RESIDUAL_BER_PATTERN_SUBTLV_TYPE,
+            Some(&RESIDUAL_BER_DEFAULT_PATTERN),
+        )
+        .unwrap()
+        .to_raw()
+        .unwrap();
+        ber.value[8] = TlvFlags::M;
+        for flags in [TlvFlags::M, TlvFlags::C, 0] {
+            let list = ordered(vec![(flags, ber.clone()), (TlvFlags::U, pad.clone())]);
+            assert!(observation(&list, true, None, 4).is_none());
+        }
+        ber.value.pop();
+        let truncated = ordered(vec![(TlvFlags::C, ber), (TlvFlags::U, pad)]);
+        assert!(observation(&truncated, true, None, 4).is_none());
+
+        for (first, second, unsupported) in [
+            (TlvFlags::M, TlvFlags::U, false),
+            (TlvFlags::U, TlvFlags::M, true),
+        ] {
+            let list = edited_reply(|v| {
+                v[8] = first;
+                v.extend_from_slice(&[second, 245, 0, 0]);
+            });
+            let result = observation(&list, true, None, 4);
+            if unsupported {
+                assert!(matches!(result, Some(Observation::Unsupported)));
+            } else {
+                assert!(result.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_pattern_requires_an_exact_echo_even_for_the_default() {
+        let omitted = edited_reply(|v| v.truncate(crate::tlv::RESIDUAL_BER_FIXED_VALUE_SIZE));
+        let default = edited_reply(|_| {});
+        let other = edited_reply(|v| v[12..].copy_from_slice(&[1, 2, 3, 4]));
+        for sent in [
+            None,
+            Some(RESIDUAL_BER_DEFAULT_PATTERN.as_slice()),
+            Some(&[1, 2, 3, 4]),
+        ] {
+            let accepts = |list| {
+                matches!(
+                    observation(list, true, sent, 4),
+                    Some(Observation::Sample { .. })
+                )
+            };
+            assert_eq!(accepts(&omitted), sent.is_none());
+            assert_eq!(
+                accepts(&default),
+                sent.is_none_or(|p| p == RESIDUAL_BER_DEFAULT_PATTERN)
+            );
+            assert_eq!(accepts(&other), sent.is_some_and(|p| p == [1, 2, 3, 4]));
+        }
+        assert!(observation(&reply(0, 0, 0, vec![]), true, None, 0).is_none());
+    }
+
+    #[test]
     fn unsupported_is_recorded_once_and_stops_ber_requests() {
         let start = Instant::now();
-        let mut c = BerCollector::new(vec![0xff, 0], 2, Duration::from_secs(1), start, [None; 2]);
+        let mut c = BerCollector::new(None, 2, Duration::from_secs(1), start, [None; 2]);
         c.record(Observation::Unsupported, start);
         c.record(Observation::Unsupported, start);
         c.record(
@@ -882,7 +941,7 @@ mod tests {
     fn unavailable_burst_keeps_count_without_inventing_a_clean_burst() {
         let list = reply(0, 2, 0, RESIDUAL_BER_DEFAULT_PATTERN.to_vec());
         assert!(matches!(
-            observation(&list, true, &RESIDUAL_BER_DEFAULT_PATTERN, 4),
+            observation(&list, true, None, 4),
             Some(Observation::Sample {
                 forward_errors: 2,
                 forward_burst: None,
@@ -891,7 +950,7 @@ mod tests {
         ));
         let list = reply(0, 0, 0, RESIDUAL_BER_DEFAULT_PATTERN.to_vec());
         assert!(matches!(
-            observation(&list, true, &RESIDUAL_BER_DEFAULT_PATTERN, 4),
+            observation(&list, true, None, 4),
             Some(Observation::Sample {
                 forward_errors: 0,
                 forward_burst: Some(0),
@@ -910,7 +969,7 @@ mod tests {
             TlvFlags::U | TlvFlags::I,
         ] {
             let list = edited_reply(|value| value[8] = flags);
-            let result = observation(&list, true, &RESIDUAL_BER_DEFAULT_PATTERN, 4);
+            let result = observation(&list, true, None, 4);
             if flags == TlvFlags::U {
                 assert!(matches!(result, Some(Observation::Unsupported)));
             } else {
@@ -918,10 +977,10 @@ mod tests {
             }
         }
         let list = edited_reply(|value| value.extend_from_slice(&[0, 13, 0, 4, 255, 0, 255, 0]));
-        assert!(observation(&list, true, &RESIDUAL_BER_DEFAULT_PATTERN, 4).is_none());
+        assert!(observation(&list, true, None, 4).is_none());
         for flags in [0, TlvFlags::U] {
             let list = edited_reply(|value| value.extend_from_slice(&[flags, 245, 0, 0]));
-            let result = observation(&list, true, &RESIDUAL_BER_DEFAULT_PATTERN, 4);
+            let result = observation(&list, true, None, 4);
             if flags == TlvFlags::U {
                 assert!(matches!(result, Some(Observation::Unsupported)));
             } else {

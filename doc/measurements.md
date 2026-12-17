@@ -254,9 +254,11 @@ OWD summary.
 Active BER uses the combined successor TLV (Type 15) with an
 optional pattern sub-TLV (Type 13). The default pattern is the four bytes
 FF00FF00. The U, M, I and C checks on the parent and nested TLVs run before
-anything is recorded. U on the BER TLV or a sub-TLV, in any TLV order, sets
-`disabled_by_peer` and logs one warning. U or C on the Extra Padding TLV alone
-only drops that sample. A nonzero error count with a maximum burst of zero
+anything is recorded. U on Extra Padding, the BER TLV or a BER sub-TLV sets
+`disabled_by_peer` and logs one warning. The sender ignores U after M.
+C alone drops that reply's BER sample. Both directions also lose the sample
+if an explicitly requested pattern is missing or changed in the reply.
+A nonzero error count with a maximum burst of zero
 still records its bit and packet error sample but no burst sample. Burst
 maxima and averages that are unavailable stay null. Legacy outer Types 240–243 are not
 interpreted. See [migration guidance](ber-migration.md).

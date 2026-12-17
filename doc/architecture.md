@@ -752,12 +752,14 @@ M stops processing of later extensions. Unknown nested values get U.
 BER padding goes after the HMAC, outside the bytes it covers, so corruption in
 the padding can be measured without touching the signed metadata. Parent and
 nested flags and integrity decide whether the sender records an observation.
-A U on the BER TLV, wherever it sits in the reply, makes the sender log one
-warning and stop requesting BER; delay and loss measurement carries on. This
-includes a reflector in `--tlv-mode ignore`, which also returns Extra Padding
-with U. A count with a zero burst can mean the burst is unavailable, and
-it is not recorded as a clean burst sample. Legacy Types 240–243 get U, and
-`--ber-omit-burst` is a migration error. See
+U on Extra Padding, the BER TLV or a BER sub-TLV makes the sender log one
+warning and stop requesting BER. Delay and loss measurement continues.
+The sender ignores U on extensions after a malformed TLV or BER sub-TLV
+because the reflector leaves those requests unprocessed. If the sender
+included a pattern sub-TLV, the reply must echo its bytes for either BER
+direction to count. A nonzero count with a zero burst still contributes
+to bit and packet error statistics. The burst measurement is unavailable.
+Legacy Types 240–243 get U, and `--ber-omit-burst` is a migration error. See
 [migration and peer compatibility](ber-migration.md).
 
 A BER interval lasts `--ber-interval` × `--send-delay`. The length is fixed at

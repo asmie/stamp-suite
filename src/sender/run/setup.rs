@@ -317,7 +317,7 @@ pub(super) fn access_report_state(conf: &Configuration) -> Option<AccessReportRe
 }
 
 /// The TLVs every probe carries, before route-MTU fitting, and the BER
-/// pattern when BER is enabled.
+/// pattern bytes only when a Bit Pattern sub-TLV is sent.
 pub(super) fn static_tlvs(
     conf: &Configuration,
     scale_reflected_control: bool,
@@ -435,30 +435,34 @@ pub(super) fn static_tlvs(
     }
 
     // Send one combined BER TLV and known-pattern Extra Padding.
-    let mut ber_pattern = None;
+    let mut sent_pattern = None;
     if conf.ber {
-        let pattern = crate::ber::parse_pattern(conf.ber_pattern.as_deref().unwrap_or("ff00ff00"))
+        sent_pattern = conf
+            .ber_pattern
+            .as_deref()
+            .map(crate::ber::parse_pattern)
+            .transpose()
             .map_err(|e| crate::StartupError::config(format!("Invalid --ber-pattern: {e}")))?;
+        let pattern = sent_pattern
+            .as_deref()
+            .unwrap_or(&RESIDUAL_BER_DEFAULT_PATTERN);
         let padding = (0..conf.ber_padding_size)
             .map(|i| pattern[i % pattern.len()])
             .collect();
         extra_tlvs.push(ExtraPaddingTlv { padding }.to_raw());
         // Omit the default pattern sub-TLV, as §5.1.2 permits. Explicit
         // overrides carry their exact four-or-more-byte representation.
-        let value = ResidualBerValue::request(
-            RESIDUAL_BER_PATTERN_SUBTLV_TYPE,
-            conf.ber_pattern.as_ref().map(|_| pattern.as_slice()),
-        )
-        .and_then(|v| v.to_raw())
-        .map_err(|e| crate::StartupError::config(format!("Invalid BER value: {e}")))?;
+        let value =
+            ResidualBerValue::request(RESIDUAL_BER_PATTERN_SUBTLV_TYPE, sent_pattern.as_deref())
+                .and_then(|v| v.to_raw())
+                .map_err(|e| crate::StartupError::config(format!("Invalid BER value: {e}")))?;
         extra_tlvs.push(value);
         log::info!(
             "Residual BER enabled (Type {}, padding_size={}, pattern={})",
             crate::tlv::RESIDUAL_BER_TLV_TYPE,
             conf.ber_padding_size,
-            hex::encode(&pattern)
+            hex::encode(pattern)
         );
-        ber_pattern = Some(pattern);
     }
 
     // Reflected Fixed / IPv6 Extension Header Data TLVs
@@ -468,7 +472,7 @@ pub(super) fn static_tlvs(
     // the Reflected field when it can see the header, or returns the TLV
     // with the C flag set (§4.1, §6.1).
     extra_tlvs.extend(reflected_header_request_tlvs(conf));
-    Ok((extra_tlvs, ber_pattern))
+    Ok((extra_tlvs, sent_pattern))
 }
 
 /// Bytes every probe carries besides its static TLVs: the IP header and any

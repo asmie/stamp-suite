@@ -1,4 +1,4 @@
-//! End-to-end BER measurement (draft-ietf-bpm-stamp-ber-01): padding repair and
+//! End-to-end BER measurement (draft-ietf-bpm-stamp-ber-02): padding repair and
 //! peer compatibility.
 #[cfg(all(
     target_os = "linux",
@@ -41,7 +41,16 @@ fn offset(data: &[u8], base: usize, kind: u8) -> usize {
     panic!("missing TLV {kind}");
 }
 
-async fn measurement(ip: &str, auth: bool, unsupported: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FirstReply {
+    Valid,
+    BerU,
+    PaddingU,
+    MissingPattern,
+}
+
+async fn measurement(ip: &str, auth: bool, first: FirstReply) {
+    let unsupported = matches!(first, FirstReply::BerU | FirstReply::PaddingU);
     let peer = UdpSocket::bind((ip, 0)).await.unwrap();
     let port = peer.local_addr().unwrap().port();
     let mut args = vec![
@@ -77,6 +86,9 @@ async fn measurement(ip: &str, auth: bool, unsupported: bool) {
             .map(str::to_string),
         );
     }
+    if first == FirstReply::MissingPattern {
+        args.extend(["--ber-pattern".into(), "ff00ff00".into()]);
+    }
     let conf = Configuration::try_parse_from(args).unwrap();
     let task = tokio::spawn(async move {
         let key = HmacKey::new(vec![0xab; 16]).unwrap();
@@ -104,10 +116,6 @@ async fn measurement(ip: &str, auth: bool, unsupported: bool) {
             let mut reflected = process_stamp_packet(&data, src, 64, auth, &ctx)
                 .unwrap()
                 .data;
-            if unsupported && i == 0 {
-                let count = offset(&reflected, base, 15);
-                reflected[count] |= 0x80;
-            }
             if !unsupported {
                 let padding = offset(&reflected, base, 1);
                 assert_eq!(&reflected[padding + 4..padding + 20], &[0xff, 0].repeat(8));
@@ -116,6 +124,26 @@ async fn measurement(ip: &str, auth: bool, unsupported: bool) {
                 assert_eq!(&reflected[count + 4..count + 8], &4u32.to_be_bytes());
                 // One independent reverse error; HMAC must remain valid.
                 reflected[padding + 4] ^= 0x80;
+            }
+            if i == 0 {
+                match first {
+                    FirstReply::Valid => {}
+                    FirstReply::BerU | FirstReply::PaddingU => {
+                        let kind = if first == FirstReply::BerU { 15 } else { 1 };
+                        let flag = offset(&reflected, base, kind);
+                        reflected[flag] |= 0x80;
+                    }
+                    FirstReply::MissingPattern => {
+                        // Strip only the explicit default pattern from an open reply.
+                        let ber = offset(&reflected, base, 15);
+                        assert_eq!(
+                            &reflected[ber + 12..ber + 20],
+                            &[0, 13, 0, 4, 255, 0, 255, 0]
+                        );
+                        reflected[ber + 2..ber + 4].copy_from_slice(&8u16.to_be_bytes());
+                        reflected.drain(ber + 12..ber + 20);
+                    }
+                }
             }
             peer.send_to(&reflected, src).await.unwrap();
             // A duplicate reflected datagram must not double BER totals.
@@ -132,50 +160,63 @@ async fn measurement(ip: &str, auth: bool, unsupported: bool) {
     assert_eq!(stats.packets_received, 3);
     let ber = stats.ber.unwrap();
     assert_eq!(ber.disabled_by_peer, unsupported);
+    let samples = match first {
+        FirstReply::Valid => 3,
+        FirstReply::MissingPattern => 2,
+        FirstReply::BerU | FirstReply::PaddingU => 0,
+    };
+    assert_eq!(ber.forward.packets_received, samples);
+    assert_eq!(ber.reverse.packets_received, samples);
     if !unsupported {
-        assert_eq!(ber.forward.packets_received, 3);
-        assert_eq!(ber.forward.padding_bits, 384);
-        assert_eq!(ber.forward.bit_errors, 12);
+        assert_eq!(ber.forward.padding_bits, samples * 128);
+        assert_eq!(ber.forward.bit_errors, samples * 4);
         assert_eq!(ber.forward.max_burst_bits, Some(4));
         assert_eq!(ber.forward.average_max_burst_bits, Some(4.0));
-        assert_eq!(ber.reverse.bit_errors, 3);
+        assert_eq!(ber.reverse.bit_errors, samples);
         assert_eq!(ber.reverse.max_burst_bits, Some(1));
-        assert_eq!(ber.forward.bit_error_ratio, Some(12.0 / 384.0));
+        assert_eq!(ber.forward.bit_error_ratio, Some(4.0 / 128.0));
         assert_eq!(
             ber.intervals
                 .iter()
                 .map(|i| i.forward.packets_received)
                 .sum::<u64>(),
-            3
+            samples
         );
-    } else {
-        assert_eq!(ber.forward.packets_received, 0);
     }
 }
 #[tokio::test]
 async fn ipv4_open_measurement() {
-    measurement("127.0.0.1", false, false).await;
+    measurement("127.0.0.1", false, FirstReply::Valid).await;
 }
 #[tokio::test]
 async fn ipv6_open_measurement() {
-    measurement("::1", false, false).await;
+    measurement("::1", false, FirstReply::Valid).await;
 }
 #[tokio::test]
 async fn ipv4_auth_measurement() {
-    measurement("127.0.0.1", true, false).await;
+    measurement("127.0.0.1", true, FirstReply::Valid).await;
 }
 #[tokio::test]
 async fn ipv6_auth_measurement() {
-    measurement("::1", true, false).await;
+    measurement("::1", true, FirstReply::Valid).await;
 }
 #[tokio::test]
 async fn unsupported_peer_disables_ber_only() {
-    measurement("127.0.0.1", false, true).await;
+    measurement("127.0.0.1", false, FirstReply::BerU).await;
+}
+#[tokio::test]
+async fn padding_u_disables_ber_only() {
+    measurement("127.0.0.1", false, FirstReply::PaddingU).await;
+    measurement("::1", true, FirstReply::PaddingU).await;
+}
+#[tokio::test]
+async fn missing_explicit_default_drops_only_one_ber_sample() {
+    measurement("127.0.0.1", false, FirstReply::MissingPattern).await;
 }
 
 /// A reflector without TLV support (`--tlv-mode ignore`) returns every TLV
 /// with the sender's U flag, Extra Padding included. The sender must take U on
-/// the BER TLV as "unsupported" (draft-ietf-bpm-stamp-ber-01 §5.1) whatever
+/// the BER TLV as "unsupported" (draft-ietf-bpm-stamp-ber-02 §5.1) whatever
 /// the TLV order, warn once and keep measuring delay and loss.
 #[test]
 #[cfg(all(

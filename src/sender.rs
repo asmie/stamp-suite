@@ -250,7 +250,7 @@ pub fn fuzz_reply(
         measurements.sent(seq, probe, seq + 1);
     }
     let mut ber = BerCollector::new(
-        RESIDUAL_BER_DEFAULT_PATTERN.to_vec(),
+        None,
         64,
         Duration::from_secs(1),
         now,
@@ -428,7 +428,7 @@ fn process_response(
                     telemetry
                         .as_ref()
                         .is_some_and(|t| t.hmac.permits_measurements()),
-                    &ber.pattern,
+                    ber.sent_pattern.as_deref(),
                     ctx.pending
                         .get(&seq_num)
                         .and_then(|p| p.ber_padding)
@@ -536,7 +536,7 @@ fn process_response(
                 telemetry
                     .as_ref()
                     .is_some_and(|t| t.hmac.permits_measurements()),
-                &ber.pattern,
+                ber.sent_pattern.as_deref(),
                 ctx.pending
                     .get(&base.sess_sender_seq_number)
                     .and_then(|p| p.ber_padding)
