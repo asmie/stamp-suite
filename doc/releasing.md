@@ -331,12 +331,22 @@ revisions and seven RFC metadata records, and tracks the expired STAMP YANG
 draft separately as watch-only. For drafts, the checker queries Datatracker's
 `/doc/<name>/doc.json` endpoint for the resolved draft state; for RFCs, it
 reads the RFC Editor JSON. It checks each document's identity and required
-fields and saves every JSON response along with its SHA-256. The pin for each
+fields and saves every response along with its SHA-256. The pin for each
 implemented draft must also match the "Revision frozen" text in its matrix.
 Any of the following asks for a review: a new revision, publication as an RFC,
 an inactive draft state, expiry, or a change to an RFC's status or to its
 updates or obsoletes relationships. A draft that expires within 14 days only
 produces a warning.
+
+The same manifest tracks the header reflection, reflected packet control
+and residual BER assignments in the [IANA STAMP registry](https://www.iana.org/assignments/stamp-tlv-types/stamp-tlv-types.xhtml).
+The monitor fetches `stamp-tlv-types.xml` once for both the TLV and sub-TLV
+tables. It compares each pinned number, description, parent and temporary
+expiry. A changed or withdrawn assignment and an expired allocation require
+review. The last 14 days through the expiry date produce warnings. The
+`minimum_updated` date is the oldest reviewed registry revision that can
+support the pins. An older snapshot, malformed metadata or a missing XML
+file makes the check incomplete. Refresh caches created before XML tracking.
 
 For a draft in the Replaced state, the checker reads the `replaces`
 relationships from `/api/v1/doc/relateddocument/` and follows every successor
@@ -358,7 +368,7 @@ entries included.
 ```sh
 python3 scripts/check_standards.py --report /tmp/standards.json --cache /tmp/standards-source
 python3 scripts/check_standards.py --offline /tmp/standards-source \
-  --as-of 2026-09-11 --report /tmp/standards-replay.json
+  --as-of 2026-12-18 --report /tmp/standards-replay.json
 ```
 
 Exit codes: `0` current, `1` specification review needed, `2` incomplete
@@ -381,7 +391,7 @@ GitHub. The workflow stays red while a review is needed. Close the issue by
 hand once you have reconciled the change; a later successful check does not
 close it or change any pins.
 Only a reviewed change to both the implementation and the matrix should move a
-frozen draft revision. The monitor does not check normative text, IANA code
-points or errata. During release review, check the errata page of each RFC and
+frozen draft revision. The monitor does not check normative text, unpinned
+assignments, Rust constants or errata. During release review, check each RFC's errata page and
 keep the result. Watching STAMP YANG does not mean stamp-suite implements YANG,
 and TWAMP-Control stays out of the product's scope.

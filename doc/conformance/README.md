@@ -173,8 +173,10 @@ says what the text claims. See
 [documentation checks](../../CONTRIBUTING.md#tests).
 
 `scripts/check_standards.py` compares [`standards.json`](standards.json) with
-metadata from the IETF Datatracker and the RFC Editor. It reports new
-revisions, drafts that are no longer active, and chains of replacement drafts.
+metadata from the IETF Datatracker, the RFC Editor and IANA. It reports new
+revisions, drafts that are no longer active, chains of replacement drafts
+and changes to the pinned STAMP TLV and sub-TLV assignments. The registry
+pins describe IANA allocations. The matrices track which values the code uses.
 For each implemented draft, it also checks that the `Revision frozen:` line in
 the matrix names the pinned revision. Watch-only entries, such as the expired
 STAMP YANG draft, report changes without claiming an implementation, and a

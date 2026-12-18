@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<registry xmlns="http://www.iana.org/assignments" id="stamp-tlv-types">
+  <updated>2026-12-08</updated>
+  <registry id="stamp-tlv-types-1">
+    <record>
+      <value>12</value>
+      <description>Reflected Test Packet Control</description>
+    </record>
+    <record>
+      <value>13</value>
+      <description>Reflected IPv6 Extension Header Data</description>
+    </record>
+    <record>
+      <value>14</value>
+      <description>Reflected Fixed Header Data</description>
+    </record>
+    <record>
+      <value>15</value>
+      <description>Residual BER in Padding (TEMPORARY - registered 2026-12-07, expires 2027-12-07)</description>
+    </record>
+    <record>
+      <value>16-239</value>
+      <description>Unassigned</description>
+    </record>
+  </registry>
+  <registry id="stamp-tlv-flags">
+    <record>
+      <value>1</value>
+      <description>Malformed TLV</description>
+    </record>
+  </registry>
+  <registry id="stamp-sub-tlv-types">
+    <record>
+      <value>12</value>
+      <description>IPv6 Extension Header Control</description>
+      <used>Reflected Test Packet Control</used>
+    </record>
+    <record>
+      <value>13</value>
+      <description>Bit Pattern in Padding (TEMPORARY - registered 2026-12-07, expires 2027-12-07)</description>
+      <used>Residual BER in Padding</used>
+    </record>
+  </registry>
+</registry>

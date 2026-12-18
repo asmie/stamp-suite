@@ -1,0 +1,259 @@
+# STAMP implementation plan
+
+Baseline reviewed on 18 December 2026 at `4ba48de`. Each numbered item is a
+separate implementation checkpoint. Run its tests, report results and remaining
+limits, then stop for the maintainer to commit. Split a checkpoint further if
+it spans independent changes. Keep each intermediate revision buildable.
+
+## What completion means
+
+| Area | Open work in the [current matrices](conformance/README.md) | Checkpoints |
+|---|---|---|
+| [RFC 9503](conformance/rfc9503.md) | 1 partial, 1 excluded. Nested flags and SR-MPLS forwarding | 13–15 |
+| [RFC 9534](conformance/rfc9534.md) | 8 partial, 1 gap. Physical LAG mapping, steering, validation and shared ports | 16–20 |
+| [RFC 10052](conformance/draft-asymmetrical-pkts.md) | 3 partial, 1 excluded. Initial request, exact MTU sizing, pacing and congestion review | 9–12, 24–26 |
+| [IP header reflection -26](conformance/draft-stamp-ext-hdr.md) | 9 partial. Registry migration, provisioning, capture, reverse headers and selector ambiguity | 1–2, 21–23 |
+| [CoS/ECN -00](conformance/draft-stamp-cos-ecn.md) | 3 partial. Reverse feedback, Classic ECN and L4S behavior | 24–26 |
+| [Residual BER -02](conformance/draft-stamp-ber.md) | 5 partial. Validation, sizing, Type 12 and per-member operation | 9–12, 16–20, 27–29 |
+
+Target complete behavior first on Linux with explicitly verified backend and
+hardware capabilities. Track macOS, Windows, nix and pnet separately. Preserve
+existing portable behavior and test each native backend before claiming parity.
+Record unsupported combinations and exact fallback behavior. Keep the affected
+rows open until demonstrated. Revisit exclusions and newly applicable N-A rows.
+
+Start peer automation and lab preparation early. Key rotation can proceed
+independently. The shared size calculation in 9 feeds Type 12, routing, headers,
+BER and IMIX. Implement physical LAG support once for both micro-sessions
+and BER. Run hardware checks as soon as the relevant code is ready.
+
+## A. Wire compatibility and independent tests
+
+1. **Track IANA assignments.** Extend the [standards checker](../scripts/check_standards.py)
+   and its fixtures to check the [STAMP registries](https://www.iana.org/assignments/stamp-tlv-types/stamp-tlv-types.xhtml)
+   separately for TLVs and sub-TLVs. Pin header data 13/14, control child 12
+   under Type 12, and temporary BER 15 with pattern child 13. Test renumbering,
+   changed parent, expired allocation, stale snapshot and unavailable registry.
+   Keep offline tests deterministic. Use the existing scheduled live check.
+2. **Migrate header reflection.** Replace experimental 246/247/240 in the
+   sender, reflector, fixture generators and decoders. Update the changelog,
+   minor release metadata and coordinated upgrade instructions. Test signed
+   and open packets with both header types, Type 12 and BER in one message.
+   Verify old values get safe unknown-type handling. Avoid automatic aliases
+   because experimental numbers can have different meanings across peers.
+3. **Make interop results actionable.** Extend [interop_apps.py](../scripts/interop_apps.py)
+   and [its summarizer](../scripts/summarize_interop_apps.py) with pinned peer
+   revisions, supported role/feature pairs and explicit expectations. Distinguish
+   base acceptance, validated extension, unsupported, known incompatibility,
+   regression and infrastructure failure. Test the evaluator with recorded
+   good, malformed, missing and unexpectedly accepted replies.
+4. **Gate the stable subset.** Run Teaparty in both roles for shared STAMP
+   cases. Retain twampy and cujo for Light compatibility. Add a short PR job
+   and a scheduled full matrix. Require the expected cases to run and pass.
+   Archive revisions, logs, wire records and per-case JSON using test keys.
+   Keep untrusted peer builds isolated from privileged lab runners.
+5. **Expand peers one at a time.** Add Arcana on FreeBSD for authenticated
+   Direct Measurement and StampLite on Linux for base/authenticated exchanges.
+   Cover both directions, address families, sequence modes, clock formats and
+   extensions where supported. Track Teaparty BER format differences explicitly.
+   Keep the [independent fixtures](testing-interop.md) and require a compatible
+   independent application before claiming BER interoperability with one.
+
+## B. Seamless HMAC rotation
+
+6. **Bound accepted keys.** Extend [key storage](../src/crypto.rs) with one
+   active key and at most one expiring previous key per SSID or default.
+   Default to immediate replacement. Use an atomic snapshot, monotonic expiry
+   and secret zeroization. Test invalid reload rollback, expiry boundaries,
+   explicit revocation, per-SSID precedence and repeated rotations.
+7. **Preserve packet identity.** Select the matching key using bounded
+   verification. Require the same key for the base and extension HMACs when
+   both are present. Sign queued replies and burst copies with the request's
+   key. Keep replay state across rotations. Test mixed signatures, keyed-open
+   traffic, invalid packets, delayed replies and key changes during bursts.
+8. **Roll out a key without downtime.** Support reflector file reload and
+   control API rotation, then sender reload with per-probe reply verification.
+   Document the order of operations in [security](security.md). Rotate the
+   reflector first, switch senders during overlap, drain old probes, then
+   retire the previous key. Exercise two senders under load with zero
+   rotation-induced authentication failures. Test stale-key rejection,
+   concurrent updates, immediate revocation and secret-free diagnostics.
+
+## C. Packet sizing and asymmetric replies
+
+9. **Centralize size accounting.** Share a checked calculation across sender
+   and reflector for route/interface MTU, any known path ceiling, IP options,
+   encapsulation, UDP, STAMP, TLVs, HMAC, alignment and whole BER patterns.
+   Keep link, IP and UDP lengths distinct. Test overflow, unknown MTU, route
+   changes, IPv4/IPv6 and mandatory fields too large to fit.
+10. **Start conservatively.** Send a small initial Type 12 request per session
+    before allowing a configured burst. Preserve zero-reply semantics. Increase
+    within configured limits after valid feedback. Back off on loss, C or CE.
+    Test first packet, retry, reset and recovery with a deterministic clock.
+11. **Implement the [RFC 10052](https://www.rfc-editor.org/rfc/rfc10052.html#section-3)
+    size and limit rules.** Test the single C reply at the egress MTU, zero
+    replies, count, byte-rate and volume limits against packet captures.
+    Exercise conflicting constraints such as BER pattern alignment and local
+    safety caps. Preserve valid wire data, expose the exact shortfall and keep
+    impossible cases partial.
+12. **Measure pacing on the wire.** Add absolute transmit deadlines to
+    [reply dispatch](../src/receiver/transmit.rs). Evaluate Linux scheduled
+    transmission where supported. Test cancellation, concurrent sessions,
+    queue saturation and late deadlines. Compare requested intervals with
+    physical TX timestamps. Report error distributions and misses. A tolerance
+    or a scheduler unit test cannot establish exact nanosecond spacing.
+
+## D. Return paths and physical LAGs
+
+13. **Validate return-path decisions.** Separate parsing, policy and egress
+    choice. Resolve the [nested flag rules](conformance/rfc9503.md#nested-flags)
+    for selected, duplicate, skipped and failed-integrity children. Test
+    malformed lengths and protected bytes with independent wire fixtures.
+    Preserve integrity failures and document any unresolved normative conflict.
+14. **Prove IP and SRv6 transit.** Capture the outgoing interface, source,
+    alternate destination and actual segment traversal in a routed namespace
+    topology. Verify same-link, no-reply and normal routing controls, rejected
+    destinations, missing routes and MTU changes. Check U fallback separately.
+15. **Implement SR-MPLS.** Validate stack lengths and label order. Prototype
+    a Linux forwarding path for explicitly provisioned stacks, with destination
+    policy and depth limits. Verify the imposed labels, transit, removal and
+    delivered reply by capture. Exercise unsupported paths, bad stacks,
+    insufficient MTU and alternate return addresses. Remove the exclusion only
+    after the forwarding test succeeds.
+16. **Prove physical member control.** Build a two-member Linux bond topology.
+    Evaluate ingress identification and deterministic transmit selection on
+    both endpoints. Capture each lower interface independently. Require proof
+    that identical UDP tuples can use either chosen member before selecting a
+    production mechanism. Detect unsupported drivers and bond modes explicitly.
+17. **Map identities.** Provision unique nonzero local member IDs per session
+    and map them to verified bond members. Track interface replacement, link
+    loss and recovery. Reject stale or ambiguous mappings. Reassess the two
+    ID-uniqueness rows currently marked N-A.
+18. **Multiplex and steer senders.** Run several micro-sessions over a shared
+    port pair with independent sequence, replay, loss and learned-peer state.
+    Verify actual egress, simultaneous probes and out-of-order replies.
+19. **Validate both directions.** Derive reflector identity from actual
+    ingress, check supplied IDs and return via the associated member. Validate
+    both IDs and receiving member at the sender before changing state. Test
+    unknown peer ID zero, learning, wrong-member injection, link failure,
+    conflicting return-path requests and recovery without silent rerouting.
+20. **Qualify a physical LAG.** Repeat on two physical links with independent
+    captures and per-port counters. Run open and signed sessions, member
+    removal and restoration. Record evidence for every [RFC 9534](https://www.rfc-editor.org/rfc/rfc9534.html)
+    member check. Keep numeric-only operation available for existing users.
+
+## E. Header reflection and congestion response
+
+21. **Complete capture coverage.** Expose which fixed, nested, fragment and
+    extension headers each receive backend actually provides. Add a capture
+    path where ancillary data is insufficient. Verify exact bytes, truncation,
+    repeated selectors, ambiguous prefixes and zero selectors against captures.
+    Keep the [draft ambiguity](conformance/ext-hdr-26-clarification.md) visible
+    until clarified. Retain the numbered rule and test both interpretations.
+22. **Support bidirectional measurements.** Under explicit policy, locally
+    generate matching reverse IPv6 extension headers in received order, as
+    described in [revision 26, section 5](https://datatracker.ietf.org/doc/draft-ietf-ippm-stamp-ext-hdr/26/).
+    Exclude sender-specific routing information. Inspect the returned headers
+    at the sender. Test control absent, permission denied, cannot-add flags,
+    MTU pressure and independent SRv6 routing. Preserve default denial.
+23. **Validate provisioning.** Check sender ports against a configured local
+    reflector inventory, including distinct bind addresses. Calculate aggregate
+    packet, byte and burst demand against configured receive capacity. Test
+    multiple processes, port conflicts, oversubscription and missing inventory.
+    Report when deployment-wide capacity cannot be established.
+24. **Complete marking feedback.** Verify DSCP policy, ECN capability bits
+    and observed reverse marks on each native OS. Add missing platform receive
+    metadata and marking support where available. Exercise both IP families,
+    forward-only and reverse-only CE, bleaching and unavailable feedback.
+    Separate [draft -00](https://datatracker.ietf.org/doc/draft-ietf-bpm-stamp-cos-ecn/00/)
+    behavior from original RFC 8972 fallback rules in tests and configuration.
+25. **Verify Classic ECN behavior.** Map congestion requirements to the
+    [sender controller](../src/sender/congestion.rs). Test feedback windows,
+    loss, delayed or duplicate marks, recovery and Type 12 response bounds.
+    Review the RFC 8085 exclusion in the Type 12 matrix and document which
+    requirements apply to STAMP. Validate under controlled bottleneck load.
+26. **Implement and qualify L4S separately.** Specify scalable response,
+    feedback accuracy and fallback conditions before enabling ECT(1) operation
+    with a scalable controller. Test sustained and sparse marking, overload,
+    Classic coexistence and reverse bursts. Verify response traces against
+    [RFC 3168](https://www.rfc-editor.org/rfc/rfc3168.html) and
+    [RFC 9330](https://www.rfc-editor.org/rfc/rfc9330.html) as applicable.
+    Keep unsupported modes explicit if the available feedback is insufficient.
+
+## F. Residual BER and packet-size distributions
+
+27. **Validate zero-checksum ingress.** For the [BER -02 profile](https://datatracker.ietf.org/doc/draft-ietf-bpm-stamp-ber/02/),
+    obtain verified IPv4 checksum metadata or enforce strict checks for every
+    packet on the configured listener. Validate provisioned tuple, session,
+    timestamp plausibility, framing, replay and integrity before mutating state.
+    Test corrupted open and signed packets, legitimate reordering and nonzero
+    checksum controls. Preserve the IPv6 prohibition and existing TX restrictions.
+28. **Fill available space automatically.** Add opt-in symmetric and link-MTU
+    BER sizing using checkpoint 9. Include path limits, changing routes, HMAC,
+    positive whole patterns and no-fit errors. Check exact bytes, requested
+    versus observed size and denominator accounting with the independent
+    [BER peer](../scripts/interop_ber.py).
+29. **Qualify combined BER operation.** Exercise Type 12 sizing and pacing,
+    physical LAG members, pattern changes, burst length and independent
+    directional exclusions. Inject known payload errors on one member and
+    verify that the other member remains unaffected. Distinguish dropped
+    probes from measured bit errors. Disclose the limits of endpoint-visible
+    residual BER for frames lost to hardware checks.
+30. **Define IMIX inputs.** Add ordered repeating sequences and weighted,
+    seeded distributions to CLI and TOML. Define sizes in UDP payload bytes
+    by default. Support explicit frame-size accounting for
+    [RFC 6985 IMIX Genome](https://www.rfc-editor.org/rfc/rfc6985.html)
+    sequences, documenting link headers, tags, FCS and MTU. Reject impossible
+    sizes with the minimum feasible length. Include a 64-byte Ethernet frame
+    test, which cannot hold even an open base STAMP packet over IPv4.
+31. **Generate and report IMIX.** Select a size per new probe with independent
+    reproducible state per target and micro-session. Keep interval scheduling
+    independent. Specify retry behavior and interactions with fixed padding,
+    BER auto-fill and Type 12 reply sizing. Test captured sequences, weighted
+    frequencies, seed replay, route shrinkage, rate caps and signed probes.
+    Report requested and actual size histograms, failures and per-size loss.
+
+## G. Physical evidence and publication
+
+32. **Prepare the lab early.** Automate the [NIC procedure](testing-hardware-timestamps.md)
+    on two synchronized Linux hosts with hardware RX/TX support. Use two
+    ports per host for the LAG work. Record topology, NIC model, firmware,
+    driver, kernel, offloads, timestamp configuration, clock offset and
+    uncertainty. Restore settings after success or failure. Keep the hardware
+    runner isolated and restricted to reviewed revisions.
+33. **Validate actual timestamps.** Compare off, kernel software and hardware
+    runs over IPv4/IPv6, open/authenticated and NTP/truncated PTP. Independently
+    decode Type 3 and correlate Type 7 Follow-Up with the prior sequence.
+    Confirm sender TX corrections and RX sources separately. Count hardware,
+    software, missing and mixed samples. Reject unsupported hardware claims
+    and suppress one-way accuracy claims without clock alignment evidence.
+34. **Publish reproducible benchmarks.** Extend the [benchmark procedure](benchmarks.md)
+    with a two-host workload alongside Criterion and loopback. Sweep packet
+    sizes, IMIX, offered rate, session count, HMAC, BER and Type 12. Propose
+    five measured repetitions after warm-up for each published point. Report
+    offered and delivered pps, loss, p50/p95/p99 latency, pacing error, CPU,
+    memory and run-to-run spread. Record sample counts and generator saturation.
+    Publish a versioned Markdown summary with commands, commit, environment,
+    sanitized raw JSON/CSV and hashes as release artifacts. Label loopback and
+    physical results separately. Reproduce a published point from the recipe.
+
+## Tests and release criteria
+
+- For each checkpoint, run targeted regressions and the checks relevant to its
+  files. For Rust changes run formatting, locked tests with default and all
+  features, and the relevant Clippy checks. Exercise `ttl-pnet` separately
+  when touching packet I/O. All features select nix on Linux.
+- For scripts run `python3 -B -m unittest discover -s scripts/tests`. For
+  documentation run `python3 -B scripts/check_doc_links.py`. Update conformance
+  evidence, counts and citations with each behavior change. Run the existing
+  [conformance workflow](../.github/workflows/conformance.yml) checks applicable
+  to the change, including independent fixtures and [namespace tests](testing-netns.md).
+- Record pass, fail, unsupported and unavailable separately. Preserve evidence
+  by revision, role, address family, backend and platform. A skipped lab test
+  leaves its physical claim open. Pause after reporting each checkpoint for
+  the maintainer's commit.
+- Before release, review the six matrices against current RFCs, draft revisions
+  and IANA entries. Exercise the combined paths, including key rotation during
+  bursts, IMIX over a changing route and per-member BER. Publish a support
+  table with the remaining exceptions. Claim full coverage only for a named
+  profile with all applicable requirements demonstrated.

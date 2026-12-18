@@ -2,6 +2,23 @@
   "schema_version": 1,
   "documents": [
     {
+      "kind": "iana",
+      "name": "stamp-tlv-types",
+      "minimum_updated": "2026-12-08",
+      "expected": {
+        "tlv": {
+          "12": { "description": "Reflected Test Packet Control" },
+          "13": { "description": "Reflected IPv6 Extension Header Data" },
+          "14": { "description": "Reflected Fixed Header Data" },
+          "15": { "description": "Residual BER in Padding", "expires": "2027-12-07" }
+        },
+        "sub_tlv": {
+          "12": { "description": "IPv6 Extension Header Control", "used": "Reflected Test Packet Control" },
+          "13": { "description": "Bit Pattern in Padding", "used": "Residual BER in Padding", "expires": "2027-12-07" }
+        }
+      }
+    },
+    {
       "kind": "rfc",
       "name": "rfc10052",
       "expected": {

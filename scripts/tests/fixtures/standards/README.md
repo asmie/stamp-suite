@@ -10,3 +10,8 @@ Document fields come from `/doc/<name>/doc.json`; relationships come from
 `https://datatracker.ietf.org`. Unused metadata is omitted. Tests modify copies
 or construct separate responses for malformed metadata, cycles, branches,
 traversal bounds, publication and watch-only behavior.
+
+`stamp-tlv-types.xml` reduces the [IANA STAMP registry](https://www.iana.org/assignments/stamp-tlv-types/stamp-tlv-types.xml)
+updated on 8 December 2026 to the monitored assignments and examples of
+unrelated records. The same numbers occur in both code spaces. The sub-TLV
+registry identifies the parent by name in `used`.

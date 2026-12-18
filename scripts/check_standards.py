@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare frozen protocol revisions with public IETF/RFC Editor metadata.
+"""Compare frozen protocol revisions and assignments with IETF, RFC Editor and IANA metadata.
 
 Exit 0: current (expiry warnings are advisory); 1: review needed; 2: incomplete
 check. Network errors never mean 'unchanged'. See doc/releasing.md.
@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import sys
 import urllib.request
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "doc/conformance/standards.json"
@@ -21,6 +22,30 @@ MAX_DRAFT_DOCUMENTS = 16
 MAX_REPLACEMENT_VISITS = 64
 MAX_SOURCE_BYTES = 2_000_000
 DRAFT_NAME = r"draft-[a-z0-9-]+"
+IANA_URL = "https://www.iana.org/assignments/stamp-tlv-types/stamp-tlv-types.xml"
+IANA_NS = "{http://www.iana.org/assignments}"
+IANA_TABLES = {"tlv": "stamp-tlv-types-1", "sub_tlv": "stamp-sub-tlv-types"}
+
+
+def validate_iana_pins(entry):
+    pins = entry["expected"]
+    if entry["name"] != "stamp-tlv-types" or not isinstance(pins, dict) or pins.keys() != IANA_TABLES.keys():
+        raise ValueError("invalid STAMP registry manifest")
+    date.fromisoformat(entry["minimum_updated"])
+    for table in IANA_TABLES:
+        if not isinstance(pins[table], dict) or not pins[table]:
+            raise ValueError("missing IANA assignments: " + table)
+        for code, pin in pins[table].items():
+            if not re.fullmatch(r"[1-9][0-9]{0,2}", code) or int(code) > 254:
+                raise ValueError("invalid IANA codepoint: " + code)
+            fields = {"description", "used"} if table == "sub_tlv" else {"description"}
+            if not isinstance(pin, dict) or set(pin) - {"expires"} != fields or any(
+                    not isinstance(pin[k], str) or not pin[k].strip() for k in fields):
+                raise ValueError(f"invalid IANA pin: {table} {code}")
+            if "expires" in pin:
+                date.fromisoformat(pin["expires"])
+            if "used" in pin and not any(p["description"] == pin["used"] for p in pins["tlv"].values()):
+                raise ValueError("untracked parent TLV: " + pin["used"])
 
 
 def validate_manifest(manifest, root=ROOT):
@@ -55,6 +80,8 @@ def validate_manifest(manifest, root=ROOT):
             if full_revision not in marker and not (
                     short_revision and short_revision.group(1) == entry["revision"]):
                 raise ValueError("matrix/frozen revision mismatch: " + name)
+        elif entry["kind"] == "iana":
+            validate_iana_pins(entry)
         elif entry["kind"] == "rfc":
             if not re.fullmatch(r"rfc\d+", name):
                 raise ValueError("invalid RFC identity")
@@ -66,12 +93,95 @@ def validate_manifest(manifest, root=ROOT):
 
 
 def source_url(entry):
+    if entry["kind"] == "iana":
+        return IANA_URL
     if entry["kind"] == "draft":
         return "https://datatracker.ietf.org/doc/" + entry["name"] + "/doc.json"
     return "https://www.rfc-editor.org/rfc/" + entry["name"] + ".json"
 
 
+def iana_text(node, field):
+    values = node.findall(IANA_NS + field)
+    if len(values) != 1 or len(values[0]) or not (values[0].text or "").strip():
+        raise ValueError(f"missing or invalid IANA field: {field}")
+    return " ".join(values[0].text.split())
+
+
+def parse_iana(raw, pins):
+    """Index the two independent code spaces from one bounded registry snapshot."""
+    xml = raw.decode("utf-8")
+    if "<!DOCTYPE" in xml:
+        raise ValueError("unexpected DTD in IANA metadata")
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError as error:
+        raise ValueError(f"invalid IANA XML: {error}") from error
+    if root.tag != IANA_NS + "registry" or root.get("id") != "stamp-tlv-types":
+        raise ValueError("mismatched IANA registry")
+    observed = {"updated": date.fromisoformat(iana_text(root, "updated")).isoformat()}
+    for table, registry_id in IANA_TABLES.items():
+        sections = root.findall(f"{IANA_NS}registry[@id='{registry_id}']")
+        if len(sections) != 1:
+            raise ValueError("missing or duplicate IANA registry: " + registry_id)
+        records = sections[0].findall(IANA_NS + "record")
+        if not records:
+            raise ValueError("empty IANA registry: " + registry_id)
+        assignments = {}
+        for record in records:
+            code = iana_text(record, "value")
+            first, separator, last = code.partition("-")
+            if not re.fullmatch(r"0|[1-9][0-9]{0,2}", first) or int(first) > 255:
+                raise ValueError(f"invalid IANA codepoint: {table} {code}")
+            if separator:
+                if not re.fullmatch(r"[1-9][0-9]{0,2}", last) or not int(first) < int(last) <= 255:
+                    raise ValueError(f"invalid IANA range: {table} {code}")
+                continue  # Unassigned and reserved ranges cannot satisfy a pin.
+            if code not in pins[table]:
+                continue
+            if code in assignments:
+                raise ValueError(f"duplicate IANA codepoint: {table} {code}")
+            description = iana_text(record, "description")
+            name, marker, temporary = description.partition(" (TEMPORARY")
+            fields = {"description": name}
+            if marker:
+                match = re.search(r", expires (\d{4}-\d{2}-\d{2})\)$", temporary)
+                if not match:
+                    raise ValueError(f"invalid IANA expiry: {table} {code}")
+                fields["expires"] = date.fromisoformat(match[1]).isoformat()
+            if table == "sub_tlv" and name not in ("Unassigned", "Reserved"):
+                fields["used"] = iana_text(record, "used")
+            assignments[code] = fields
+        observed[table] = assignments
+    return observed
+
+
+def compare_iana(entry, observed, today):
+    if date.fromisoformat(observed["updated"]) < date.fromisoformat(entry["minimum_updated"]):
+        raise ValueError("stale IANA registry snapshot: " + observed["updated"])
+    problems, warnings = [], []
+    for table, pins in entry["expected"].items():
+        for code, pin in pins.items():
+            label = f"{table} {code} ({pin['description']})"
+            actual = observed[table].get(code)
+            if actual is None:
+                problems.append(f"{label} no longer assigned")
+                continue
+            for field in ("description", "used", "expires"):
+                if actual.get(field) != pin.get(field):
+                    problems.append(f"{label} {field} changed: {pin.get(field)!r} -> {actual.get(field)!r}")
+            if "expires" in actual:
+                expiry = date.fromisoformat(actual["expires"])
+                remaining = (expiry - today).days
+                if remaining < 0:
+                    problems.append(f"{label} expired on {expiry}")
+                elif remaining <= 14:
+                    warnings.append(f"{label} expires on {expiry} ({remaining} days)")
+    return problems, warnings
+
+
 def compare(entry, observed, today):
+    if entry["kind"] == "iana":
+        return compare_iana(entry, observed, today)
     problems, warnings = [], []
     if entry["kind"] == "draft":
         if observed.get("name") != entry["name"] or not re.fullmatch(r"\d{2}", str(observed.get("rev", ""))):
@@ -111,7 +221,7 @@ def compare(entry, observed, today):
     return problems, warnings
 
 
-def read_source(url, filename, sources, offline=None, cache=None):
+def read_bytes(url, filename, sources, offline, cache):
     if offline is not None:
         with (offline / filename).open("rb") as source:
             raw = source.read(MAX_SOURCE_BYTES + 1)
@@ -124,7 +234,11 @@ def read_source(url, filename, sources, offline=None, cache=None):
     if cache is not None:
         (cache / filename).write_bytes(raw)
     sources.append({"source": url, "file": filename, "sha256": hashlib.sha256(raw).hexdigest()})
-    observed = json.loads(raw)
+    return raw
+
+
+def read_source(url, filename, sources, offline=None, cache=None):
+    observed = json.loads(read_bytes(url, filename, sources, offline, cache))
     if not isinstance(observed, dict):
         raise ValueError("metadata must be a JSON object")
     return observed
@@ -200,8 +314,12 @@ def check(entry, today, offline=None, cache=None):
     result = {"name": entry["name"], "source": source_url(entry),
               "watch_only": entry.get("watch_only", False), "sources": []}
     try:
-        observed = read_source(result["source"], entry["name"] + ".json",
-                               result["sources"], offline, cache)
+        if entry["kind"] == "iana":
+            raw = read_bytes(result["source"], entry["name"] + ".xml", result["sources"], offline, cache)
+            observed = parse_iana(raw, entry["expected"])
+        else:
+            observed = read_source(result["source"], entry["name"] + ".json",
+                                   result["sources"], offline, cache)
         result["sha256"] = result["sources"][0]["sha256"]
         problems, warnings = compare(entry, observed, today)
         result.update(status="review" if problems else "current", problems=problems,
@@ -223,7 +341,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--offline", type=Path, help="recheck saved metadata without networking")
-    parser.add_argument("--cache", type=Path, help="save downloaded source JSON")
+    parser.add_argument("--cache", type=Path, help="save downloaded JSON and XML sources")
     parser.add_argument("--as-of", type=date.fromisoformat, help="date for reproducible expiry checks (YYYY-MM-DD)")
     args = parser.parse_args()
     today = args.as_of or datetime.now(timezone.utc).date()

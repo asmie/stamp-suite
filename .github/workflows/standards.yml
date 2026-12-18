@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Check tracked IETF and RFC Editor metadata
+      - name: Check tracked IETF, RFC Editor and IANA metadata
         id: standards
         run: python3 scripts/check_standards.py --report standards-report.json --cache standards-source
       - uses: actions/upload-artifact@v7.0.1
@@ -30,6 +30,7 @@ jobs:
           path: |
             standards-report.json
             standards-source/*.json
+            standards-source/*.xml
           if-no-files-found: error
       - name: Create or update the standards review issue
         if: ${{ !cancelled() && steps.standards.outcome == 'failure' }}

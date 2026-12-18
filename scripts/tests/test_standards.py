@@ -16,6 +16,87 @@ spec.loader.exec_module(standards)
 FIXTURES = Path(__file__).parent / "fixtures/standards/ber-replacement"
 
 
+class IanaChecks(unittest.TestCase):
+    def setUp(self):
+        manifest = json.loads(standards.MANIFEST.read_text())
+        self.entry, = [e for e in manifest["documents"] if e["kind"] == "iana"]
+        self.today = date(2026, 12, 18)
+        self.filename = "stamp-tlv-types.xml"
+        self.xml = (FIXTURES.parent / self.filename).read_text()
+
+    def check_xml(self, xml, today=None):
+        with patch.object(standards.urllib.request, "urlopen", return_value=io.BytesIO(xml.encode())):
+            return standards.check(self.entry, today or self.today)
+
+    def test_one_fetch_covers_both_registries_and_replays_identically(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary)
+            raw = self.xml.encode()
+            with patch.object(standards.urllib.request, "urlopen", return_value=io.BytesIO(raw)) as fetch:
+                result = standards.check(self.entry, self.today, cache=cache)
+            fetch.assert_called_once()
+            self.assertEqual(fetch.call_args.args[0].full_url, standards.IANA_URL)
+            self.assertEqual(result["status"], "current")
+            self.assertEqual(result["observed"]["tlv"]["13"]["description"], "Reflected IPv6 Extension Header Data")
+            self.assertEqual(result["observed"]["sub_tlv"]["13"]["used"], "Residual BER in Padding")
+            self.assertEqual(result["sources"], [{"source": standards.IANA_URL, "file": self.filename,
+                                                   "sha256": hashlib.sha256(raw).hexdigest()}])
+            self.assertEqual((cache / self.filename).read_bytes(), raw)
+            with patch.object(standards.urllib.request, "urlopen", side_effect=AssertionError("offline")):
+                self.assertEqual(standards.check(self.entry, self.today, offline=cache), result)
+                (cache / self.filename).unlink()
+                self.assertEqual(standards.check(self.entry, self.today, offline=cache)["status"], "error")
+
+    def test_changes_require_review_in_the_right_registry(self):
+        for before, after, label in [
+                ("<value>13</value>", "<value>11</value>", "tlv 13"),
+                ("Reflected Fixed Header Data", "Unassigned", "tlv 14"),
+                ("Reflected Test Packet Control", "Other control", "tlv 12"),
+                ("<used>Reflected Test Packet Control", "<used>Other control", "sub_tlv 12"),
+                ("<used>Residual BER in Padding", "<used>Other padding", "sub_tlv 13"),
+                ("2027-12-07", "2028-12-07", "tlv 15"),
+                (" (TEMPORARY - registered 2026-12-07, expires 2027-12-07)", "", "tlv 15")]:
+            with self.subTest(change=before):
+                result = self.check_xml(self.xml.replace(before, after, 1))
+                self.assertEqual(result["status"], "review")
+                self.assertEqual(len(result["problems"]), 1)
+                self.assertTrue(result["problems"][0].startswith(label + " "))
+
+    def test_expiry_warns_through_last_day_then_requires_review(self):
+        for day, expected in [(date(2027, 11, 22), 0), (date(2027, 11, 23), 2), (date(2027, 12, 7), 2)]:
+            result = self.check_xml(self.xml, day)
+            self.assertEqual(result["status"], "current")
+            self.assertEqual(len(result["warnings"]), expected)
+        result = self.check_xml(self.xml, date(2027, 12, 8))
+        self.assertEqual(result["status"], "review")
+        self.assertEqual(len(result["problems"]), 2)
+
+    def test_unavailable_stale_or_invalid_registry_is_incomplete(self):
+        with patch.object(standards.urllib.request, "urlopen", side_effect=OSError("unavailable")):
+            self.assertEqual(standards.check(self.entry, self.today)["status"], "error")
+        for xml in ["<html/>", self.xml[:-12], '<!DOCTYPE registry>' + self.xml.split("\n", 1)[1],
+                    self.xml.replace("2026-12-08", "2026-12-07"),
+                    self.xml.replace("stamp-sub-tlv-types", "other"),
+                    self.xml.replace("stamp-tlv-flags", "stamp-sub-tlv-types"),
+                    self.xml.replace("<value>14", "<value>13"),
+                    self.xml.replace("<value>14", "<value>256"),
+                    self.xml.replace("Reflected Fixed Header Data", ""),
+                    self.xml.replace("<used>Residual BER in Padding</used>", ""),
+                    self.xml.replace("2027-12-07", "invalid")]:
+            with self.subTest(xml=xml):
+                self.assertEqual(self.check_xml(xml)["status"], "error")
+
+    def test_invalid_assignment_pins_fail_before_fetch(self):
+        pins = self.entry["expected"]
+        for changes in [{"name": "unrelated"}, {"minimum_updated": "invalid"},
+                        {"expected": {"tlv": pins["tlv"]}},
+                        {"expected": {**pins, "tlv": {"256": {"description": "invalid"}}}},
+                        {"expected": {**pins, "sub_tlv": {"13": {"description": "x", "used": "unknown"}}}},
+                        {"expected": {**pins, "sub_tlv": {"13": {"description": "x"}}}}]:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                standards.validate_manifest({"schema_version": 1, "documents": [{**self.entry, **changes}]})
+
+
 class StandardsChecks(unittest.TestCase):
     def setUp(self):
         self.entry = {"kind": "draft", "name": "draft-ietf-example", "revision": "01"}
