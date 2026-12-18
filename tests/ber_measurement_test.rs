@@ -21,6 +21,7 @@ use stamp_suite::{
     crypto::HmacKey,
     receiver::{process_stamp_packet, ProcessingContext},
     sender::run_sender,
+    stats::OutputFormat,
     tlv::{TlvList, TlvType},
 };
 use std::time::Duration;
@@ -47,6 +48,7 @@ enum FirstReply {
     BerU,
     PaddingU,
     MissingPattern,
+    BaseOnly,
 }
 
 async fn measurement(ip: &str, auth: bool, first: FirstReply) {
@@ -128,6 +130,7 @@ async fn measurement(ip: &str, auth: bool, first: FirstReply) {
             if i == 0 {
                 match first {
                     FirstReply::Valid => {}
+                    FirstReply::BaseOnly => reflected.truncate(base),
                     FirstReply::BerU | FirstReply::PaddingU => {
                         let kind = if first == FirstReply::BerU { 15 } else { 1 };
                         let flag = offset(&reflected, base, kind);
@@ -158,15 +161,50 @@ async fn measurement(ip: &str, auth: bool, first: FirstReply) {
         .unwrap();
     task.await.unwrap();
     assert_eq!(stats.packets_received, 3);
-    let ber = stats.ber.unwrap();
+    let ber = stats.ber.as_ref().unwrap();
     assert_eq!(ber.disabled_by_peer, unsupported);
     let samples = match first {
         FirstReply::Valid => 3,
-        FirstReply::MissingPattern => 2,
+        FirstReply::MissingPattern | FirstReply::BaseOnly => 2,
         FirstReply::BerU | FirstReply::PaddingU => 0,
     };
-    assert_eq!(ber.forward.packets_received, samples);
-    assert_eq!(ber.reverse.packets_received, samples);
+    let received = if unsupported { 1 } else { 3 };
+    assert_eq!(ber.measurement_point, "session_sender");
+    assert_eq!(ber.replies_received, received);
+    assert_eq!(
+        ber.intervals
+            .iter()
+            .map(|i| i.replies_received)
+            .sum::<u64>(),
+        received
+    );
+    for direction in [&ber.forward, &ber.reverse] {
+        assert_eq!(direction.packets_received, samples);
+        assert_eq!(direction.valid_samples, samples);
+        assert_eq!(direction.excluded_samples, received - samples);
+        assert_eq!(direction.packet_error_ratio, (!unsupported).then_some(1.0));
+    }
+    if unsupported {
+        let render = |format| {
+            let mut out = Vec::new();
+            stats.write_report(&mut out, format, false, false).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let text = render(OutputFormat::Text);
+        assert!(text.contains("measurement_point=session_sender replies_received=1"));
+        assert_eq!(
+            text.matches("valid_samples=0 excluded_samples=1").count(),
+            2
+        );
+        assert_eq!(text.matches("BER=n/a packet_error_ratio=n/a").count(), 2);
+        let json: serde_json::Value = serde_json::from_str(&render(OutputFormat::Json)).unwrap();
+        assert_eq!(
+            json["ber"]["intervals"][0]["reverse"]["excluded_samples"],
+            1
+        );
+        let csv = render(OutputFormat::Csv);
+        assert!(csv.contains(&serde_json::to_string(ber).unwrap().replace('"', "\"\"")));
+    }
     if !unsupported {
         assert_eq!(ber.forward.padding_bits, samples * 128);
         assert_eq!(ber.forward.bit_errors, samples * 4);
@@ -212,6 +250,12 @@ async fn padding_u_disables_ber_only() {
 #[tokio::test]
 async fn missing_explicit_default_drops_only_one_ber_sample() {
     measurement("127.0.0.1", false, FirstReply::MissingPattern).await;
+}
+
+#[tokio::test]
+async fn base_only_reply_is_received_but_excluded_from_both_ber_directions() {
+    measurement("127.0.0.1", false, FirstReply::BaseOnly).await;
+    measurement("::1", true, FirstReply::BaseOnly).await;
 }
 
 /// A reflector without TLV support (`--tlv-mode ignore`) returns every TLV
@@ -613,6 +657,9 @@ async fn stateful_type12_burst_measures_resized_ber_in_both_directions() {
             .unwrap();
         assert_eq!(stats.packets_received, 1, "{}", peer.diagnostics());
         let ber = stats.ber.unwrap();
+        assert_eq!(ber.replies_received, 3);
+        assert_eq!(ber.forward.excluded_samples, 0);
+        assert_eq!(ber.reverse.excluded_samples, 0);
         assert_eq!(ber.forward.packets_received, 1);
         assert_eq!(ber.forward.padding_bits, 128);
         assert_eq!(ber.reverse.packets_received, 3, "{}", peer.diagnostics());

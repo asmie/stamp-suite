@@ -105,7 +105,13 @@ error. It counts the first valid forward result once per probe and each
 valid reverse result once per reflector sequence number. Empty or omitted
 padding yields no reverse sample. C on either Type 12 or BER excludes both
 directions.
-See [measurement semantics](measurements.md#integrity-and-ber).
+
+For sender dashboards, use `ber.replies_received` for admitted replies
+and each direction's `valid_samples` and `excluded_samples` for BER.
+Directional `packets_received` remains an alias for `valid_samples`.
+Intervals with only exclusions now appear in the report. Treat missing
+ratios as unavailable and keep them out of averages.
+See [sender BER counters](measurements.md#reading-sender-ber-counters).
 
 ## Zero-checksum ingress boundary
 

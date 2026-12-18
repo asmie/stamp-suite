@@ -253,8 +253,8 @@ OWD summary.
 
 Active BER uses the combined successor TLV (Type 15) with an
 optional pattern sub-TLV (Type 13). The default pattern is the four bytes
-FF00FF00. The U, M, I and C checks on the parent and nested TLVs run before
-anything is recorded. U on Extra Padding, the BER TLV or a BER sub-TLV sets
+FF00FF00. The sender checks U, M, I and C on parent and nested TLVs before
+accepting a sample. U on Extra Padding, the BER TLV or a BER sub-TLV sets
 `disabled_by_peer` and logs one warning. The sender ignores U after M.
 C alone drops that reply's BER sample. Both directions also lose the sample
 if an explicitly requested pattern is missing or changed in the reply.
@@ -289,8 +289,38 @@ For example, one probe with 16 padding bytes and three valid replies with
 8 padding bytes and distinct reflector sequences contributes 128 forward
 bits and 192 reverse bits. The top-level RTT count increases by one.
 
-The `ber` object holds directional totals, intervals, alarms and omission
-counts. An interval can have samples in just one direction.
+### Reading sender BER counters
+
+The `ber` object identifies its `measurement_point` as `session_sender`.
+The totals and each interval use the sender's receive time. Forward results
+come from the reflector's reports. Only the reflector can count requests
+that reached it when their replies never reached the sender.
+
+| Field | What the sender counts |
+|---|---|
+| `replies_received` | Unique replies admitted for probes sent with BER enabled, including replies with missing or unusable TLVs. |
+| `forward.valid_samples`, `reverse.valid_samples` | Results accepted in that direction. The legacy directional `packets_received` fields keep this meaning. |
+| `forward.excluded_samples`, `reverse.excluded_samples` | Attempts that failed BER validation or lacked a result for an eligible direction. |
+| `packet_error_ratio` | Valid samples with errors divided by valid samples in that direction. |
+| `bit_error_ratio` | Bit errors divided by padding bits from valid samples in that direction. |
+
+An unanswered probe adds no receipt or exclusion. Exact duplicates and
+replies rejected by base authentication or session checks also add neither.
+The reply that disables BER counts as an exclusion for each eligible
+direction. Later probes sent without BER fall outside these counters.
+
+Receipts can exceed valid plus excluded samples. A late symmetric reply,
+an in-flight reply after BER was disabled, or a Type 12 copy for a direction
+that already has a valid result adds only a receipt for that direction.
+An earlier failed attempt stays in its original interval when a later copy
+succeeds. In the three-reply example above, the sender reports three
+receipts, one valid forward sample, three valid reverse samples and no
+exclusions.
+
+An interval with only excluded samples is retained. Ratios without a
+denominator are `null` in JSON and CSV and `n/a` in the text totals.
+They neither trigger nor reset threshold alarms.
+
 See [BER history](statistics.md#memory-and-ber-history),
 the [TLV reference](architecture.md#tlv-extensions-reference) and the
 [BER draft conformance](conformance/draft-stamp-ber.md).

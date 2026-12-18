@@ -168,12 +168,17 @@ pub(crate) fn observation(
 
 #[derive(Clone, Default, serde::Serialize)]
 pub struct DirectionSummary {
+    /// Legacy name for valid_samples. Sender receipts are counted on the
+    /// enclosing summary because one reply can supply either or both samples.
     pub packets_received: u64,
+    pub valid_samples: u64,
+    pub excluded_samples: u64,
     pub packets_with_errors: u64,
     pub padding_bits: u64,
     pub bit_errors: u64,
     pub bit_error_ratio: Option<f64>,
     pub bit_errors_per_million: Option<f64>,
+    pub packet_error_ratio: Option<f64>,
     pub packets_with_errors_per_million: Option<f64>,
     pub burst_samples: u64,
     pub max_burst_bits: Option<u32>,
@@ -182,13 +187,18 @@ pub struct DirectionSummary {
     burst_sum: u64,
 }
 impl DirectionSummary {
-    fn record(&mut self, sample: Sample) {
+    fn record(&mut self, sample: Option<Sample>) {
+        let Some(sample) = sample else {
+            self.excluded_samples += 1;
+            return;
+        };
         let Sample {
             bits,
             errors,
             burst,
         } = sample;
-        self.packets_received += 1;
+        self.valid_samples += 1;
+        self.packets_received = self.valid_samples;
         self.packets_with_errors += u64::from(errors != 0);
         self.padding_bits += bits;
         self.bit_errors += u64::from(errors);
@@ -201,8 +211,8 @@ impl DirectionSummary {
         self.bit_error_ratio =
             (self.padding_bits != 0).then(|| self.bit_errors as f64 / self.padding_bits as f64);
         self.bit_errors_per_million = self.bit_error_ratio.map(|v| v * 1_000_000.0);
-        self.packets_with_errors_per_million =
-            Some(self.packets_with_errors as f64 / self.packets_received as f64 * 1_000_000.0);
+        self.packet_error_ratio = Some(self.packets_with_errors as f64 / self.valid_samples as f64);
+        self.packets_with_errors_per_million = self.packet_error_ratio.map(|v| v * 1_000_000.0);
     }
 }
 
@@ -210,13 +220,9 @@ impl DirectionSummary {
 pub struct IntervalSummary {
     pub index: u64,
     pub complete: bool,
+    pub replies_received: u64,
     pub forward: DirectionSummary,
     pub reverse: DirectionSummary,
-}
-impl IntervalSummary {
-    fn has_samples(&self) -> bool {
-        self.forward.packets_received != 0 || self.reverse.packets_received != 0
-    }
 }
 #[derive(Clone, serde::Serialize)]
 pub struct Alarm {
@@ -228,6 +234,11 @@ pub struct Alarm {
 }
 #[derive(Clone, serde::Serialize)]
 pub struct BerSummary {
+    /// Forward results here are reported by the peer. The sender cannot
+    /// infer how many requests actually reached the reflector.
+    pub measurement_point: &'static str,
+    /// Unique admitted replies to probes sent with BER enabled.
+    pub replies_received: u64,
     pub disabled_by_peer: bool,
     pub interval_ms: u64,
     /// Padding in the latest successfully sent BER probe, or the startup fit.
@@ -272,6 +283,8 @@ impl BerCollector {
             above: [false; 4],
             current: IntervalSummary::default(),
             summary: BerSummary {
+                measurement_point: "session_sender",
+                replies_received: 0,
                 disabled_by_peer: false,
                 interval_ms: interval.as_millis() as u64,
                 padding_bytes: padding,
@@ -290,7 +303,7 @@ impl BerCollector {
             return;
         }
         self.current.complete = true;
-        if self.current.has_samples() {
+        if self.current.replies_received != 0 {
             self.check_alarms();
             if self.summary.intervals.len() == BER_HISTORY_LIMIT {
                 self.summary.intervals.pop_front();
@@ -345,32 +358,48 @@ impl BerCollector {
             }
         }
     }
-    pub fn record(&mut self, observation: Observation, now: Instant) {
+    /// Count admission before checking BER eligibility, integrity or TLVs.
+    pub fn received(&mut self, now: Instant) {
         self.advance(now);
+        self.current.replies_received += 1;
+        self.summary.replies_received += 1;
+    }
+
+    /// A missing result is an exclusion only while the direction is still
+    /// eligible. A later Type 12 copy can supply the first valid result.
+    pub fn record_samples(
+        &mut self,
+        observation: Option<Observation>,
+        forward_recorded: &mut bool,
+        reverse_recorded: &mut bool,
+    ) {
         if self.summary.disabled_by_peer {
             return;
         }
-        match observation {
-            Observation::Unsupported => {
+        let (forward, reverse) = match observation {
+            Some(Observation::Unsupported) => {
                 self.summary.disabled_by_peer = true;
                 log::warn!("Peer reports BER unsupported; disabling BER and continuing STAMP");
+                (None, None)
             }
-            Observation::Sample { forward, reverse } => {
-                if let Some(sample) = forward {
-                    self.current.forward.record(sample);
-                    self.summary.forward.record(sample);
-                }
-                if let Some(sample) = reverse {
-                    self.current.reverse.record(sample);
-                    self.summary.reverse.record(sample);
-                }
-            }
+            Some(Observation::Sample { forward, reverse }) => (forward, reverse),
+            None => (None, None),
+        };
+        if !*forward_recorded {
+            self.current.forward.record(forward);
+            self.summary.forward.record(forward);
+            *forward_recorded = forward.is_some();
+        }
+        if !*reverse_recorded {
+            self.current.reverse.record(reverse);
+            self.summary.reverse.record(reverse);
+            *reverse_recorded = reverse.is_some();
         }
     }
     pub fn snapshot(&mut self, now: Instant) -> BerSummary {
         self.advance(now);
         let mut result = self.summary.clone();
-        if self.current.has_samples() {
+        if self.current.replies_received != 0 {
             result.intervals.push_back(self.current.clone());
         }
         result
@@ -480,6 +509,13 @@ pub(crate) fn fit_padding(
 
 #[cfg(test)]
 mod tests {
+    impl BerCollector {
+        fn record(&mut self, observation: Observation, now: Instant) {
+            self.received(now);
+            self.record_samples(Some(observation), &mut false, &mut false);
+        }
+    }
+
     fn both(
         bits: u64,
         errors: u32,
@@ -604,6 +640,53 @@ mod tests {
         c.record(sample(), start + Duration::from_secs(3));
         assert_eq!(c.snapshot(start + Duration::from_secs(4)).alarms.len(), 8);
     }
+    #[test]
+    fn exclusions_keep_intervals_without_diluting_rates_or_resetting_alarms() {
+        let start = Instant::now();
+        let mut c = BerCollector::new(
+            None,
+            false,
+            4,
+            Duration::from_secs(1),
+            start,
+            [Some(0.0); 2],
+        );
+        let sample = || both(32, 1, Some(1), 0, 0);
+        c.record(sample(), start);
+        c.received(start + Duration::from_secs(1));
+        c.record_samples(None, &mut false, &mut false);
+        let partial = c.snapshot(start + Duration::from_secs(1));
+        assert_eq!(partial.intervals.len(), 2);
+        assert!(!partial.intervals[1].complete);
+        c.record(sample(), start + Duration::from_secs(2));
+        let summary = c.snapshot(start + Duration::from_secs(3));
+        assert_eq!(summary.replies_received, 3);
+        assert_eq!(summary.intervals.len(), 3);
+        let excluded = &summary.intervals[1];
+        assert!(excluded.complete);
+        assert_eq!(excluded.replies_received, 1);
+        for direction in [&excluded.forward, &excluded.reverse] {
+            assert_eq!(direction.valid_samples, 0);
+            assert_eq!(direction.excluded_samples, 1);
+            assert_eq!(direction.burst_samples, 0);
+            assert!(direction.packet_error_ratio.is_none());
+            assert!(direction.bit_error_ratio.is_none());
+            assert!(direction.packets_with_errors_per_million.is_none());
+            assert!(direction.bit_errors_per_million.is_none());
+        }
+        assert_eq!(summary.forward.valid_samples, 2);
+        assert_eq!(summary.forward.excluded_samples, 1);
+        assert_eq!(summary.forward.packet_error_ratio, Some(1.0));
+        assert_eq!(
+            summary.forward.packets_with_errors_per_million,
+            Some(1_000_000.0)
+        );
+        assert_eq!(summary.forward.bit_error_ratio, Some(1.0 / 32.0));
+        assert_eq!(summary.reverse.packet_error_ratio, Some(0.0));
+        assert_eq!(summary.alarms.len(), 2);
+        assert!(summary.alarms.iter().all(|alarm| alarm.interval == 0));
+    }
+
     #[test]
     fn incomplete_and_empty_windows_and_omitted_burst_are_honest() {
         let start = Instant::now();
@@ -769,6 +852,8 @@ mod tests {
         assert_eq!(ber.snapshot(start).intervals.len(), 1);
         let summary = ber.snapshot(start + Duration::from_secs(1));
         assert_eq!(summary.forward.packets_received, 0);
+        assert_eq!(summary.forward.excluded_samples, 1);
+        assert_eq!(summary.reverse.excluded_samples, 0);
         assert_eq!(summary.reverse.padding_bits, 32);
         assert_eq!(summary.intervals.len(), 1);
         assert!(summary.intervals[0].complete);
@@ -947,6 +1032,9 @@ mod tests {
         let s = c.snapshot(start);
         assert!(s.disabled_by_peer);
         assert_eq!(s.forward.packets_received, 0);
+        assert_eq!(s.replies_received, 3);
+        assert_eq!(s.forward.excluded_samples, 1);
+        assert_eq!(s.reverse.excluded_samples, 1);
         let mut tlvs = reply(0, 0, 0, RESIDUAL_BER_DEFAULT_PATTERN.to_vec())
             .iter()
             .cloned()

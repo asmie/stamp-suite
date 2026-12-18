@@ -279,6 +279,9 @@ async fn type12_ber_counts_one_forward_and_unique_reverse_sequences() {
             receive(&mut sender, &ber_copy(&request, auth, 99, 3, Some(&pad)));
 
             let stats = &sender.ber.as_ref().unwrap().summary;
+            assert_eq!(stats.replies_received, 3);
+            assert_eq!(stats.forward.excluded_samples, 0);
+            assert_eq!(stats.reverse.excluded_samples, 0);
             assert_eq!(stats.forward.packets_received, 1);
             assert_eq!(stats.forward.padding_bits, 128);
             assert_eq!(stats.forward.bit_errors, 72);
@@ -311,6 +314,7 @@ async fn type12_ber_reused_sender_sequence_requires_the_new_wire_timestamp() {
     assert_eq!(sender.measurements.snapshot().mismatched_replies, 1);
     receive(&mut sender, &ber_copy(&new, true, 100, 3, Some(&pad)));
     let stats = &sender.ber.as_ref().unwrap().summary;
+    assert_eq!(stats.replies_received, 2);
     assert_eq!(stats.forward.packets_received, 2);
     assert_eq!(stats.reverse.packets_received, 2);
     assert_eq!(stats.reverse.bit_errors, 0);
@@ -325,11 +329,23 @@ async fn type12_ber_retains_original_size_after_an_unusable_first_copy() {
         // still admits the authenticated base for delay measurements.
         Arc::make_mut(&mut sender.conf).micro_session_id = None;
         let request = probe(&mut sender, &peer).await;
+        if auth {
+            let mut rejected = ber_copy(&request, auth, 98, 1, None);
+            rejected[96] ^= 1; // corrupt the base HMAC
+            receive(&mut sender, &rejected);
+            let stats = &sender.ber.as_ref().unwrap().summary;
+            assert_eq!(stats.replies_received, 0);
+            assert_eq!(stats.forward.excluded_samples, 0);
+            assert_eq!(stats.reverse.excluded_samples, 0);
+        }
         let mut bad = ber_copy(&request, auth, 99, 1, None);
         *bad.last_mut().unwrap() ^= 1; // corrupt the TLV HMAC
         receive(&mut sender, &bad);
         assert!(sender.pending.is_empty());
         let stats = &sender.ber.as_ref().unwrap().summary;
+        assert_eq!(stats.replies_received, 1);
+        assert_eq!(stats.forward.excluded_samples, 1);
+        assert_eq!(stats.reverse.excluded_samples, 1);
         assert_eq!(stats.forward.packets_received, 0);
         assert_eq!(stats.reverse.packets_received, 0);
 
@@ -345,6 +361,9 @@ async fn type12_ber_retains_original_size_after_an_unusable_first_copy() {
             &ber_copy(&request, auth, 101, 3, Some(&[0xff, 0, 0xff, 0])),
         );
         let stats = &sender.ber.as_ref().unwrap().summary;
+        assert_eq!(stats.replies_received, 3);
+        assert_eq!(stats.forward.excluded_samples, 1);
+        assert_eq!(stats.reverse.excluded_samples, 2);
         assert_eq!(stats.forward.packets_received, 1);
         assert_eq!(stats.reverse.packets_received, 1);
         assert_eq!(stats.reverse.padding_bits, 32);

@@ -643,12 +643,13 @@ fn process_response(
             follow: telemetry.as_ref().and_then(|t| t.follow_up),
             quality: ctx.local_error_estimate.map(|e| (e, remote_error)),
         });
-        if let (Some(ber), Some(tlvs)) = (ctx.ber.as_mut(), ber_tlvs) {
+        if let (Some(ber), Some(sent_padding)) = (ctx.ber.as_mut(), probe.ber_padding) {
+            ber.received(recv_time);
             if ber.control_requested || ctx.pending.contains_key(&seq_num) {
                 let integrity_ok = telemetry
                     .as_ref()
                     .is_some_and(|t| t.hmac.permits_measurements());
-                measurements.record_ber(key, ber, &tlvs, integrity_ok, recv_time);
+                measurements.record_ber(key, ber, ber_tlvs.as_ref(), integrity_ok, sent_padding);
             }
         }
     }

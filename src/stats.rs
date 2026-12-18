@@ -779,8 +779,13 @@ impl StatsSnapshot {
         if let Some(ber) = &self.ber {
             writeln!(
                 out,
-                "{prefix}BER: interval={}ms padding={} bytes disabled_by_peer={}",
-                ber.interval_ms, ber.padding_bytes, ber.disabled_by_peer
+                "{prefix}BER: interval={}ms padding={} bytes disabled_by_peer={} \
+                 measurement_point={} replies_received={}",
+                ber.interval_ms,
+                ber.padding_bytes,
+                ber.disabled_by_peer,
+                ber.measurement_point,
+                ber.replies_received
             )?;
             if ber.intervals_omitted != 0 || ber.alarms_omitted != 0 {
                 writeln!(
@@ -789,12 +794,28 @@ impl StatsSnapshot {
                     ber.intervals_omitted, ber.alarms_omitted
                 )?;
             }
+            let ratio =
+                |value: Option<f64>| value.map_or_else(|| "n/a".into(), |v| format!("{v:.6e}"));
             for (name, stats) in [("Forward", &ber.forward), ("Reverse", &ber.reverse)] {
-                writeln!(out,"{prefix}  {name}: packets={} errored={} bits={} errors={} BER={} burst max={} avg={}",
-                    stats.packets_received, stats.packets_with_errors, stats.padding_bits, stats.bit_errors,
-                    stats.bit_error_ratio.map_or_else(|| "n/a".into(), |v| format!("{v:.6e}")),
-                    stats.max_burst_bits.map_or_else(|| "n/a".into(), |v| v.to_string()),
-                    fmt_opt(stats.average_max_burst_bits))?;
+                writeln!(
+                    out,
+                    "{prefix}  {name}: packets={} valid_samples={} excluded_samples={} \
+                     errored={} bits={} errors={} BER={} packet_error_ratio={} \
+                     burst max={} avg={} samples={}",
+                    stats.packets_received,
+                    stats.valid_samples,
+                    stats.excluded_samples,
+                    stats.packets_with_errors,
+                    stats.padding_bits,
+                    stats.bit_errors,
+                    ratio(stats.bit_error_ratio),
+                    ratio(stats.packet_error_ratio),
+                    stats
+                        .max_burst_bits
+                        .map_or_else(|| "n/a".into(), |v| v.to_string()),
+                    fmt_opt(stats.average_max_burst_bits),
+                    stats.burst_samples
+                )?;
             }
             for interval in &ber.intervals {
                 writeln!(

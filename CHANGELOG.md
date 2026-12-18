@@ -12,6 +12,13 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
   A reflector returns U for the former experimental Type 243, so mixed
   versions lose BER measurements. See [BER migration](doc/ber-migration.md).
 
+### Added
+
+- Sender BER reports identify the measurement point and count received
+  replies, valid samples and exclusions separately. Each direction now
+  reports a packet error ratio. Intervals with only excluded samples
+  retain their counts and report unavailable ratios.
+
 ### Fixed
 
 - A Type 12 reflector now preserves forward BER when a reply resizes,

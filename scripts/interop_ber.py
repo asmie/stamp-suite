@@ -409,6 +409,32 @@ def verify_summary(summary, behavior, padding_size):
                     f'wrong {direction} errored packet rate')
 
 
+def verify_sample_accounting(ber, behavior):
+    """Check draft-02 counters on live runs. Frozen draft-01 captures predate them."""
+    received, valid = {'baseline': (3, 3), 'gates': (12, 2),
+                       'parent-u': (1, 0), 'child-u': (1, 0)}[behavior]
+    require(ber['measurement_point'] == 'session_sender', 'wrong BER measurement point')
+    require(ber['replies_received'] == received, 'wrong BER reply count')
+    require(sum(w['replies_received'] for w in ber['intervals']) == received,
+            'wrong BER interval receipt total')
+    for direction in ('forward', 'reverse'):
+        stats = ber[direction]
+        require(stats['valid_samples'] == valid, f'wrong valid {direction} count')
+        require(stats['excluded_samples'] == received - valid, f'wrong excluded {direction} count')
+        for window in [ber, *ber['intervals']]:
+            values = window[direction]
+            samples = values['valid_samples']
+            # These scenarios use symmetric probes, one candidate per direction.
+            require(samples + values['excluded_samples'] == window['replies_received'],
+                    f'unaccounted {direction} replies')
+            require(samples == values['packets_received'], f'wrong legacy {direction} sample count')
+            expected = values['packets_with_errors'] / samples if samples else None
+            require(values['packet_error_ratio'] == expected, f'wrong {direction} packet error ratio')
+            if not samples:
+                for metric in ('bit_error_ratio', 'bit_errors_per_million', 'packets_with_errors_per_million'):
+                    require(values[metric] is None, f'unavailable {direction} {metric} reported')
+
+
 def sender_case(binary, ip, mode, explicit, behavior, result):
     pattern = bytes.fromhex('aa55cc330f') if explicit else DEFAULT
     with tempfile.TemporaryDirectory(prefix='stamp-ber-peer-') as temporary, socket_for(ip) as peer:
@@ -445,6 +471,7 @@ def sender_case(binary, ip, mode, explicit, behavior, result):
             require(len(summaries) == 1, 'missing/duplicate sender summary')
             result['summary'] = summaries[0]
             verify_summary(summaries[0], behavior, 60)
+            verify_sample_accounting(summaries[0]['ber'], behavior)
 
 
 def configurations():

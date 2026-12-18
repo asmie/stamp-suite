@@ -1377,8 +1377,11 @@ To keep an old two-byte pattern, write it out repeated. Remove
 in the successor draft is fixed and cannot be omitted, so the old option now
 fails validation.
 
-The BER fields in JSON, CSV and text output keep their names. Nonzero errors
-with a zero burst field mean the burst length is unavailable: the error count
+Use `ber.replies_received` for replies to BER probes. Each direction
+reports `valid_samples`, `excluded_samples` and `packet_error_ratio` in
+totals and intervals. The legacy directional `packets_received` fields
+still count valid samples. See [sender BER counters](measurements.md#reading-sender-ber-counters).
+Nonzero errors with a zero burst field mean the burst length is unavailable. The error count
 is still usable, but burst statistics leave that sample out. Invalid parent or
 nested flags, failed integrity or wrong patterns exclude the sample.
 

@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::PendingPacket;
 use crate::{
-    ber::{observation, BerCollector, Observation},
+    ber::{observation, BerCollector},
     clock_format::ClockFormat,
     error_estimate::ErrorEstimate,
     stats::ClockQuality,
@@ -530,9 +530,9 @@ impl Measurements {
         &mut self,
         key: ReplyKey,
         ber: &mut BerCollector,
-        tlvs: &crate::tlv::TlvList,
+        tlvs: Option<&crate::tlv::TlvList>,
         integrity_ok: bool,
-        now: std::time::Instant,
+        sent_padding: usize,
     ) {
         if ber.summary.disabled_by_peer {
             return;
@@ -540,38 +540,27 @@ impl Measurements {
         let Some(probe) = self.probes.get_mut(&key.sender) else {
             return;
         };
-        // A later probe can have a different padding budget after an MTU change.
-        let Some(sent_padding) = probe.packet.ber_padding else {
-            return;
+        // T3 may differ across copies with one reflector sequence. Only
+        // Type 12 uses that sequence to deduplicate reverse measurements.
+        let mut symmetric = false;
+        let reverse_recorded = if ber.control_requested {
+            let Some(reply) = self.correlations.get_mut(&key.reflector) else {
+                return;
+            };
+            &mut reply.ber_reverse_recorded
+        } else {
+            &mut symmetric
         };
-        let Some(mut result) = observation(
-            tlvs,
-            integrity_ok,
-            ber.sent_pattern.as_deref(),
-            sent_padding,
-            ber.control_requested,
-        ) else {
-            return;
-        };
-        if let Observation::Sample { forward, reverse } = &mut result {
-            // The first valid forward result belongs to this transmitted probe.
-            // T3 can differ across stateless copies with the same reflector
-            // sequence, but those copies still provide only one reverse sample.
-            if probe.ber_forward_recorded {
-                *forward = None;
-            }
-            probe.ber_forward_recorded |= forward.is_some();
-            if ber.control_requested {
-                let Some(reply) = self.correlations.get_mut(&key.reflector) else {
-                    return;
-                };
-                if reply.ber_reverse_recorded {
-                    *reverse = None;
-                }
-                reply.ber_reverse_recorded |= reverse.is_some();
-            }
-        }
-        ber.record(result, now);
+        let result = tlvs.and_then(|tlvs| {
+            observation(
+                tlvs,
+                integrity_ok,
+                ber.sent_pattern.as_deref(),
+                sent_padding,
+                ber.control_requested,
+            )
+        });
+        ber.record_samples(result, &mut probe.ber_forward_recorded, reverse_recorded);
     }
 
     pub(super) fn snapshot(&self) -> MeasurementSummary {

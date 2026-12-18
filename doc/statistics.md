@@ -81,7 +81,9 @@ and drops the oldest record when full. `intervals_omitted` and
 `alarms_omitted` count those drops. A snapshot can also include the current
 partial interval if it is not empty, so it holds at most 1025 interval
 records. Taking a snapshot does not consume or evict anything from the
-collector. Empty intervals are never recorded and do not count as drops.
+collector. An interval with [BER replies](measurements.md#reading-sender-ber-counters)
+is retained even if every sample was excluded. Intervals without replies
+are omitted and do not count as drops.
 
 Threshold state carries on across drops, and every new threshold crossing is
 still logged. Text reports show the omission counts when they are nonzero.

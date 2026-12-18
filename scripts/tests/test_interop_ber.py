@@ -155,6 +155,19 @@ class BerOracleChecks(unittest.TestCase):
                 with self.subTest(behavior=case['behavior'], path=path), self.assertRaises(wire.WireError):
                     wire.verify_summary(value, case['behavior'], 60)
 
+    def test_exclusion_only_window_has_no_error_rates(self):
+        direction = dict(valid_samples=0, excluded_samples=1, packets_received=0,
+                         packets_with_errors=0, packet_error_ratio=None, bit_error_ratio=None,
+                         bit_errors_per_million=None, packets_with_errors_per_million=None)
+        window = dict(replies_received=1, forward=direction, reverse=direction.copy())
+        ber = dict(window, measurement_point='session_sender', intervals=[copy.deepcopy(window)])
+        wire.verify_sample_accounting(ber, 'parent-u')
+        for metric, value in [('excluded_samples', 0), ('packet_error_ratio', 0), ('bit_error_ratio', 0)]:
+            changed = copy.deepcopy(ber)
+            changed['intervals'][0]['reverse'][metric] = value
+            with self.subTest(metric=metric), self.assertRaises(wire.WireError):
+                wire.verify_sample_accounting(changed, 'parent-u')
+
     def test_complete_failure_report_and_preflight(self):
         with tempfile.TemporaryDirectory() as temporary:
             binary, report = Path(temporary) / 'binary', Path(temporary) / 'report.json'
