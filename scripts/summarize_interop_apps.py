@@ -72,12 +72,12 @@ def report_specs(report, require_full=False):
     suite = report.get('suite')
     if require_full and suite != 'full':
         raise ValueError('expected a full matrix report')
-    if not require_full and suite not in ('pinned', 'light'):
+    if not require_full and suite not in apps.STABLE_SUITES:
         return [None] * len(cases)
     if report.get('peer_revisions') != {k: v['revision'] for k, v in apps.peer_pins(suite).items()}:
         raise ValueError('unexpected peer revision')
     binaries = report['binary_sha256']
-    expected_binaries = {'pinned': 2, 'light': 4, 'full': 5}[suite]
+    expected_binaries = {'pinned': 2, 'light': 4, 'stamplite': 3, 'full': 5}[suite]
     if not report.get('completed_utc') or len(binaries) != expected_binaries or not all(
             re.fullmatch('[a-f0-9]{64}', value) for value in binaries.values()):
         raise ValueError('incomplete run or missing binary digests')
@@ -99,7 +99,7 @@ def report_specs(report, require_full=False):
         raise ValueError('pinned expectations or case count changed')
     for case, config in zip(cases, configs):
         if (any(case[k] != v for k, v in config.items()) or case.get('direct') or
-                case.get('tamper') or not case.get('stateful', True) or
+                case.get('tamper') or case.get('stateful', True) != config.get('stateful', True) or
                 case.get('ssid', 42) != config.get('ssid', 42) or
                 case.get('ip', '127.0.0.1') != config.get('ip', '127.0.0.1')):
             raise ValueError(f'case {case["id"]} differs from pinned configuration')
@@ -115,12 +115,14 @@ def setup_error(case):
         return 'sender timed out or failed'
     if not case.get('sender_stdout') and not case.get('sender_stderr'):
         return 'missing sender output'
+    if case['sender'] == 'stamplite' and not case.get('sender_artifacts', {}).get('json'):
+        return 'missing StampLite sender JSON'
     if case['sender'] == 'stamp':
         stats = case.get('sender_stats', {})
         if (stats.get('type') != 'summary' or stats.get('packets_sent') != case['count'] or
                 type(stats.get('packets_received')) is not int):
             return 'incomplete sender summary'
-        if case['sender_auth']:
+        if case['reflector'] == 'tea' and case['sender_auth']:
             session = json.loads(case.get('provision_response', 'null'))
             if not session or session.get('key') != apps.KEY or session.get('ssid') != 42:
                 return 'missing authenticated reflector session'
@@ -187,6 +189,26 @@ def check_fields(data, record, shape, spec, request=None):
                 return 'invalid CoS reply for requested DSCP 46 / ECT(0)'
 
 
+def check_stamplite(case, spec, requests, replies):
+    """Verify clock encodings and sequence behavior in the two-probe base cases."""
+    t1, t2, error, echo = (16, 32, 24, 48) if spec['auth'] else (4, 16, 12, 24)
+    if [int.from_bytes(seq, 'big') for seq in requests] != list(range(case['count'])):
+        return 'unexpected sender sequence'
+    for ordinal, (reply, _) in enumerate(replies):
+        request, _ = requests[reply[echo:echo+4]]
+        sequence = ordinal if spec['stateful'] else int.from_bytes(request[:4], 'big')
+        if int.from_bytes(reply[:4], 'big') != sequence:
+            return 'unexpected reflector sequence'
+        for data, clock, offsets in ((request, spec['sender_clock'], (t1,)),
+                                     (reply, spec['reflector_clock'], (t2, t1))):
+            ptp = clock == 'PTP'
+            if bool(data[error] & 0x40) != ptp:
+                return f'expected {clock} clock encoding'
+            if ptp and any(int.from_bytes(data[i+4:i+8], 'big') >= 10**9 for i in offsets):
+                return 'invalid PTP nanoseconds'
+    return None
+
+
 def evaluate(case, spec, decoded, notes):
     """Score only the pinned behavior, including the precise negative signatures."""
     problem = setup_error(case)
@@ -219,6 +241,10 @@ def evaluate(case, spec, decoded, notes):
         return 'regression', 'missing or duplicate reply'
     if case['accepted'] != len(requests):
         return 'regression', 'sender did not accept all replies'
+    if case['group'] == 'stamplite':
+        problem = check_stamplite(case, spec, requests, replies)
+        if problem:
+            return 'regression', problem
     for data, record in replies:
         request, _ = requests[data[seq:seq+4]]
         error = check_fields(data, record, shape, spec, request)
@@ -283,6 +309,8 @@ def summarize(directory, check, require=None):
                          'sender_auth': case.get('sender_auth', False),
                          'reflector_auth': case.get('reflector_auth', 'peer-specific'),
                          'stateful': case.get('stateful', True),
+                         'sender_clock': case.get('sender_clock', ''),
+                         'reflector_clock': case.get('reflector_clock', ''),
                          'direct': case.get('direct', False),
                          'extensions': '+'.join(case.get('extensions', [])),
                          'outcome': case['outcome'], 'requests_captured': case['requests'],
@@ -301,7 +329,7 @@ def summarize(directory, check, require=None):
     if not rows:
         raise ValueError('no application reports to evaluate')
     if require:
-        expected = ['light', 'pinned'] if require == 'stable' else ['full']
+        expected = sorted(apps.STABLE_SUITES) if require == 'stable' else ['full']
         if sorted(r['suite'] for r in index['reports']) != expected:
             raise ValueError(f'require exactly one report for each of {expected}')
     verdicts = collections.Counter(r['verdict'] for r in rows)
@@ -331,7 +359,7 @@ def main(argv=None):
     parser.add_argument('directory', type=Path)
     parser.add_argument('--check', action='store_true', help='Require complete pinned runs and matching verdicts')
     parser.add_argument('--require', choices=('stable', 'full'),
-                        help='Require both checked suites or complete exploratory matrix coverage')
+                        help='Require all checked suites or complete exploratory matrix coverage')
     args = parser.parse_args(argv)
     try:
         return summarize(args.directory, args.check or bool(args.require), args.require)

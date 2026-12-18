@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "peers": {
+    "stamplite": {
+      "repository": "https://github.com/RemiGardette/StampLite",
+      "revision": "c9b0bb8ce950687a6f0f5c7c79489cc0c54812f5"
+    }
+  },
+  "cases": [
+    {"sender": "stamp", "reflector": "stamplite", "sender_clock": "NTP", "reflector_clock": "NTP", "expect": "base", "auth": true},
+    {"sender": "stamp", "reflector": "stamplite", "sender_clock": "PTP", "reflector_clock": "PTP", "expect": "base", "auth": true},
+    {"sender": "stamplite", "reflector": "stamp", "sender_clock": "PTP", "reflector_clock": "NTP", "expect": "base", "auth": false},
+    {"sender": "stamplite", "reflector": "stamp", "sender_clock": "PTP", "reflector_clock": "NTP", "expect": "base", "auth": true},
+    {"sender": "stamplite", "reflector": "stamp", "sender_clock": "PTP", "reflector_clock": "PTP", "expect": "base", "auth": false},
+    {"sender": "stamplite", "reflector": "stamp", "sender_clock": "PTP", "reflector_clock": "PTP", "expect": "base", "auth": true}
+  ]
+}

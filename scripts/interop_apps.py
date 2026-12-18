@@ -28,6 +28,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTATIONS = ROOT / 'scripts/interop_expectations.json'
+STABLE_SUITES = ('pinned', 'light', 'stamplite')
 KEY = 'interop-test-key-2026'
 WRONG_KEY = 'incorrect-key-2026'
 ENV = {**os.environ, 'TOKIO_WORKER_THREADS': '2', 'ROCKET_WORKERS': '2'}
@@ -154,7 +155,7 @@ def sender_cmd(args, case, ip, target, source):
         return ['python3', '-m', 'twampy', 'sender', endpoint(ip, target), endpoint(ip, source),
                 '--count', '2', '--interval', '100', '--padding', str(case.get('padding', 128)), '-d']
     if app == 'stamplite':
-        return ['/tmp/stamp-interop-stamplite/build/stamp_sender', ip, str(target), '2',
+        return [str(args.stamplite / 'stamp_sender'), ip, str(target), str(case.get('count', 2)),
                 str(int(auth)), '0', '500000', '0', '20000', str(case.get('ssid', 42)),
                 '0', case['key_file']]
     if app == 'xilong':
@@ -204,7 +205,7 @@ def reflector(args, case, ip, p, directory, result):
         if case.get('group') == 'light':
             cmd += ['--padding', '6']  # 38-byte response prefix + 6 zeroes.
     elif app == 'stamplite':
-        cmd = ['/tmp/stamp-interop-stamplite/build/stamp_receiver', '-b', ip, '-p', str(p),
+        cmd = [str(args.stamplite / 'stamp_receiver'), '-b', ip, '-p', str(p),
                '-s', str(int(stateful)), '-a', str(int(case.get('reflector_auth', False))),
                '-k', case['key_file'], '-r', '0']
     elif app == 'xilong':
@@ -287,6 +288,23 @@ def decode_wire(case):
     return requests, replies
 
 
+def stamplite_received(result, case, replies):
+    """Match the sender's JSON lines to distinct captured reply identities."""
+    auth = case.get('sender_auth', False)
+    kind = 'received_auth' if auth else 'received_unauth'
+    echo, ssid = (48, 26) if auth else (24, 14)
+    captured = {(int.from_bytes(data[echo:echo+4], 'big'), int.from_bytes(data[:4], 'big'),
+                 int.from_bytes(data[ssid:ssid+2], 'big')) for data, _ in replies}
+    received = set()
+    for line in result.get('sender_artifacts', {}).get('json', '').splitlines():
+        event = json.loads(line)
+        if event.get('event') == kind:
+            identity = (event.get('sender_seq'), event.get('reflector_seq'), event.get('ssid'))
+            if case.get('direct') or identity in captured:
+                received.add(identity)
+    return len(received)
+
+
 def examine(result, case):
     tx, rx = decode_wire(result)
     result['requests'] = len(result['wire']) - len(rx)
@@ -342,10 +360,14 @@ def examine(result, case):
             rows = csv.DictReader(io.StringIO(result.get('sender_stdout', '')))
             received = {row.get('Snd#') for row in rows if row.get('LOST') == '0'}
         result['accepted'] = sum(str(int.from_bytes(seq, 'big')) in received for seq in tx)
+    elif case['sender'] == 'stamplite':
+        try:
+            result['accepted'] = stamplite_received(result, case, rx)
+        except (ValueError, AttributeError, TypeError):
+            result['accepted'] = 0
+            result['harness_error'] = 'malformed StampLite sender JSON'
     else:
         result['accepted'] = None
-        if case['sender'] == 'stamplite':
-            result['accepted'] = result.get('sender_artifacts', {}).get('json', '').count('"event":"received_')
     result['wire_issues'] = sorted(set(issues))
     result['tlv_outcomes'] = sorted({(f['type'], f['flags'], f['length']) for _, r in rx for f in r['tlvs']})
     if case.get('direct'):
@@ -367,6 +389,13 @@ def run_case(args, case, index):
     ip = case.get('ip', '127.0.0.1')
     result = {'id': index, **case, 'wire': []}
     with tempfile.TemporaryDirectory(prefix='stamp-app-interop-') as tmp, udp(ip) as relay:
+        if args.suite == 'stamplite':
+            # StampLite consumes the full SHA-256 HMAC block, including any
+            # unused bytes in its key buffer. Supply the entire padded key.
+            key_file = Path(tmp) / 'test.key'
+            if case['sender_auth']:
+                key_file.write_text(KEY.encode().ljust(64, b'\0').hex() + '\n')
+            case = {**case, 'key_file': str(key_file)}
         target = port(ip)
         src = port(ip)
         relay_port = relay.getsockname()[1]
@@ -390,8 +419,9 @@ def run_case(args, case, index):
                 with (Path(tmp) / 'sender.out').open('w+') as out, (Path(tmp) / 'sender.err').open('w+') as err:
                     work = Path(tmp) / 'work'
                     work.mkdir()
-                    for folder in ('logs', 'json'):
-                        (Path(tmp) / 'data' / folder).mkdir(parents=True)
+                    if case['sender'] == 'stamplite':
+                        for folder in ('logs', 'json'):
+                            (Path(tmp) / 'data' / folder).mkdir(parents=True)
                     proc = subprocess.Popen(cmd, stdout=out, stderr=err, env=peer_env(args, case['sender']), cwd=work,
                                             stdin=subprocess.PIPE if case['sender'] == 'xilong' else subprocess.DEVNULL)
                     if case['sender'] == 'xilong' and case.get('sender_auth'):
@@ -546,12 +576,42 @@ def light_cases(profile):
     return cases
 
 
+def stamplite_cases(profile):
+    """StampLite sends PTP and reflects the request's clock format over IPv4."""
+    # The pinned peer's open reflector uses the wrong reply layout.
+    expected = {('stamp', 'stamplite', clock, clock, True) for clock in ('NTP', 'PTP')}
+    expected.update(('stamplite', 'stamp', 'PTP', clock, auth)
+                    for clock, auth in itertools.product(('NTP', 'PTP'), (False, True)))
+    cases, specs = [], []
+    for spec in profile['cases']:
+        auth = spec['auth']
+        pairing = (spec['sender'], spec['reflector'], spec['sender_clock'], spec['reflector_clock'], auth)
+        if type(auth) is not bool or pairing not in expected or spec['expect'] != 'base':
+            raise ValueError(f'invalid StampLite expectation: {spec}')
+        expected.remove(pairing)
+        for stateful in (False, True):
+            specs.append(dict(spec, stateful=stateful, extensions=[]))
+            cases.append(dict(group='stamplite', sender=spec['sender'], reflector=spec['reflector'],
+                              ip='127.0.0.1', sender_auth=auth, reflector_auth=auth, stateful=stateful,
+                              sender_clock=spec['sender_clock'], reflector_clock=spec['reflector_clock'],
+                              ssid=42, count=2, extensions=[], key_relation='same'))
+    if expected:
+        raise ValueError(f'missing StampLite cases: {expected}')
+    profile['cases'] = specs
+    return cases
+
+
 def pinned_profile(suite='pinned'):
-    path = EXPECTATIONS.with_name('interop_light.json') if suite == 'light' else EXPECTATIONS
+    if suite not in STABLE_SUITES:
+        raise ValueError(f'unknown checked suite: {suite}')
+    path = EXPECTATIONS if suite == 'pinned' else EXPECTATIONS.with_name(f'interop_{suite}.json')
     raw = path.read_bytes()
     profile = json.loads(raw)
     if profile['schema_version'] != 1 or not profile['cases']:
         raise ValueError('invalid interop expectations')
+    if suite == 'stamplite':
+        cases = stamplite_cases(profile)
+        return profile, cases, hashlib.sha256(raw).hexdigest()
     if suite == 'light':
         cases = light_cases(profile)
         profile['cases'] = [dict(spec, auth=False, extensions=[]) for spec in profile['cases']]
@@ -604,7 +664,7 @@ def file_digest(path):
 
 
 def peer_pins(suite):
-    profiles = ('pinned', 'light') if suite == 'full' else (suite,)
+    profiles = {'full': ('pinned', 'light'), 'stable': STABLE_SUITES}.get(suite, (suite,))
     return {key: pin for name in profiles for key, pin in pinned_profile(name)[0]['peers'].items()}
 
 
@@ -622,6 +682,10 @@ def configure_peers(args, metadata):
         args.twampy_source = sources['twampy']
         args.cujo = sources['cujo'] / 'build'
         binaries.extend([args.cujo / 'twamp-light-client', args.cujo / 'twamp-light-server'])
+    if args.suite == 'stamplite':
+        sources['stamplite'] = args.peer_dir / 'stamplite'
+        args.stamplite = sources['stamplite'] / 'build'
+        binaries.extend([args.stamplite / 'stamp_sender', args.stamplite / 'stamp_receiver'])
     pins = peer_pins(args.suite)
     metadata['peer_revisions'] = {name: verify_checkout(source, pins[name]['revision'])
                                   for name, source in sources.items()}
@@ -642,22 +706,23 @@ def main():
     parser.add_argument('--tea', type=Path, help='Teaparty executable for exploratory runs')
     parser.add_argument('--tea-source', type=Path, help='Clean Teaparty checkout for the pinned suite')
     parser.add_argument('--cujo', type=Path, default=Path('/tmp/stamp-interop-cujo/build'))
-    parser.add_argument('--peer-dir', type=Path, help='Root of verified tea, twampy and cujo checkouts')
+    parser.add_argument('--peer-dir', type=Path, help='Root of verified peer checkouts')
     parser.add_argument('--report', type=Path, required=True)
     parser.add_argument('--case-dir', type=Path, help='Stream individual case records to a new directory')
     suites = parser.add_mutually_exclusive_group()
     suites.add_argument('--cases', type=Path, help='Run explicit JSON case configurations')
-    suites.add_argument('--suite', choices=['pinned', 'light', 'smoke', 'core', 'subsets', 'pairs', 'other', 'full'], default='full')
+    suites.add_argument('--suite', choices=[*STABLE_SUITES, 'smoke', 'core', 'subsets', 'pairs', 'other', 'full'], default='full')
     args = parser.parse_args()
     args.stamp = args.stamp.resolve()
     args.twampy_source = Path('/tmp/stamp-interop-twampy')
+    args.stamplite = Path('/tmp/stamp-interop-stamplite/build')
     args.cujo = args.cujo.resolve()
     metadata = {'suite': 'custom' if args.cases else args.suite}
     if args.peer_dir:
         args.peer_dir = args.peer_dir.resolve()
-        if args.cases or args.suite not in ('pinned', 'light', 'full') or args.tea_source:
-            parser.error('--peer-dir requires --suite pinned, light or full and replaces --tea-source')
-    if args.suite in ('pinned', 'light') or args.peer_dir:
+        if args.cases or args.suite not in (*STABLE_SUITES, 'full') or args.tea_source:
+            parser.error('--peer-dir requires a checked suite or full and replaces --tea-source')
+    if args.suite in STABLE_SUITES or args.peer_dir:
         if args.tea or not (args.peer_dir or (args.suite == 'pinned' and args.tea_source)):
             parser.error('use --peer-dir for verified runs or --tea-source for --suite pinned')
         try:

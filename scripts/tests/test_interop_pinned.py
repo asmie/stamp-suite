@@ -183,6 +183,25 @@ class PinnedInterop(unittest.TestCase):
             report['cases'].append(case)
         return report
 
+    def stamplite_report(self):
+        capture = json.loads((Path(__file__).parent / 'fixtures/interop-stamplite.json').read_text())
+        _, configs, digest = apps.pinned_profile('stamplite')
+        self.assertEqual(digest, capture['expectations_sha256'])
+        report = dict(self.report, suite='stamplite', expected=len(configs), cases=[],
+                      expectations_sha256=digest, binary_sha256={str(i): 'a'*64 for i in range(3)},
+                      peer_revisions=capture['peer_revisions'])
+        for i, (config, packets) in enumerate(zip(configs, capture['cases'], strict=True)):
+            wire = [dict(direction='reply' if n % 2 else 'request', hex=data, tos=0)
+                    for n, data in enumerate(packets['wire'])]
+            case = dict(config, id=i, wire=wire, sender_exit=0, reflector_exited_early=False,
+                        reflector_exit=-2, sender_stdout='Sending 2 STAMP probes')
+            if config['sender'] == 'stamp':
+                case['sender_stdout'] = json.dumps(dict(type='summary', packets_sent=2, packets_received=2))
+            else:
+                case['sender_artifacts'] = {'json': '\n'.join(map(json.dumps, packets['received']))}
+            report['cases'].append(case)
+        return report
+
     def test_stable_requires_exactly_one_of_each_suite(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
@@ -191,12 +210,54 @@ class PinnedInterop(unittest.TestCase):
             self.assertEqual(self.run_summary(directory, *options), 2)
             light = self.light_report()
             (directory / 'light.json').write_text(json.dumps(light))
+            self.assertEqual(self.run_summary(directory, *options), 2)
+            (directory / 'stamplite.json').write_text(json.dumps(self.stamplite_report()))
             self.assertEqual(self.run_summary(directory, *options), 0)
             totals = json.loads((directory / 'index.json').read_text())['totals']
-            self.assertEqual(totals['attempted_cases'], 20)
-            self.assertEqual(totals['verdicts']['base'], 12)
+            self.assertEqual(totals['attempted_cases'], 32)
+            self.assertEqual(totals['verdicts']['base'], 24)
             (directory / 'duplicate.json').write_text(json.dumps(light))
             self.assertEqual(self.run_summary(directory, *options), 2)
+
+    def test_stamplite_role_and_mode_coverage(self):
+        report = self.stamplite_report()
+        self.assertEqual(len(summary.report_specs(report)), 12)
+        self.assertEqual(sum(c['sender_auth'] for c in report['cases']), 8)
+        self.assertTrue(all(c['sender_auth'] for c in report['cases'] if c['reflector'] == 'stamplite'))
+        for change in (dict(sender_clock='PTP'), dict(stateful=True), dict(ip='::1'), dict(sender_auth=False)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                mutated = copy.deepcopy(report)
+                mutated['cases'][0].update(change)
+                summary.report_specs(mutated)
+
+    def test_stamplite_json_must_match_reply_identities(self):
+        report = self.stamplite_report()
+        spec = summary.report_specs(report)[6]
+        original = report['cases'][6]
+        lines = original['sender_artifacts']['json'].splitlines()
+        for output, verdict in [
+                ('', 'infrastructure-error'), ('{', 'infrastructure-error'),
+                ('\n'.join([lines[0]] * 2), 'regression'),
+                (lines[0] + '\n' + lines[1].replace('received_auth', 'received_unauth'), 'regression'),
+                (lines[0] + '\n' + json.dumps(dict(json.loads(lines[1]), ssid=99)), 'regression')]:
+            with self.subTest(output=output):
+                case = dict(original, sender_artifacts={'json': output})
+                decoded = apps.examine(case, case)
+                self.assertEqual(summary.evaluate(case, spec, decoded, [])[0], verdict)
+
+    def test_stamplite_clock_sequence_and_authentication(self):
+        report = self.stamplite_report()
+        specs = summary.report_specs(report)
+        # Open PTP requests to stamp-suite and authenticated NTP replies from StampLite.
+        for i, record, offset in ((4, 0, 12), (4, 1, 12), (5, 1, 3), (0, 1, 96)):
+            with self.subTest(case=i, record=record, offset=offset):
+                case = copy.deepcopy(report['cases'][i])
+                packet = case['wire'][record]
+                data = bytearray.fromhex(packet['hex'])
+                data[offset] ^= 0x40
+                packet['hex'] = data.hex()
+                decoded = apps.examine(case, case)
+                self.assertEqual(summary.evaluate(case, specs[i], decoded, [])[0], 'regression')
 
     def test_light_requires_both_roles_and_families(self):
         profile, _, _ = apps.pinned_profile('light')

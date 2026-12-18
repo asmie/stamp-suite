@@ -1,7 +1,7 @@
 # Independent protocol-combination fixtures
 
 [`scripts/interop_apps.py`](../scripts/interop_apps.py) runs stamp-suite
-against separately built peers (Teaparty, and the TWAMP-Light tools twampy and
+against separately built peers (Teaparty, StampLite and the TWAMP-Light tools twampy and
 cujo) in the roles and modes they share, through a loopback relay that records
 payloads and traffic class. The runner records evidence. Use the
 [summarizer](../scripts/summarize_interop_apps.py) with `--check` to enforce
@@ -9,7 +9,7 @@ the [pinned expectations](../scripts/interop_expectations.json).
 
 ## Application interoperability in CI
 
-The [interoperability workflow](../.github/workflows/interop.yml) checks 20
+The [interoperability workflow](../.github/workflows/interop.yml) checks 32
 exchanges on pull requests targeting `master` or `1.0-line`. The gate requires
 one complete report from each suite and every verdict must match.
 
@@ -17,12 +17,29 @@ one complete report from each suite and every verdict must match.
 |---|---|
 | `pinned` | 12 Teaparty cases in both directions, including authentication and TLV checks described below |
 | `light` | 8 [TWAMP-Light cases](../scripts/interop_light.json) covering twampy and CUJO as sender and reflector on IPv4 and IPv6 |
+| `stamplite` | 12 [StampLite cases](../scripts/interop_stamplite.json) covering authenticated IPv4 in both directions and open IPv4 from StampLite to stamp-suite |
 
 Light uses two open 44-byte probes per case with SSID zero. twampy adds 30
 padding bytes to its 14-byte sender prefix and six to its 38-byte response
 prefix. CUJO takes the total payload size. The check matches both captured
 requests to their replies and verifies that the sender reported reception of
 both sequences. This profile covers base compatibility only.
+
+StampLite sends PTP timestamps and reflects the request's clock format.
+stamp-suite exercises NTP and PTP in each role. Each pairing runs with
+stateless and stateful reflection, two probes and SSID 42. The evaluator
+checks timestamp formats, SSID, sequence numbers and any base HMAC against
+the wire capture. For StampLite senders it also matches distinct receive
+events in the peer's JSON log to the captured replies. The two consecutive
+probes start at zero, so both modes can produce identical sequence values.
+These cases do not establish sequence behavior across gaps.
+
+The [pinned StampLite receiver](https://github.com/RemiGardette/StampLite/blob/c9b0bb8ce950687a6f0f5c7c79489cc0c54812f5/src/stamp_receiver.c)
+uses the authenticated reply layout in its open handler. In loopback tests,
+stamp-suite rejected its 112-byte replies to 44-byte open requests. The
+checked suite excludes that direction in open mode. This peer build uses
+IPv4 sockets and disables extension TLVs. Its authenticated cases use the
+public test key zero-padded to the peer's 64-byte HMAC key buffer.
 
 Tuesday runs at 04:17 UTC and manual runs also exercise the full matrix.
 `--require full` checks the pinned revisions, all 2,154 configured attempts
@@ -39,7 +56,8 @@ Direct cases bypass the relay. The harness writes each case as it finishes so
 an interrupted matrix retains the completed records. Use only public test keys.
 
 To reproduce the gate, use a fresh directory on Linux with IPv4 and IPv6
-loopback, Python 3.11 or later, Git, stable Rust, CMake and a C++20 compiler.
+loopback, Python 3.11 or later, Git, stable Rust, CMake, C and C++20 compilers,
+and OpenSSL development headers.
 Run these commands from the stamp-suite checkout on an isolated test host.
 
 ```sh
@@ -52,7 +70,9 @@ cargo build --locked
 (cd "$peers/tea" && cargo build --locked --bin teaparty)
 cmake -S "$peers/cujo" -B "$peers/cujo/build" -DRUN_TESTS=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 cmake --build "$peers/cujo/build" --parallel 2
-for suite in pinned light; do
+cmake -S "$peers/stamplite" -B "$peers/stamplite/build"
+cmake --build "$peers/stamplite/build" --parallel 2
+for suite in pinned light stamplite; do
   python3 scripts/interop_apps.py --suite "$suite" --peer-dir "$peers" \
     --report "$work/stable/$suite.json" --case-dir "$work/cases/$suite"
 done

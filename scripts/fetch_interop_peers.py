@@ -15,6 +15,7 @@ SUBMODULES = {
     'tea': ('nix', 'third_party/insta-cmd'),
     'cujo': ('qoo-c', 'third_party/CLI11', 'third_party/json'),
     'twampy': (),
+    'stamplite': (),
 }
 
 
@@ -41,11 +42,11 @@ def fetch(root, name, pin):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path, help='New directory for all three checkouts')
+    parser.add_argument('directory', type=Path, help='New directory for all peer checkouts')
     args = parser.parse_args()
-    pins = apps.peer_pins('full')
+    pins = apps.peer_pins('stable')
     if pins.keys() != SUBMODULES.keys():
-        parser.error('expected tea, twampy and cujo pins')
+        parser.error(f'expected pins for {", ".join(SUBMODULES)}')
     args.directory.mkdir(parents=True)
     for name in SUBMODULES:
         fetch(args.directory, name, pins[name])

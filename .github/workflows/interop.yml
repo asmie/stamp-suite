@@ -38,16 +38,18 @@ jobs:
           git rev-parse HEAD > evidence/stamp-revision.txt
           echo "PEERS=$RUNNER_TEMP/interop-peers" >> "$GITHUB_ENV"
           python3 scripts/fetch_interop_peers.py "$RUNNER_TEMP/interop-peers" 2>&1 | tee evidence/fetch.log
-      - name: Build locked Rust applications and CUJO Light
+      - name: Build locked Rust applications, CUJO Light and StampLite
         id: build
         run: |
           cargo build --locked 2>&1 | tee evidence/stamp-build.log
           (cd "$PEERS/tea" && cargo build --locked --bin teaparty) 2>&1 | tee evidence/tea-build.log
           cmake -S "$PEERS/cujo" -B "$PEERS/cujo/build" -DRUN_TESTS=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5 2>&1 | tee evidence/cujo-config.log
           cmake --build "$PEERS/cujo/build" --parallel 2 2>&1 | tee evidence/cujo-build.log
+          cmake -S "$PEERS/stamplite" -B "$PEERS/stamplite/build" 2>&1 | tee evidence/stamplite-config.log
+          cmake --build "$PEERS/stamplite/build" --parallel 2 2>&1 | tee evidence/stamplite-build.log
       - name: Run both roles with each pinned peer
         run: |
-          for suite in pinned light; do
+          for suite in pinned light stamplite; do
             python3 scripts/interop_apps.py --suite "$suite" --peer-dir "$PEERS" \
               --report "evidence/stable/$suite.json" --case-dir "evidence/cases/$suite"
           done
