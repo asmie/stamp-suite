@@ -357,9 +357,9 @@ mod tests {
         };
         let mut data = vec![0; 44];
         data[13] = 1;
-        data.extend_from_slice(&[0x80, 247, 0, 20]);
+        data.extend_from_slice(&[0x80, 14, 0, 20]);
         data.extend_from_slice(&[0; 20]);
-        data.extend_from_slice(&[0x80, 246, 0, 16]);
+        data.extend_from_slice(&[0x80, 13, 0, 16]);
         data.extend_from_slice(&[0; 16]);
         for (source, fixed, ext) in [
             ("192.0.2.1:50000", true, false),
@@ -405,13 +405,13 @@ mod tests {
                 &ctx,
             )
             .unwrap();
-            let mut expected = vec![if fixed { 0 } else { 0x10 }, 247, 0, 20];
+            let mut expected = vec![if fixed { 0 } else { 0x10 }, 14, 0, 20];
             expected.extend_from_slice(if fixed {
                 &captured.fixed_headers[0]
             } else {
                 &[0; 20]
             });
-            expected.extend_from_slice(&[if ext { 0 } else { 0x10 }, 246, 0, 16]);
+            expected.extend_from_slice(&[if ext { 0 } else { 0x10 }, 13, 0, 16]);
             expected.extend_from_slice(if ext {
                 &captured.ipv6_ext_headers
             } else {

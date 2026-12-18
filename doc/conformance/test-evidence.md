@@ -713,16 +713,16 @@ runs the public sender and a separately written peer in 18 combinations:
 IPv4/IPv6, unkeyed open/keyed open/authenticated, and plain, control-only or
 shaped control. Plain probes have no header or control requests. Control-only
 probes carry one Type 12 with count 1, length 0, interval 0 and exactly one
-zero-length control child (experimental Type 240). Configured count, length and
+zero-length control child (sub-TLV 12). Configured count, length and
 interval shaping is carried separately. Raw expected bytes also check
 U/M/I/reserved flags and base/extension HMAC coverage computed by the test.
 This portable case is in Windows' required runtime test list.
 
 `tests/header_request_wire_test.rs::sender_fixed_header_requests_have_family_length_selector_and_zero_received`
 checks 12 Linux combinations: both families, all three key modes, and zero or
-nonzero Requested fields. Exactly one Type 247 has the family's 20/40-octet
+nonzero Requested fields. Exactly one Type 14 has the family's 20/40-octet
 length, its four-octet selector and a zero-filled Received tail. Whole-extension
-equality rules out stray Type 246 and control TLVs. The test goes through
+equality rules out stray Type 13 and control TLVs. The test goes through
 sender startup, route budgeting, packet building and signing, and actual UDP
 transmission.
 
@@ -765,7 +765,7 @@ behavior and status/profile limits did not change.
 runs 200 exchanges per Linux profile: five source/header policies, three key
 modes and two strictness settings. Default deny, unmatched source, fixed-only,
 extension-only and both-kind permission are crossed with absent, single or
-duplicate reverse-header control and normal or reversed Type 247/246 order.
+duplicate reverse-header control and normal or reversed Type 14/13 order.
 There are 180 normal replies and 20 failed-extension-integrity replies. Exact
 expected bytes check policy refusal, successful capture, every control-child C
 flag, parent flags, unchanged data on global order refusal, the echoed sender
@@ -896,7 +896,7 @@ injects envelopes with complete checksums into the actual Linux pnet capture
 path. Six IPv4/IPv6 two- and three-layer chains are crossed with unkeyed
 open/keyed open/authenticated modes and both parsing strictness settings.
 Thirty-six main replies and six fresh follow-ups verify exact outer-to-inner
-Type 247 values, separately computed base/extension HMACs, innermost reply
+Type 14 values, separately computed base/extension HMACs, innermost reply
 endpoints and received hop count 37. Outer addresses and hop counts differ, so
 using the outer session metadata would fail the check. Thirty-six bad inner UDP
 checksums and six 32-layer envelopes get no reply; valid follow-ups show that

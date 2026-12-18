@@ -4,7 +4,7 @@
 //!   violations do not necessarily require M.
 //! - I (0x20): failed TLV HMAC; set on every TLV and echo the packet.
 //! - C (0x10): Type 12 parameters could not be honored. ext-hdr-26 also
-//!   uses C for Type 246 and Extension Header Control sub-TLVs.
+//!   uses C for Type 13 and Extension Header Control sub-TLVs.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
@@ -692,7 +692,7 @@ fn reflected_control_value(length: u16, count: u16, interval_ns: u32) -> Vec<u8>
 
 /// Builds a Type 12 value with `n` IPv6 Extension Header Control sub-TLVs
 /// (draft-ietf-ippm-stamp-ext-hdr-26 §5.1) appended after the fixed fields:
-/// each is flags=0, type=240 (experimental stand-in for TBA3), length=0.
+/// each is flags=0, type=12, length=0.
 fn reflected_control_value_with_ext_hdr_controls(
     length: u16,
     count: u16,
@@ -704,7 +704,7 @@ fn reflected_control_value_with_ext_hdr_controls(
     value.extend_from_slice(&count.to_be_bytes());
     value.extend_from_slice(&interval_ns.to_be_bytes());
     for _ in 0..n {
-        value.extend_from_slice(&[0x00, 240, 0x00, 0x00]);
+        value.extend_from_slice(&[0x00, 12, 0x00, 0x00]);
     }
     value
 }
@@ -1948,7 +1948,7 @@ fn reflected_ipv6_ext_hdr_selector_matches_specific_header_end_to_end() {
         .non_hmac_tlvs()
         .iter()
         .find(|t| t.tlv_type == TlvType::ReflectedIpv6ExtHdr)
-        .expect("Type 246 must be echoed");
+        .expect("Type 13 must be echoed");
     assert_eq!(
         &echoed.value[..8],
         &[0x3C, 0x00, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6],
@@ -1984,7 +1984,7 @@ fn reflected_ipv6_ext_hdr_selector_no_match_sets_c_flag_end_to_end() {
         .non_hmac_tlvs()
         .iter()
         .find(|t| t.tlv_type == TlvType::ReflectedIpv6ExtHdr)
-        .expect("Type 246 must be echoed");
+        .expect("Type 13 must be echoed");
     assert_eq!(
         echoed.flags.to_byte() & 0x10,
         0x10,
@@ -2004,7 +2004,7 @@ fn reflected_ipv6_ext_hdr_selector_no_match_sets_c_flag_end_to_end() {
 
 #[test]
 fn revision13_selector_uses_all_eight_octets_and_zero_selector_is_filled() {
-    // Independent raw Type-246 encoder. Headers share their first four octets,
+    // Independent raw Type-13 encoder. Headers share their first four octets,
     // so a selector that compared only four octets would pick the wrong one.
     let first = [17, 1, 1, 12, 1, 2, 3, 4, 10, 11, 12, 13, 14, 15, 16, 17];
     let second = [17, 1, 1, 12, 5, 6, 7, 8, 20, 21, 22, 23, 24, 25, 26, 27];
@@ -2013,7 +2013,7 @@ fn revision13_selector_uses_all_eight_octets_and_zero_selector_is_filled() {
         ipv6_ext_headers: [first, second].concat(),
     };
     for selector in [second[..8].to_vec(), vec![0; 8]] {
-        let mut chain = vec![0x80, 246, 0, 16];
+        let mut chain = vec![0x80, 13, 0, 16];
         chain.extend_from_slice(&selector);
         chain.extend_from_slice(&[0; 8]);
         let mut ctx = make_ctx(None);
@@ -2039,7 +2039,7 @@ fn revision13_rejects_requests_shorter_than_eight_octets() {
         ipv6_ext_headers: vec![17, 0, 1, 4, 0, 0, 0, 0],
     };
     for len in 0..8 {
-        let mut chain = vec![0x80, 246, 0, len];
+        let mut chain = vec![0x80, 13, 0, len];
         chain.extend(vec![0; usize::from(len)]);
         let mut ctx = make_ctx(None);
         ctx.captured_headers = Some(&captured);
@@ -2055,25 +2055,25 @@ fn revision13_rejects_requests_shorter_than_eight_octets() {
 fn revision25_wildcards_ambiguity_and_policy() {
     for (kind, width, first, second) in [
         (
-            247,
+            14,
             4,
             [vec![0x45, 3, 0, 60], vec![0x11; 16]].concat(),
             [vec![0x45, 2, 0, 60], vec![0x22; 16]].concat(),
         ),
         (
-            246,
+            13,
             8,
             vec![17, 1, 4, 2, 1, 2, 3, 4, 11, 12, 13, 14, 15, 16, 17, 18],
             vec![17, 1, 4, 0, 1, 2, 3, 4, 21, 22, 23, 24, 25, 26, 27, 28],
         ),
     ] {
         let captured = CapturedHeaders {
-            fixed_headers: if kind == 247 {
+            fixed_headers: if kind == 14 {
                 vec![first.clone(), second.clone()]
             } else {
                 vec![]
             },
-            ipv6_ext_headers: if kind == 246 {
+            ipv6_ext_headers: if kind == 13 {
                 [first.clone(), second.clone()].concat()
             } else {
                 vec![]
@@ -2089,7 +2089,7 @@ fn revision25_wildcards_ambiguity_and_policy() {
         };
         let mut selector = first[..width].to_vec();
         // Mask the changed DSCP/ECN or Segments Left octet.
-        selector[if kind == 247 { 1 } else { 3 }] = 0;
+        selector[if kind == 14 { 1 } else { 3 }] = 0;
         let selective = request(&selector);
         let all_zero = request(&vec![0; width]);
         let reply = reflect_unauth(
@@ -2136,20 +2136,20 @@ fn revision25_wildcards_ambiguity_and_policy() {
 fn revision26_identical_headers_use_strict_unmatched_selection() {
     let key = HmacKey::new(vec![0xAB; 16]).unwrap();
     for (kind, width, prefix, length) in [
-        (247, 4, vec![0x45, 0, 0, 60], 20),
-        (246, 8, vec![17, 1, 4, 2, 1, 2, 0, 0], 16),
+        (14, 4, vec![0x45, 0, 0, 60], 20),
+        (13, 8, vec![17, 1, 4, 2, 1, 2, 0, 0], 16),
     ] {
         let mut first = prefix.clone();
         first.resize(length, 0x11);
         let mut second = prefix.clone();
         second.resize(length, 0x22);
         let captured = CapturedHeaders {
-            fixed_headers: if kind == 247 {
+            fixed_headers: if kind == 14 {
                 vec![first.clone(), second.clone()]
             } else {
                 vec![]
             },
-            ipv6_ext_headers: if kind == 246 {
+            ipv6_ext_headers: if kind == 13 {
                 [first.clone(), second.clone()].concat()
             } else {
                 vec![]
@@ -2240,11 +2240,11 @@ fn revision26_identical_headers_use_strict_unmatched_selection() {
 #[test]
 fn revision25_control_sub_tlv_nonzero_length_is_malformed() {
     // Type 12 fixed fields: length=0, count=1, interval=0, then an invalid
-    // Type 240 control sub-TLV with one data octet.
-    let chain = [0x80, 12, 0, 13, 0, 0, 0, 1, 0, 0, 0, 0, 0, 240, 0, 1, 42];
+    // Type 12 control sub-TLV with one data octet.
+    let chain = [0x80, 12, 0, 13, 0, 0, 0, 1, 0, 0, 0, 0, 0, 12, 0, 1, 42];
     let reply = reflect_unauth(&build_unauth_packet(&chain), &make_ctx(None));
     assert_eq!(reply.non_hmac_tlvs()[0].value[8], 0x40);
-    assert_eq!(&reply.non_hmac_tlvs()[0].value[9..], &[240, 0, 1, 42]);
+    assert_eq!(&reply.non_hmac_tlvs()[0].value[9..], &[12, 0, 1, 42]);
 }
 
 fn header_frame(flags: u8, kind: u8, value: &[u8]) -> Vec<u8> {
@@ -2259,6 +2259,7 @@ fn check_header_response(
     strict: bool,
     captured: &CapturedHeaders,
     chain: &[u8],
+    padding: &[u8],
     expected: &[u8],
 ) {
     let key = HmacKey::new(KEY.to_vec()).unwrap();
@@ -2267,9 +2268,14 @@ fn check_header_response(
     request.extend_from_slice(chain);
     mode.append_hmac_tlv(&mut request);
     mode.seal(&mut request);
+    // Extra Padding follows the HMAC and is outside its coverage.
+    if !padding.is_empty() {
+        request.extend(header_frame(0x80, 1, padding));
+    }
     let mut ctx = make_ctx(mode.keyed().then_some(&key));
     ctx.captured_headers = Some(captured);
     ctx.strict_packets = strict;
+    ctx.validate_tlv_framing = strict;
     let response = process_stamp_packet(&request, src(), 64, mode.authenticated(), &ctx).unwrap();
     let label = format!("{mode:?}, strict={strict}");
     let hmac_tlv = if mode.keyed() { 20 } else { 0 };
@@ -2285,6 +2291,66 @@ fn check_header_response(
     );
     mode.assert_hmac_tlv(&response.data);
     mode.assert_sealed(&response.data);
+}
+
+#[test]
+fn assigned_header_numbers_are_scoped_to_their_registry() {
+    // Type 12 contains child 12. Outer 13 requests an extension header,
+    // while child 13 under BER describes the independently checked padding.
+    let captured = CapturedHeaders {
+        fixed_headers: vec![vec![0x60; 40]],
+        ipv6_ext_headers: vec![17, 0, 1, 4, 0, 0, 0, 0],
+    };
+    let control = [0, 0, 0, 1, 0, 0, 0, 0, 0, 12, 0, 0];
+    let ber = [0, 0, 0, 0, 0, 0, 0, 0, 0x80, 13, 0, 4, 1, 2, 3, 4];
+    let chain = [
+        header_frame(0x80, 14, &[0; 40]),
+        header_frame(0x80, 13, &[0; 8]),
+        header_frame(0x80, 12, &control),
+        header_frame(0x80, 15, &ber),
+    ]
+    .concat();
+    let mut control_reply = control;
+    control_reply[8] = 0x10; // C on the unsupported reverse-header request.
+    let mut ber_reply = ber;
+    ber_reply[3] = 1; // One damaged bit in the padding.
+    ber_reply[7] = 1;
+    ber_reply[8] = 0;
+    let expected = [
+        header_frame(0, 14, &captured.fixed_headers[0]),
+        header_frame(0, 13, &captured.ipv6_ext_headers),
+        header_frame(0, 12, &control_reply),
+        header_frame(0, 15, &ber_reply),
+    ]
+    .concat();
+    for mode in Mode::ALL {
+        // Type 12 requests the minimum reply size, removing the damaged padding.
+        check_header_response(mode, true, &captured, &chain, &[1, 2, 3, 5], &expected);
+    }
+}
+
+#[test]
+fn retired_header_numbers_do_not_request_header_data_or_reverse_attachment() {
+    let captured = CapturedHeaders {
+        fixed_headers: vec![vec![0x45; 20]],
+        ipv6_ext_headers: vec![17, 0, 1, 4, 0, 0, 0, 0],
+    };
+    let control = [0, 0, 0, 1, 0, 0, 0, 0, 0, 240, 0, 0];
+    let chain = [
+        header_frame(0, 247, &[0; 20]),
+        header_frame(0, 246, &[0; 8]),
+        header_frame(0x80, 12, &control),
+    ]
+    .concat();
+    let expected = [
+        header_frame(0x80, 247, &[0; 20]),
+        header_frame(0x80, 246, &[0; 8]),
+        header_frame(0, 12, &control),
+    ]
+    .concat();
+    for mode in Mode::ALL {
+        check_header_response(mode, true, &captured, &chain, &[], &expected);
+    }
 }
 
 #[test]
@@ -2308,9 +2374,9 @@ fn fixed_header_reflection_fills_requested_and_copies_received_in_capture_order(
                 selected[..4].copy_from_slice(&selector);
             }
             let chain = [
-                header_frame(0x80, 247, &selected),
-                header_frame(0x80, 247, &zero),
-                header_frame(0x80, 247, &zero),
+                header_frame(0x80, 14, &selected),
+                header_frame(0x80, 14, &zero),
+                header_frame(0x80, 14, &zero),
             ]
             .concat();
             let mut selected_reply = if selective {
@@ -2322,14 +2388,14 @@ fn fixed_header_reflection_fills_requested_and_copies_received_in_capture_order(
                 selected_reply[..4].copy_from_slice(&selector);
             }
             let expected = [
-                header_frame(0, 247, &selected_reply),
-                header_frame(0, 247, if selective { &first } else { &second }),
-                header_frame(0x10, 247, &zero),
+                header_frame(0, 14, &selected_reply),
+                header_frame(0, 14, if selective { &first } else { &second }),
+                header_frame(0x10, 14, &zero),
             ]
             .concat();
             for mode in Mode::ALL {
                 for strict in [false, true] {
-                    check_header_response(mode, strict, &captured, &chain, &expected);
+                    check_header_response(mode, strict, &captured, &chain, &[], &expected);
                 }
             }
         }
@@ -2350,20 +2416,20 @@ fn global_header_order_refusal_preserves_all_requests_before_copying() {
         let mut ext_request = vec![0x5a; 16];
         ext_request[..8].fill(0);
         let chain = [
-            header_frame(0x80, 246, &ext_request),
-            header_frame(0x80, 247, &fixed_request),
-            header_frame(0x80, 246, &ext_request),
+            header_frame(0x80, 13, &ext_request),
+            header_frame(0x80, 14, &fixed_request),
+            header_frame(0x80, 13, &ext_request),
         ]
         .concat();
         let expected = [
-            header_frame(0x10, 246, &ext_request),
-            header_frame(0x10, 247, &fixed_request),
-            header_frame(0x10, 246, &ext_request),
+            header_frame(0x10, 13, &ext_request),
+            header_frame(0x10, 14, &fixed_request),
+            header_frame(0x10, 13, &ext_request),
         ]
         .concat();
         for mode in Mode::ALL {
             for strict in [false, true] {
-                check_header_response(mode, strict, &captured, &chain, &expected);
+                check_header_response(mode, strict, &captured, &chain, &[], &expected);
             }
         }
     }

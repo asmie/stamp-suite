@@ -66,15 +66,15 @@ fn nested_control_reasons_count_only_generated_c_and_distinguish_duplicates() {
         for ipv6 in [false, true] {
             for (children, expected_c, expected) in [
                 (vec![], 0, vec![]),
-                (vec![tlv(240, &[])], 1, vec![Reason::ReplyHeaderUnsupported]),
+                (vec![tlv(12, &[])], 1, vec![Reason::ReplyHeaderUnsupported]),
                 (
-                    vec![tlv(240, &[]), tlv(240, &[])],
+                    vec![tlv(12, &[]), tlv(12, &[])],
                     2,
                     vec![Reason::ReplyHeaderUnsupported, Reason::ReplyHeaderDuplicate],
                 ),
-                (vec![tlv(240, &[0])], 0, vec![]),
+                (vec![tlv(12, &[0])], 0, vec![]),
                 (
-                    vec![tlv(240, &[0]), tlv(240, &[])],
+                    vec![tlv(12, &[0]), tlv(12, &[])],
                     1,
                     vec![Reason::ReplyHeaderUnsupported, Reason::ReplyHeaderDuplicate],
                 ),
@@ -84,7 +84,7 @@ fn nested_control_reasons_count_only_generated_c_and_distinguish_duplicates() {
                     0,
                     vec![Reason::PeerCPreserved],
                 ),
-                (vec![vec![0x80, 240, 0, 4, 0]], 0, vec![]),
+                (vec![vec![0x80, 12, 0, 4, 0]], 0, vec![]),
             ] {
                 let raw = control(&children, 1);
                 let mut tx = reflect(&raw, auth, ipv6);
@@ -103,7 +103,7 @@ fn nested_control_reasons_count_only_generated_c_and_distinguish_duplicates() {
                     let mut pos = 8;
                     let mut count = 0;
                     while let Some(sub) = TlvSpan::at(&parent.value, pos) {
-                        if sub.tlv_type.to_byte() == 240 {
+                        if sub.tlv_type.to_byte() == 12 {
                             count += usize::from(sub.flags.conformant_reflected);
                             assert_eq!(sub.flags.malformed, sub.len != 0);
                         }
@@ -127,8 +127,8 @@ fn nested_control_reports_follow_actual_mutations_across_parents_and_later_u() {
             // the first request contains a control. Count actual child Cs in
             // later parents too, without changing their wire handling.
             let raw = chain(&[
-                control(&[tlv(240, &[])], 1),
-                control(&[tlv(240, &[]), tlv(240, &[])], 1),
+                control(&[tlv(12, &[])], 1),
+                control(&[tlv(12, &[]), tlv(12, &[])], 1),
             ]);
             let mut tx = reflect(&raw, auth, ipv6);
             let counters = ReflectorCounters::new();
@@ -149,14 +149,14 @@ fn nested_control_reports_follow_actual_mutations_across_parents_and_later_u() {
                 1,
             );
             // A later Type 12 parent does not start control processing itself.
-            let raw = chain(&[control(&[], 1), control(&[tlv(240, &[])], 1)]);
+            let raw = chain(&[control(&[], 1), control(&[tlv(12, &[])], 1)]);
             let mut tx = reflect(&raw, auth, ipv6);
             let counters = ReflectorCounters::new();
             tx.send_next(&counters, &RateLimiter::new(0), |b, _, _| Ok(b.len()))
                 .unwrap();
             assert_counts(&counters, &[], 0);
             for replay in [false, true] {
-                let raw = control(&[tlv(240, &[])], 1);
+                let raw = control(&[tlv(12, &[])], 1);
                 let mut tx = reflect_configured(&raw, auth, ipv6, false, false, |ctx| {
                     if replay {
                         ctx.replay_verdict = crate::session::ReplayVerdict::Replay;
@@ -371,9 +371,9 @@ fn simultaneous_cos_nested_header_and_ber_reasons_count_each_successful_copy() {
     for auth in [false, true] {
         for ipv6 in [false, true] {
             let raw = chain(&[
-                control(&[tlv(240, &[]), tlv(240, &[])], 3),
+                control(&[tlv(12, &[]), tlv(12, &[])], 3),
                 tlv(4, &[186, 0, 0, 0]),
-                tlv(247, &[0; 20]),
+                tlv(14, &[0; 20]),
                 tlv(15, &[0; 8]),
             ]);
             let mut tx = reflect(&raw, auth, ipv6);
@@ -427,7 +427,7 @@ fn simultaneous_cos_nested_header_and_ber_reasons_count_each_successful_copy() {
 fn nested_unsent_and_integrity_failed_observations_add_no_diagnostic() {
     for auth in [false, true] {
         for ipv6 in [false, true] {
-            let raw = control(&[tlv(240, &[]), tlv(240, &[])], 1);
+            let raw = control(&[tlv(12, &[]), tlv(12, &[])], 1);
             let counters = Arc::new(ReflectorCounters::new());
             for gate in 0..6 {
                 let mut tx = reflect(&raw, auth, ipv6);

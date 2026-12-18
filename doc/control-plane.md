@@ -69,7 +69,7 @@ instead of being ignored.
 
 ```json
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "uptime_seconds": 12345,
   "ber": null,
   "draining": false,
@@ -179,7 +179,7 @@ echoed opaquely or fail an integrity check add no Type 12 limit reasons. BER
 reasons are counted separately, so one reply can raise counters in both
 groups.
 
-Header reasons cover the C flags set while processing Type 246 and 247 TLVs:
+Header reasons cover the C flags set while processing Type 13 and 14 TLVs:
 
 | Reason | Meaning |
 | --- | --- |

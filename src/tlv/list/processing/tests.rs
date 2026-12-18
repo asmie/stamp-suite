@@ -1200,13 +1200,13 @@ fn test_get_reflected_control_request_none_when_absent() {
 // --- Reflected Fixed/IPv6 Ext Header Data (draft-ietf-ippm-stamp-ext-hdr-26) tests ---
 
 /// draft-ietf-ippm-stamp-ext-hdr-26 §7.2 reflector MTU rule: reflected
-/// header TLVs are removed (246 before 247) until the reply fits the size
-/// limit; only Types 246/247 are removed, other TLVs stay.
+/// header TLVs are removed (13 before 14) until the reply fits the size
+/// limit; only Types 13/14 are removed, other TLVs stay.
 #[test]
-fn test_trim_reflected_headers_to_size_removes_246_before_247() {
+fn test_trim_reflected_headers_to_size_removes_13_before_14() {
     use crate::tlv::{ReflectedFixedHdrTlv, ReflectedIpv6ExtHdrTlv};
     let mut list = TlvList::new();
-    // §7.1 order: 247 first, then 246.
+    // §7.1 order: 14 first, then 13.
     list.push(ReflectedFixedHdrTlv::request_with_capacity(40).to_raw())
         .unwrap();
     list.push(ReflectedIpv6ExtHdrTlv::request_with_capacity(40).to_raw())
@@ -1218,13 +1218,13 @@ fn test_trim_reflected_headers_to_size_removes_246_before_247() {
     // Cap at 100 forces removal until 44 + wire_size <= 100.
     let removed = list.trim_reflected_headers_to_size(44, 100);
     assert!(removed >= 1, "at least one header TLV removed");
-    // The Type-246 (ext) TLV is removed before the Type-247 (fixed) one.
+    // The Type-13 (ext) TLV is removed before the Type-14 (fixed) one.
     assert!(
         !list
             .non_hmac_tlvs()
             .iter()
             .any(|t| t.tlv_type == TlvType::ReflectedIpv6ExtHdr),
-        "246 removed first"
+        "13 removed first"
     );
     assert!(
         list.non_hmac_tlvs()
@@ -1265,11 +1265,11 @@ fn trim_reflected_headers_matches_removing_the_last_header_repeatedly() {
     let mut bytes = Vec::new();
     for i in 0..60u8 {
         let (kind, len) = match i % 5 {
-            0 => (247, 20 + 4 * usize::from(i % 3)),
-            1 => (246, 8 * usize::from(1 + i % 4)),
+            0 => (14, 20 + 4 * usize::from(i % 3)),
+            1 => (13, 8 * usize::from(1 + i % 4)),
             2 => (1, 4),
             3 => (4, 4),
-            _ => (246, 16),
+            _ => (13, 16),
         };
         bytes.extend_from_slice(&[0x80, kind]);
         bytes.extend_from_slice(&(len as u16).to_be_bytes());
@@ -1293,7 +1293,7 @@ fn trim_reflected_headers_matches_removing_the_last_header_repeatedly() {
 fn trim_reflected_headers_handles_thousands_of_tlvs() {
     let mut bytes = Vec::new();
     for _ in 0..16_000 {
-        bytes.extend_from_slice(&[0x80, 246, 0, 0]);
+        bytes.extend_from_slice(&[0x80, 13, 0, 0]);
     }
     let (mut list, _) = TlvList::parse_lenient(&bytes);
     let start = std::time::Instant::now();
@@ -1311,7 +1311,7 @@ fn test_trim_reflected_headers_to_size_zero_disables() {
 }
 
 /// draft-ietf-ippm-stamp-ext-hdr-26 §6.2 rule 3: with an IP-in-IP tunnel's
-/// two captured fixed headers (outer→inner), two same-length Type-247 TLVs
+/// two captured fixed headers (outer→inner), two same-length Type-14 TLVs
 /// pair positionally (1st↔outer, 2nd↔inner) via first-fit-with-consumption.
 #[test]
 fn test_multi_fixed_hdr_positional_pairing() {
@@ -1345,7 +1345,7 @@ fn test_multi_fixed_hdr_selector_picks_specific() {
     let mut inner = vec![0x45u8; 20];
     inner[..4].copy_from_slice(&[0x45, 0x00, 0xBB, 0xBB]);
 
-    // Single Type-247 TLV whose selector matches the INNER header's first 4.
+    // Single Type-14 TLV whose selector matches the INNER header's first 4.
     let mut list = list_with_cleared(
         ReflectedFixedHdrTlv::request_with_selector(&[0x45, 0x00, 0xBB, 0xBB], 20).to_raw(),
     );
@@ -1526,13 +1526,13 @@ fn test_reflected_fixed_hdr_selector_mismatch_sets_c_flag() {
 #[test]
 fn test_reflected_headers_out_of_order_sets_c_flag_no_copy() {
     // draft-ietf-ippm-stamp-ext-hdr-26 §7.1: Reflected Fixed Header Data
-    // (247) TLVs MUST precede Reflected IPv6 Extension Header Data (246)
+    // (14) TLVs MUST precede Reflected IPv6 Extension Header Data (13)
     // TLVs. "If ... TLVs are not received in this order, the Session-
     // Reflector MUST return these TLVs with the Conformant Reflected Packet
     // STAMP TLV flag set to 1 ... but without copying any data."
     use crate::tlv::{ReflectedFixedHdrTlv, ReflectedIpv6ExtHdrTlv};
 
-    // Reversed order: 246 (ext hdr) BEFORE 247 (fixed hdr).
+    // Reversed order: 13 (ext hdr) BEFORE 14 (fixed hdr).
     let mut list = TlvList::new();
     list.push(ReflectedIpv6ExtHdrTlv::request_with_capacity(8).to_raw())
         .unwrap();
@@ -1559,7 +1559,7 @@ fn test_reflected_headers_out_of_order_sets_c_flag_no_copy() {
 
 #[test]
 fn test_reflected_headers_in_order_processed_normally() {
-    // The complement of the §6.3 check: with 247 correctly before 246,
+    // The complement of the §6.3 check: with 14 correctly before 13,
     // both TLVs are processed and copied normally (no false C flag).
     use crate::tlv::{ReflectedFixedHdrTlv, ReflectedIpv6ExtHdrTlv};
 
@@ -1575,16 +1575,10 @@ fn test_reflected_headers_in_order_processed_normally() {
     list.process_reflected_headers(Some(&fixed), Some(&ext_blob));
 
     let tlvs = list.non_hmac_tlvs();
-    assert!(
-        !tlvs[0].flags.conformant_reflected,
-        "in-order 247 processed"
-    );
-    assert!(
-        !tlvs[1].flags.conformant_reflected,
-        "in-order 246 processed"
-    );
-    assert_eq!(&tlvs[0].value[4..], &fixed[4..], "247 reflected");
-    assert_eq!(&tlvs[1].value[8..], &ext_blob[8..], "246 reflected");
+    assert!(!tlvs[0].flags.conformant_reflected, "in-order 14 processed");
+    assert!(!tlvs[1].flags.conformant_reflected, "in-order 13 processed");
+    assert_eq!(&tlvs[0].value[4..], &fixed[4..], "14 reflected");
+    assert_eq!(&tlvs[1].value[8..], &ext_blob[8..], "13 reflected");
 }
 
 #[test]
@@ -1786,7 +1780,7 @@ fn test_reflected_headers_noop_when_no_tlvs() {
 }
 
 // --- draft-ietf-ippm-stamp-ext-hdr-26 semantics ---
-// Type 246 has Requested(8); Type 247 has Requested(4). A matched header is
+// Type 13 has Requested(8); Type 14 has Requested(4). A matched header is
 // copied whole: a nonzero selector already equals its first octets, and a
 // zero one is filled with them (§4.2 and §6.2 rule 1). Failure is signalled
 // with the C flag (Conformance), NOT the U flag, and the value is left as

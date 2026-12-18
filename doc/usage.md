@@ -1184,10 +1184,11 @@ arrived on, and multicast sessions, are not supported. The
 ### IPv6 extension headers
 
 The sender can attach IPv6 Hop-by-Hop and Destination Options headers and ask
-the reflector to return them (draft-ietf-ippm-stamp-ext-hdr-26). Type 246
-returns IPv6 extension headers and Type 247 the fixed IP header. Both types
-are experimental codepoints, so both endpoints must implement revision 26 of
-the draft. Header reflection is denied by default. On the reflector, configure
+the reflector to return them (draft-ietf-ippm-stamp-ext-hdr-26). Type 13
+returns IPv6 extension headers and Type 14 the fixed IP header.
+[Upgrade both peers together](conformance/README.md#header-reflection-codepoints)
+when moving from the experimental numbers in 1.1.x.
+Header reflection is denied by default. On the reflector, configure
 `--reflect-ipv6-ext-header-from IP` for extension headers and
 `--reflect-fixed-header-from IP` for fixed headers; repeat a flag for each
 permitted sender. The TOML equivalents are `reflect_ipv6_ext_header_from` and
@@ -1230,7 +1231,7 @@ stamp-suite --remote-addr 2001:db8::20 --local-addr 2001:db8::10 --attach-ext-hd
   end-to-end path-MTU measurements. Windows and macOS support fixed-header
   requests, but attaching IPv6 extension headers still needs Linux.
 
-Type 246 has an eight-byte Requested field; Type 247 has a four-byte one. A
+Type 13 has an eight-byte Requested field; Type 14 has a four-byte one. A
 nonzero Requested value matches only its nonzero octets: zero octets are
 wildcards. It must select exactly one unmatched header and is returned
 unchanged; zero or multiple matches return C without copying data. An all-zero
@@ -1250,7 +1251,7 @@ The draft's example that conflicts with this rule is discussed in the
 
 On Linux, the nix reflector reads IPv6 extension headers from the socket's
 ancillary data and reflects them. It cannot read the fixed IP header, so Type
-247 requests get the C flag; use the pnet backend to reflect fixed headers.
+14 requests get the C flag; use the pnet backend to reflect fixed headers.
 Reflected-header replies need the Linux, Windows or macOS route MTU lookup
 described in [Reply size and route MTU](#reply-size-and-route-mtu). The pnet
 capture path drops packets with a zero, corrupt or incomplete UDP checksum, so
@@ -1372,13 +1373,13 @@ logs one warning, turns BER off and keeps measuring delay and loss.
 A reflector with `--tlv-mode ignore` returns the sender's U flags unchanged,
 so it also turns BER off.
 
-By default both endpoints use `ff00ff00` and omit Type 13. To advertise a
+By default both endpoints use `ff00ff00` and omit sub-TLV 13. To advertise a
 custom pattern, use `--ber-pattern aa55aa55 --ber-padding-size 64` on the
-sender. The reflector gives Type 13 priority over local settings. The sender
+sender. The reflector gives sub-TLV 13 priority over local settings. The sender
 requires an exact echo of any advertised pattern, even `ff00ff00`, for
 either direction to contribute a BER sample.
 
-To omit Type 13 with a custom pattern, configure identical bytes at both
+To omit sub-TLV 13 with a custom pattern, configure identical bytes at both
 endpoints using `--ber-provisioned-pattern` (TOML `ber_provisioned_pattern`).
 For example, add `--ber --ber-provisioned-pattern 0123456789 --ber-padding-size 60`
 to the sender and `--ber-provisioned-pattern 0123456789` to the reflector.

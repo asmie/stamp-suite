@@ -53,10 +53,10 @@ pub use micro_session::MicroSessionIdTlv;
 // Type 12: Reflected Test Packet Control (RFC 10052)
 pub use reflected_control::ReflectedControlTlv;
 
-// Type 246: Reflected IPv6 Extension Header Data (draft-ietf-ippm-stamp-ext-hdr)
+// Type 13: Reflected IPv6 Extension Header Data (draft-ietf-ippm-stamp-ext-hdr)
 pub use reflected_ipv6_ext_hdr::{ReflectedIpv6ExtHdrTlv, DEFAULT_IPV6_EXT_HDR_REQUEST_CAPACITY};
 
-// Type 247: Reflected Fixed Header Data (draft-ietf-ippm-stamp-ext-hdr)
+// Type 14: Reflected Fixed Header Data (draft-ietf-ippm-stamp-ext-hdr)
 pub use reflected_fixed_hdr::{
     ReflectedFixedHdrTlv, IPV4_FIXED_HEADER_SIZE, IPV6_FIXED_HEADER_SIZE,
 };

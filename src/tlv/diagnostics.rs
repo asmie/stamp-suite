@@ -111,7 +111,7 @@ impl TlvConformanceErrors {
             }
         }
     }
-    /// Record a C reason at the ordinal among processed Type 246/247 TLVs.
+    /// Record a C reason at the ordinal among processed Type 13/14 TLVs.
     pub(crate) fn insert_header(&mut self, reason: TlvConformanceReason, ordinal: usize) {
         let index = reason as usize - TlvConformanceReason::HeaderOrder as usize;
         let first = &mut self.first_header[index];

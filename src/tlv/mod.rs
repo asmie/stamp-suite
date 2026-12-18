@@ -16,7 +16,6 @@
 
 mod core;
 mod diagnostics;
-mod experimental;
 mod framing;
 mod list;
 mod residual_ber;
@@ -89,8 +88,8 @@ pub use typed::MicroSessionIdTlv;
 // Type 12: Reflected Test Packet Control (RFC 10052)
 pub use typed::ReflectedControlTlv;
 
-// Type 246: Reflected IPv6 Extension Header Data (draft-ietf-ippm-stamp-ext-hdr)
+// Type 13: Reflected IPv6 Extension Header Data (draft-ietf-ippm-stamp-ext-hdr)
 pub use typed::{ReflectedIpv6ExtHdrTlv, DEFAULT_IPV6_EXT_HDR_REQUEST_CAPACITY};
 
-// Type 247: Reflected Fixed Header Data (draft-ietf-ippm-stamp-ext-hdr)
+// Type 14: Reflected Fixed Header Data (draft-ietf-ippm-stamp-ext-hdr)
 pub use typed::{ReflectedFixedHdrTlv, IPV4_FIXED_HEADER_SIZE, IPV6_FIXED_HEADER_SIZE};

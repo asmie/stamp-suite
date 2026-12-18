@@ -17,9 +17,9 @@ It says nothing about behavior that was not tested.
 | [RFC 8545](rfc8545.md): OWAMP/TWAMP port allocation | RFC 8545, March 2019 | 8 | 1 | 0 | 0 | 7 | 0 |
 | [RFC 10052](draft-asymmetrical-pkts.md): Reflected Test Packet Control (Type 12) | RFC 10052, September 2026 | 47 | 36 | 3 | 0 | 7 | 1 |
 | [draft-ietf-bpm-stamp-cos-ecn](draft-stamp-cos-ecn.md): CoS and ECN signaling | -00, 16 November 2026 | 31 | 19 | 3 | 0 | 9 | 0 |
-| [draft-ietf-ippm-stamp-ext-hdr](draft-stamp-ext-hdr.md): reflected headers (Types 246, 247) | -26, 27 October 2026 | 75 | 63 | 9 | 0 | 3 | 0 |
+| [draft-ietf-ippm-stamp-ext-hdr](draft-stamp-ext-hdr.md): reflected headers (Types 13, 14) | -26, 27 October 2026 | 75 | 66 | 6 | 0 | 3 | 0 |
 | [draft-ietf-bpm-stamp-ber](draft-stamp-ber.md): Residual BER | -02, 8 December 2026 | 74 | 68 | 5 | 0 | 1 | 0 |
-| **Total** | | **493** | **408** | **33** | **1** | **48** | **3** |
+| **Total** | | **493** | **411** | **30** | **1** | **48** | **3** |
 
 [`standards.json`](standards.json) pins the revision of each document; see
 [Checks](#checks).
@@ -83,7 +83,7 @@ compiles, is not evidence of runtime behavior.
 | Deployment provisioning | A sender cannot bind to a local endpoint the reflector already holds, but a sender on a different local IP can use the same port number as the reflector. Receive caps are configurable, but stamp-suite does not check that the total receive and transmit rates fit together. Both rows are Partial. | [Port and policing limits](draft-stamp-ext-hdr.md#port-and-policing-limits) |
 | Reply correlation | The sender accepts a reply only if it echoes the complete sequence number and the T1 that went out on the wire, even when trailing fields are parsed leniently. A repeated sequence number and T1 pair cannot prove that a reply is fresh. When a kernel TX timestamp corrects T1, matching still uses the T1 from the wire, and only the OWD calculation uses the corrected value. | [Reply accounting and limits](../measurements.md#probes-reply-copies-and-duplicates) |
 | Micro-sessions and LAG | Numeric IDs are encoded, checked and learned. stamp-suite does not tie IDs to physical LAG members, steer traffic out of a given member, or check which member a packet came in on. Reflector demultiplexing does not show that senders can share a port pair. Eight rows are Partial and one is a Gap. | [RFC 9534](rfc9534.md), [sender reply validation](rfc9534.md#sender-reply-validation) |
-| Header reflection | Both header types are reflected only to sender IPs that the operator has allowed. On Linux, the nix backend can reflect Type 246 headers from ancillary data; fixed and nested headers (Type 247) need pnet. On the macOS nix backend, header requests get C. Requests to attach headers on the reverse path get C on every backend. An all-features build uses nix. Revision 26 has contradictory examples for repeated selectors, so those rows are Partial. | [Backend support](draft-stamp-ext-hdr.md#backend-support), [revision interpretation](draft-stamp-ext-hdr.md#revision-26-interpretation) |
+| Header reflection | Both header types are reflected only to sender IPs that the operator has allowed. On Linux, the nix backend can reflect Type 13 headers from ancillary data; fixed and nested headers (Type 14) need pnet. On the macOS nix backend, header requests get C. Requests to attach headers on the reverse path get C on every backend. An all-features build uses nix. Revision 26 has contradictory examples for repeated selectors, so those rows are Partial. | [Backend support](draft-stamp-ext-hdr.md#backend-support), [revision interpretation](draft-stamp-ext-hdr.md#revision-26-interpretation) |
 | MTU | The sender and reflector size packets from a kernel route lookup on Linux and Windows, and for native unicast IPv6 on macOS. They do not probe the end-to-end PMTU. Where no lookup is available (IPv4 or pinned interfaces on macOS, other platforms), the sender refuses header requests at startup and sizes BER padding for a fixed 1500-byte (IPv4) or 1280-byte (IPv6) MTU. The reflector drops Type 12 and header replies that need a route budget there. Sender dispatch has Linux IPv4 and IPv6 tests for trimming, restoring and refusing packets, including with a real Hop-by-Hop header attached. BER sizing per platform is Partial. | [RFC 10052 sizing](draft-asymmetrical-pkts.md#reply-size-and-route-mtu), [BER matrix](draft-stamp-ber.md), [test-evidence review](test-evidence.md) |
 | Type 12 | Three rows are Partial: exact intervals on the wire, the conservative choice of the first request, and filling a clamped reply to exactly the MTU. Requests are checked against count, size, interval, rate, volume and duration caps. Identity protection is scored only for authenticated mode with extension HMAC verification. In permissive open mode the HMAC is optional, so a request may carry none. | [RFC 10052 limits](draft-asymmetrical-pkts.md#type-12-limits), [route MTU](draft-asymmetrical-pkts.md#reply-size-and-route-mtu), [identity protection](draft-asymmetrical-pkts.md#identity-protection) |
 | Return paths | IP and SRv6 return paths work only with certain backends and routes. SR-MPLS is Excluded and gets U. Tests check the flags on processed children and that processing stops at malformed data. Copies that are protected or skipped can keep the child flags they arrived with, so the inherited requirement is Partial. A fallback reply does not prove SRH transit. | [RFC 9503 scope](rfc9503.md#scope), [nested flags](rfc9503.md#nested-flags), [privileged tests](../testing-netns.md) |
@@ -105,16 +105,28 @@ another implementation's Heartbeat TLV. The current TLV always carries
 the burst field, so `--ber-omit-burst` is a startup error. For details on
 Teaparty's incompatible layouts, see [BER migration](../ber-migration.md#interoperability).
 
-## Experimental codepoints
+## Header reflection codepoints
 
-The reflected-header extensions still use local allocations defined in
-`src/tlv/experimental.rs`. Both peers must agree on their meaning.
+Starting in 1.2.0, stamp-suite uses the [IANA STAMP assignments](https://www.iana.org/assignments/stamp-tlv-types/stamp-tlv-types.xhtml)
+for [header reflection](draft-stamp-ext-hdr.md). The constants live in
+`src/tlv/core.rs`.
 
-| Codepoint | Registry | Constant | Specification | Needs |
-|---|---|---|---|---|
-| Type 246 | STAMP TLV Types (Experimental, 240-251) | `REFLECTED_IPV6_EXT_HDR_TLV_TYPE` | draft-ietf-ippm-stamp-ext-hdr-26 §4.1, §4.2 | IANA allocation of TBA1 |
-| Type 247 | STAMP TLV Types (Experimental, 240-251) | `REFLECTED_FIXED_HDR_TLV_TYPE` | draft-ietf-ippm-stamp-ext-hdr-26 §6.1, §6.2 | IANA allocation of TBA2 |
-| Sub-TLV Type 240 (of Type 12) | STAMP Sub-TLV Types (Experimental, 240-251) | `REFLECTED_CONTROL_SUBTLV_IPV6_EXT_HDR_CONTROL` | draft-ietf-ippm-stamp-ext-hdr-26 §5.1 | IANA allocation of TBA3 |
+| Field | Through 1.1.x | From 1.2.0 |
+|---|---:|---:|
+| IPv6 extension header data TLV | 246 | 13 |
+| Fixed header data TLV | 247 | 14 |
+| IPv6 Extension Header Control sub-TLV inside Type 12 | 240 | 12 |
+
+Upgrade the sender and reflector together. Update capture filters and any
+per-type dashboards. The reflector marks retired outer types with U in echo
+mode and ignores the old control child. There is no negotiation or alias
+for experimental numbers. A successful base reply alone cannot confirm
+header reflection. Check the returned types, flags and header bytes.
+
+The parent determines the meaning of a sub-TLV. Type 12 carries control
+child 12. BER Type 15 carries pattern child 13, independently of top-level
+Type 13. Header reflection policy and [backend limits](draft-stamp-ext-hdr.md#backend-support)
+still apply.
 
 When a final allocation changes a codepoint on the wire, update its constant,
 note the change in `CHANGELOG.md`, and bump the minor version, as the

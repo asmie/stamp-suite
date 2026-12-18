@@ -658,7 +658,7 @@ fn single_header_sample(auth: bool, ipv6: bool, kind: u8) -> Transmission {
     };
     t.response.data.truncate(base);
     // Mandatory CoS and Timestamp Information surround the optional header.
-    let header_len = if kind == 246 {
+    let header_len = if kind == 13 {
         16
     } else if ipv6 {
         40
@@ -687,7 +687,7 @@ fn single_header_sample(auth: bool, ipv6: bool, kind: u8) -> Transmission {
 fn single_header_reply_checks_mtu_trims_and_resigns() {
     for auth in [false, true] {
         for ipv6 in [false, true] {
-            for kind in [246, 247] {
+            for kind in [13, 14] {
                 let mut t = single_header_sample(auth, ipv6, kind);
                 let base = if auth {
                     AUTH_BASE_SIZE
@@ -732,7 +732,7 @@ fn single_header_reply_checks_mtu_trims_and_resigns() {
 fn single_header_reply_refuses_missing_mtu_or_oversized_mandatory_fields() {
     for auth in [false, true] {
         for ipv6 in [false, true] {
-            for kind in [246, 247] {
+            for kind in [13, 14] {
                 for unavailable in [false, true] {
                     let mut t = single_header_sample(auth, ipv6, kind);
                     let base = if auth {
@@ -771,7 +771,7 @@ fn single_header_reply_refuses_missing_mtu_or_oversized_mandatory_fields() {
 fn single_header_reply_refreshes_mtu_and_resigns_after_emsgsize() {
     for auth in [false, true] {
         for ipv6 in [false, true] {
-            let mut t = single_header_sample(auth, ipv6, 246);
+            let mut t = single_header_sample(auth, ipv6, 13);
             let original_len = t.response.data.len();
             let mut queries = Vec::new();
             let mut sends = 0;
@@ -1230,15 +1230,15 @@ fn small_remainders_and_header_trimming_keep_valid_tlvs() {
             }
         }
         let mut data = vec![0; base];
-        data.extend_from_slice(&[0, 247, 0, 20]);
+        data.extend_from_slice(&[0, 14, 0, 20]);
         data.extend_from_slice(&[0; 20]);
-        data.extend_from_slice(&[0, 246, 0, 8]);
+        data.extend_from_slice(&[0, 13, 0, 8]);
         data.extend_from_slice(&[0; 8]);
         data.extend_from_slice(&[0, 8, 0, 16]);
         data.extend_from_slice(&[0; 16]);
         assert!(!fit_reply_for_test(&mut data, base, base + 44, false).unwrap());
         assert_eq!(data.len(), base + 44);
-        assert_eq!(data[base + 1], 247);
+        assert_eq!(data[base + 1], 14);
         assert_eq!(data[base + 25], 8);
         assert!(!fit_reply_for_test(&mut data, base, base + 20, false).unwrap());
         assert_eq!(data[base + 1], 8);
@@ -1315,7 +1315,7 @@ fn reflected_headers_are_trimmed_before_ber_padding() {
     let base = 44;
     let mut data = vec![0; base];
     // BER Count, Extra Padding, Fixed Header, Extension Header, HMAC.
-    for (kind, len) in [(241, 4), (1, 128), (247, 20), (246, 8), (8, 16)] {
+    for (kind, len) in [(241, 4), (1, 128), (14, 20), (13, 8), (8, 16)] {
         data.extend_from_slice(&[0, kind, 0, len]);
         data.extend(vec![0; usize::from(len)]);
     }
@@ -1324,7 +1324,7 @@ fn reflected_headers_are_trimmed_before_ber_padding() {
     assert_eq!(data.len(), cap);
     let list = crate::tlv::TlvList::parse(&data[base..]).unwrap();
     let kinds: Vec<_> = list.iter().map(|t| t.tlv_type.to_byte()).collect();
-    assert_eq!(kinds, [241, 1, 247, 8]);
+    assert_eq!(kinds, [241, 1, 14, 8]);
     assert_eq!(list.non_hmac_tlvs()[1].value.len(), 128);
     // All optional header TLVs gone, but mandatory fields still do not fit:
     // refuse the packet instead of shrinking its BER padding.

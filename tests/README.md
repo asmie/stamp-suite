@@ -52,7 +52,7 @@ in [release procedures](../doc/releasing.md#procedures).
 | `config_file_test.rs` | TOML configuration file: CLI precedence, parse errors that name the path, unknown keys, and the logged warning for a config file writable by group or other. | always; the warning test needs Unix |
 | `control_api_test.rs` | Control API end to end over raw HTTP/1.1. | `control` |
 | `dual_stack_test.rs` | A reflector bound to `::` answers an IPv4 client through the dual-stack socket and reports its real TTL and DSCP. Returns early when `net.ipv6.bindv6only` is set. | Linux, nix |
-| `ext_hdr_nix_test.rs` | Type 246 reflection from ancillary data on the nix backend. | Linux, nix; ignored, see [User-namespace tests](#user-namespace-tests) |
+| `ext_hdr_nix_test.rs` | Type 13 reflection from ancillary data on the nix backend. | Linux, nix; ignored, see [User-namespace tests](#user-namespace-tests) |
 | `ext_hdr_revision13_test.rs` | draft-ietf-ippm-stamp-ext-hdr-26 sender rules: random source ports, TTL/Hop Limit 255 (including IPv4-mapped), session state notifications and their deadlines. | Linux, macOS |
 | `idle_cpu_test.rs` | A real reflector process returns to idle after traffic and still receives the next packet; IPv4, IPv6 and kernel timestamps. Reads child CPU time from `/proc`. | Linux, nix |
 | `key_reload_test.rs` | `receiver::reload_keys` (the SIGHUP path) picks up new key files and keeps the current keys on error. | Unix |

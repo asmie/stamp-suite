@@ -11,7 +11,7 @@ the same layout as in 1.1.x. Upgrade both endpoints to keep measuring BER.
    with a mixed pair; only BER stops (see [Old peers](#old-peers)).
 2. Make explicit patterns at least four bytes long by repeating them:
    `--ber-pattern aa55` becomes `--ber-pattern aa55aa55`. The old default,
-   `ff00`, is rejected too. Without `--ber-pattern` the sender omits Type 13.
+   `ff00`, is rejected too. Without `--ber-pattern` the sender omits sub-TLV 13.
    Configure [the same provisioned pattern](usage.md#residual-bit-error-rate)
    on both endpoints or leave both at the default `FF00FF00`.
 3. Choose a padding size that holds whole repetitions of the pattern: a

@@ -60,8 +60,8 @@ fn assert_signed_headers(bytes: &[u8], auth: bool, expected_c: usize) {
 fn header_reasons_match_processed_c_flags_and_signed_successful_sends() {
     for auth in [false, true] {
         for ipv6 in [false, true] {
-            for kind in [247, 246] {
-                let len = if kind == 247 { 20 } else { 8 };
+            for kind in [14, 13] {
+                let len = if kind == 14 { 20 } else { 8 };
                 for reason in [
                     Reason::HeaderOrder,
                     Reason::HeaderFixedPolicy,
@@ -72,26 +72,26 @@ fn header_reasons_match_processed_c_flags_and_signed_successful_sends() {
                     Reason::HeaderSelectorNoMatch,
                     Reason::HeaderLengthUnavailable,
                 ] {
-                    if (reason == Reason::HeaderFixedPolicy && kind != 247)
+                    if (reason == Reason::HeaderFixedPolicy && kind != 14)
                         || (matches!(
                             reason,
                             Reason::HeaderIpv6Policy
                                 | Reason::HeaderIpv6Length
                                 | Reason::HeaderOrder
-                        ) && kind != 246)
+                        ) && kind != 13)
                     {
                         continue;
                     }
                     let mut captured = captures();
                     let raw = match reason {
-                        Reason::HeaderOrder => chain(&[request(246, 8, 0), request(247, 20, 0)]),
-                        Reason::HeaderIpv6Length => request(246, 7, 0),
+                        Reason::HeaderOrder => chain(&[request(13, 8, 0), request(14, 20, 0)]),
+                        Reason::HeaderIpv6Length => request(13, 7, 0),
                         Reason::HeaderSelectorAmbiguous => {
                             captured
                                 .fixed_headers
                                 .push(captured.fixed_headers[0].clone());
                             captured.ipv6_ext_headers.extend_from_within(..);
-                            request(kind, len, if kind == 247 { 0x45 } else { 17 })
+                            request(kind, len, if kind == 14 { 0x45 } else { 17 })
                         }
                         Reason::HeaderSelectorNoMatch => request(kind, len, 0xff),
                         Reason::HeaderLengthUnavailable => request(kind, len + 8, 0),
@@ -141,7 +141,7 @@ fn header_successes_consumed_records_and_opaque_echoes_are_distinct() {
     for auth in [false, true] {
         for ipv6 in [false, true] {
             let captured = captures();
-            let raw = chain(&[request(247, 20, 0), request(246, 8, 0)]);
+            let raw = chain(&[request(14, 20, 0), request(13, 8, 0)]);
             let mut tx =
                 reflect_captured(&raw, auth, ipv6, false, false, Some(&captured), |_| {}).unwrap();
             let counters = ReflectorCounters::new();
@@ -152,7 +152,7 @@ fn header_successes_consumed_records_and_opaque_echoes_are_distinct() {
             .unwrap();
             assert_counts(&counters, &[]);
             // First-fit consumption leaves no second record of this length.
-            let raw = chain(&[request(247, 20, 0), request(247, 20, 0)]);
+            let raw = chain(&[request(14, 20, 0), request(14, 20, 0)]);
             let mut tx =
                 reflect_captured(&raw, auth, ipv6, false, false, Some(&captured), |_| {}).unwrap();
             tx.send_next(&counters, &RateLimiter::new(0), |bytes, _, _| {
@@ -174,7 +174,7 @@ fn header_successes_consumed_records_and_opaque_echoes_are_distinct() {
                     .unwrap();
             }
             // A malformed CoS owner stops semantic processing before headers.
-            let raw = chain(&[tlv(4, &[0; 3]), request(247, 20, 0)]);
+            let raw = chain(&[tlv(4, &[0; 3]), request(14, 20, 0)]);
             let mut tx = reflect_captured(&raw, auth, ipv6, false, false, None, |_| {}).unwrap();
             assert!(tx.response.tlv_conformance.is_empty());
             tx.send_next(&counters, &RateLimiter::new(0), |b, _, _| Ok(b.len()))
@@ -191,9 +191,9 @@ fn header_diagnostics_follow_only_surviving_headers_after_size_trimming() {
             let captured = captures();
             for same_reason in [false, true] {
                 let raw = if same_reason {
-                    chain(&[request(247, 20, 0), request(247, 20, 0)])
+                    chain(&[request(14, 20, 0), request(14, 20, 0)])
                 } else {
-                    chain(&[request(247, 20, 0), request(246, 8, 0)])
+                    chain(&[request(14, 20, 0), request(13, 8, 0)])
                 };
                 for retained in 0..=2 {
                     let base = if auth {
@@ -284,7 +284,7 @@ fn header_mtu_retries_restore_reason_provenance_from_the_original_reply() {
         for ipv6 in [false, true] {
             for grows in [false, true] {
                 let captured = captures();
-                let raw = chain(&[request(247, 20, 0), request(246, 8, 0)]);
+                let raw = chain(&[request(14, 20, 0), request(13, 8, 0)]);
                 let mut tx =
                     reflect_captured(&raw, auth, ipv6, false, false, Some(&captured), |ctx| {
                         ctx.reflect_ipv6_ext_header = false;
@@ -332,7 +332,7 @@ fn header_mtu_retries_restore_reason_provenance_from_the_original_reply() {
 fn header_unsent_replies_do_not_count_local_conditions() {
     for auth in [false, true] {
         for ipv6 in [false, true] {
-            let raw = request(247, 20, 0);
+            let raw = request(14, 20, 0);
             let counters = Arc::new(ReflectorCounters::new());
             for gate in 0..6 {
                 let mut tx =
@@ -397,7 +397,7 @@ fn administrative_header_trimming_reserves_only_a_new_hmac_and_keeps_framing() {
                         let mac = crate::crypto::compute_packet_hmac(&key, &base, 96);
                         base[96..112].copy_from_slice(&mac);
                     }
-                    let raw = chain(&[request(247, 20, 0), request(246, 8, 0)]);
+                    let raw = chain(&[request(14, 20, 0), request(13, 8, 0)]);
                     let mut list = TlvList::parse(&raw).unwrap();
                     if request_hmac {
                         list.set_hmac(&key, &base[..4]);

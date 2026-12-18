@@ -29,8 +29,8 @@ fn tlvs_of(tlvs: &[RawTlv], ty: TlvType) -> Vec<&RawTlv> {
 
 #[test]
 #[cfg(target_os = "linux")]
-fn ext_hdr_multi_requests_emit_multiple_type246_tlvs_in_order() {
-    // ext-hdr-26 §4.2: multiple occurrences → multiple Type-246 TLVs with
+fn ext_hdr_multi_requests_emit_multiple_type13_tlvs_in_order() {
+    // ext-hdr-26 §4.2: multiple occurrences → multiple Type-13 TLVs with
     // matching lengths, in order. The inline `LEN:SELECTORHEX` form carries
     // a per-occurrence Requested-field selector (§4.1).
     let conf = ext_hdr_conf(&[
@@ -45,7 +45,7 @@ fn ext_hdr_multi_requests_emit_multiple_type246_tlvs_in_order() {
     ]);
     let tlvs = reflected_header_request_tlvs(&conf);
     let ext = tlvs_of(&tlvs, TlvType::ReflectedIpv6ExtHdr);
-    assert_eq!(ext.len(), 2, "two occurrences → two Type-246 TLVs");
+    assert_eq!(ext.len(), 2, "two occurrences → two Type-13 TLVs");
     assert_eq!(ext[0].value.len(), 8);
     assert!(
         ext[0].value.iter().all(|&b| b == 0),
@@ -90,7 +90,7 @@ fn fixed_hdr_multi_requests_are_rejected_without_multiple_originated_headers() {
 #[test]
 #[cfg(target_os = "linux")]
 fn fixed_hdr_before_ext_hdr_per_section_3_4() {
-    // ext-hdr-26 §7.1: every Type-247 TLV MUST precede every Type-246 TLV.
+    // ext-hdr-26 §7.1: every Type-14 TLV MUST precede every Type-13 TLV.
     let conf = ext_hdr_conf(&[
         "--attach-ext-hdr",
         "dest",
@@ -98,25 +98,25 @@ fn fixed_hdr_before_ext_hdr_per_section_3_4() {
         "--reflected-fixed-hdr",
     ]);
     let tlvs = reflected_header_request_tlvs(&conf);
-    let first_246 = tlvs
+    let first_13 = tlvs
         .iter()
         .position(|t| t.tlv_type == TlvType::ReflectedIpv6ExtHdr);
-    let last_247 = tlvs
+    let last_14 = tlvs
         .iter()
         .rposition(|t| t.tlv_type == TlvType::ReflectedFixedHdr);
-    assert!(last_247.unwrap() < first_246.unwrap(), "247 before 246");
+    assert!(last_14.unwrap() < first_13.unwrap(), "14 before 13");
 }
 
 #[test]
 #[cfg(target_os = "linux")]
-fn attach_ext_hdr_emits_matching_type246_request() {
+fn attach_ext_hdr_emits_matching_type13_request() {
     // ext-hdr-26 §4.2: attaching a real header MUST add a corresponding
-    // Type-246 TLV.
+    // Type-13 TLV.
     // Default (no HEX) is an 8-octet header ⇒ Length 8, all-zeros Requested.
     let conf = ext_hdr_conf(&["--attach-ext-hdr", "dest"]);
     let tlvs = reflected_header_request_tlvs(&conf);
     let ext = tlvs_of(&tlvs, TlvType::ReflectedIpv6ExtHdr);
-    assert_eq!(ext.len(), 1, "one attached header → one Type-246 TLV");
+    assert_eq!(ext.len(), 1, "one attached header → one Type-13 TLV");
     assert_eq!(ext[0].value.len(), 8);
     assert!(ext[0].value.iter().all(|&b| b == 0));
 }
@@ -124,7 +124,7 @@ fn attach_ext_hdr_emits_matching_type246_request() {
 #[test]
 #[cfg(target_os = "linux")]
 fn attach_ext_hdr_custom_hex_sizes_the_request_tlv() {
-    // A 16-octet attached header ⇒ a Length-16 Type-246 request TLV.
+    // A 16-octet attached header ⇒ a Length-16 Type-13 request TLV.
     let conf = ext_hdr_conf(&["--attach-ext-hdr", "hbh:00010104000000000000000000000000"]);
     let tlvs = reflected_header_request_tlvs(&conf);
     let ext = tlvs_of(&tlvs, TlvType::ReflectedIpv6ExtHdr);
@@ -136,7 +136,7 @@ fn attach_ext_hdr_custom_hex_sizes_the_request_tlv() {
 
 #[test]
 fn enforce_egress_mtu_trims_header_tlvs_to_fit() {
-    // Three 40-byte Type-247 TLVs (44 bytes on the wire each) plus 100 bytes
+    // Three 40-byte Type-14 TLVs (44 bytes on the wire each) plus 100 bytes
     // of fixed overhead = 232 bytes. An MTU of 150 forces two removals.
     let mut tlvs: Vec<RawTlv> = (0..3)
         .map(|_| ReflectedFixedHdrTlv::request_with_capacity(40).to_raw())
@@ -153,7 +153,7 @@ fn enforce_egress_mtu_trims_header_tlvs_to_fit() {
 #[test]
 fn enforce_egress_mtu_keeps_non_header_tlvs() {
     // A large non-header TLV that alone busts the MTU must NOT be removed:
-    // the draft's removal rule is specific to Types 246/247.
+    // the draft's removal rule is specific to Types 13/14.
     let mut tlvs = vec![
         ExtraPaddingTlv::new_zeros(200).to_raw(),
         ReflectedFixedHdrTlv::request_with_capacity(40).to_raw(),
@@ -542,13 +542,13 @@ fn build_reflected_control_tlv_only_when_requested() {
 
     // Ext-hdr control requested → TLV emitted even at count 1, carrying the
     // presence-only IPv6 Extension Header Control sub-TLV
-    // (draft-ietf-ippm-stamp-ext-hdr-26 §5.1; experimental type 240).
+    // (draft-ietf-ippm-stamp-ext-hdr-26 §5.1; sub-TLV Type 12).
     let tlv = build_reflected_control_tlv(0, 1, 1_000_000, true).expect("TLV for one-way mode");
     assert_eq!(
         tlv.interval_nanoseconds, 0,
         "control-only Type 12 uses zero interval"
     );
-    assert_eq!(tlv.sub_tlvs, vec![0x00, 240, 0x00, 0x00]);
+    assert_eq!(tlv.sub_tlvs, vec![0x00, 12, 0x00, 0x00]);
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -4555,7 +4555,7 @@ fn tlv_validation_json_reports_real_reply_outcomes_in_both_modes() {
                 "flags" => {
                     // Repeated unknown type, U/M/I independently, and C.
                     wire.extend_from_slice(&[
-                        0x80, 255, 0, 0, 0x40, 255, 0, 0, 0x20, 255, 0, 0, 0x10, 247, 0, 0,
+                        0x80, 255, 0, 0, 0x40, 255, 0, 0, 0x20, 255, 0, 0, 0x10, 14, 0, 0,
                     ]);
                 }
                 "truncated" => wire.extend_from_slice(&[0, 255, 0, 8, 1]),
@@ -4676,7 +4676,7 @@ fn tlv_validation_json_reports_real_reply_outcomes_in_both_modes() {
                     ] {
                         assert_eq!(v["flags"][flag], 2);
                     }
-                    assert_eq!(v["by_type"]["247"]["flags"]["conformant_reflected"], 2);
+                    assert_eq!(v["by_type"]["14"]["flags"]["conformant_reflected"], 2);
                 }
                 if case == "truncated" {
                     assert_eq!(v["by_type"]["255"]["flags"]["malformed"], 2);
@@ -4774,7 +4774,7 @@ fn ce_backoff_paces_zero_interval_bursts_but_preserves_control_only_zero() {
         controller.is_backed_off(),
     );
     assert_eq!(only.interval_nanoseconds, 0);
-    assert_eq!(only.sub_tlvs, [0, 240, 0, 0]);
+    assert_eq!(only.sub_tlvs, [0, 12, 0, 0]);
 }
 
 #[test]

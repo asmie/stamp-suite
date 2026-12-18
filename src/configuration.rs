@@ -613,7 +613,7 @@ pub struct Configuration {
 
     /// Provision an exact session; repeat for each tuple/SSID/micro-session ID. SSID 0
     /// selects a base session without an explicit SSID. IPv6 uses brackets.
-    /// Append ,ber=HEX to override the local pattern when Type 13 is absent.
+    /// Append ,ber=HEX to override the local pattern when sub-TLV 13 is absent.
     #[clap(
         long = "reflector-session",
         value_name = "SSID,SOURCE,DESTINATION[,MICRO_ID][,ber=HEX]",
@@ -1118,7 +1118,7 @@ pub struct Configuration {
     pub tlv_hmac: TlvHmacMode,
 
     /// Bit pattern used to fill the Extra Padding TLV and advertised by the sender
-    /// in Type 13 with --ber (hex, at least four bytes).
+    /// in sub-TLV 13 with --ber (hex, at least four bytes).
     /// Omit this option to use the provisioned pattern or the default FF00FF00.
     #[clap(
         long,
@@ -1128,9 +1128,9 @@ pub struct Configuration {
     )]
     pub ber_pattern: Option<String>,
 
-    /// Shared BER pattern (hex, at least four bytes) when Type 13 is omitted.
+    /// Shared BER pattern (hex, at least four bytes) when sub-TLV 13 is omitted.
     /// Configure the same bytes at both endpoints. A sender requires --ber.
-    /// An explicit Type 13 in a request takes priority on the reflector.
+    /// An explicit sub-TLV 13 in a request takes priority on the reflector.
     #[clap(
         long,
         value_name = "HEX",
@@ -1299,17 +1299,17 @@ pub struct Configuration {
     )]
     pub reflected_control_max_duration_ms: u32,
 
-    /// Permit fixed IP header reflection (Type 247) to this sender IP.
+    /// Permit fixed IP header reflection (Type 14) to this sender IP.
     /// Repeat for each permitted sender. Default: deny all header reflection.
     #[clap(long, value_name = "IP", action = clap::ArgAction::Append, help_heading = "Header reflection", hide_short_help = true)]
     pub reflect_fixed_header_from: Vec<std::net::IpAddr>,
 
-    /// Permit IPv6 extension header reflection (Type 246) to this sender IP.
+    /// Permit IPv6 extension header reflection (Type 13) to this sender IP.
     /// Repeat for each permitted sender. Default: deny all header reflection.
     #[clap(long, value_name = "IP", action = clap::ArgAction::Append, help_heading = "Header reflection", hide_short_help = true)]
     pub reflect_ipv6_ext_header_from: Vec<std::net::IpAddr>,
 
-    /// Request the received IP fixed header in Type 247 (draft ext-hdr-26 §§6.2, 6.1).
+    /// Request the received IP fixed header in Type 14 (draft ext-hdr-26 §§6.2, 6.1).
     /// The sender originates one IP header and permits one request. The optional hex
     /// selector is at most four bytes, zero-padded to the four-octet Requested field.
     /// Zero octets are wildcards; mutable DSCP/ECN octets must be zero (IPv4 byte 1,
@@ -1328,7 +1328,7 @@ pub struct Configuration {
     )]
     pub reflected_fixed_hdr: Vec<String>,
 
-    /// Select attached IPv6 headers for Type 246 reflection (draft ext-hdr-26 §§4.2, 4.1).
+    /// Select attached IPv6 headers for Type 13 reflection (draft ext-hdr-26 §§4.2, 4.1).
     /// Repeatable `LEN[:SELECTORHEX]` values replace the automatic --attach-ext-hdr
     /// requests. LEN is a multiple of eight (8..2048); the selector is at most eight
     /// bytes, zero-padded to the eight-octet Requested field. Requests must match
@@ -1357,7 +1357,7 @@ pub struct Configuration {
     #[clap(long, value_name = "KIND[:HEX]", action = clap::ArgAction::Append, help_heading = "Header reflection", hide_short_help = true)]
     pub attach_ext_hdr: Vec<String>,
 
-    /// Type 246 eight-octet Requested selector (draft ext-hdr-26 §4.1), e.g.
+    /// Type 13 eight-octet Requested selector (draft ext-hdr-26 §4.1), e.g.
     /// 1100010400000000. The header's Next Header byte comes first; up to eight
     /// hex-decoded bytes are zero-padded. Requires one --reflected-ipv6-ext-hdr
     /// and a matching attached header. At least one byte must be nonzero.
@@ -1369,7 +1369,7 @@ pub struct Configuration {
     )]
     pub reflected_ipv6_ext_hdr_selector: Option<String>,
 
-    /// Type 247 four-octet Requested selector (draft ext-hdr-26 §6.1). Up to four
+    /// Type 14 four-octet Requested selector (draft ext-hdr-26 §6.1). Up to four
     /// hex-decoded bytes, zero-padded; at least one must be nonzero. Requires one
     /// --reflected-fixed-hdr without an inline selector.
     #[clap(
@@ -3096,7 +3096,7 @@ pub(crate) const MAX_PADDING_BYTES: usize = {
         - (TLV_HEADER_SIZE + ACCESS_REPORT_TLV_VALUE_SIZE)
 };
 
-/// Type 246 Requested field width (draft-ietf-ippm-stamp-ext-hdr-26 §4.1).
+/// Type 13 Requested field width (draft-ietf-ippm-stamp-ext-hdr-26 §4.1).
 pub(crate) const MAX_IPV6_EXT_HDR_SELECTOR_BYTES: usize = 8;
 
 /// Decodes a hex selector string (optional `0x` prefix) into bytes for the
@@ -3120,7 +3120,7 @@ pub(crate) fn decode_selector(s: &str) -> Result<Vec<u8>, String> {
 
 /// A parsed `--reflected-ipv6-ext-hdr` occurrence
 /// (draft-ietf-ippm-stamp-ext-hdr-26 §§4.2, 4.1). Each occurrence becomes one
-/// Type-246 request TLV of Length `length`, with an optional inline §4.1
+/// Type-13 request TLV of Length `length`, with an optional inline §4.1
 /// selector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtHdrRequestSpec {
@@ -3133,7 +3133,7 @@ pub struct ExtHdrRequestSpec {
 
 /// A parsed `--reflected-fixed-hdr` occurrence
 /// (draft-ietf-ippm-stamp-ext-hdr-26 §§6.2, 6.1). Each occurrence becomes one
-/// Type-247 request TLV (Length is the destination family's IP fixed-header
+/// Type-14 request TLV (Length is the destination family's IP fixed-header
 /// size), with an optional inline §6.1 selector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FixedHdrRequestSpec {

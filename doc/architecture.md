@@ -32,8 +32,7 @@ promise for the CLI, the configuration or the wire format.
 | Module | Purpose |
 | --- | --- |
 | `packets.rs` | Base packet layouts (44-byte open, 112-byte authenticated), each declared once with `wire_packet!`, which generates the big-endian `to_bytes`/`from_bytes` and checks field offsets at compile time. `Extended<B>` is a base packet followed by TLVs. |
-| `tlv/core.rs` | `TlvError`, `TlvFlags`, `TlvType`, `RawTlv` and size constants. |
-| `tlv/experimental.rs` | Experimental TLV and sub-TLV codepoints (240 to 251), kept in one place for renumbering. |
+| `tlv/core.rs` | `TlvError`, `TlvFlags`, `TlvType`, `RawTlv`, wire codepoints and size constants. |
 | `tlv/framing.rs` | Allocation-free framing inspection shared by the sender, the reflector and `--validate-tlv-framing`. |
 | `tlv/list/` | `TlvList`: parsing, ownership, HMAC placement and serialization; `processing.rs` holds the in-place reflector updates and `diagnostics.rs` the `peer_c_preserved` count. |
 | `tlv/diagnostics.rs` | `TlvConformanceReason`: the fixed reasons for C flags the reflector sets on Type 12, header, CoS and nested control TLVs. |
@@ -131,7 +130,7 @@ transmission code (see [Reflector packet path](#reflector-packet-path)).
 | Filtering and checksums | Kernel UDP stack | The capture parser validates framing and checksums |
 | IP fragments | Reassembled by the kernel | Not reassembled. A first UDP fragment to the reflector counts as a `fragmented` drop; later fragments are ignored |
 | Metadata | TTL/Hop Limit, DSCP/ECN, destination address and interface | Raw IP headers, source MAC and the same metadata |
-| Header reflection | Linux: Type 246 from ancillary data, C on Type 247. macOS: C on both. | Types 246 and 247 |
+| Header reflection | Linux: Type 13 from ancillary data, C on Type 14. macOS: C on both. | Types 13 and 14 |
 | Requirements | Ordinary UDP socket permissions | Linux `CAP_NET_RAW`; Windows Npcap |
 | Scheduling | One async loop receives and sends | Blocking capture thread plus a send worker thread |
 
@@ -547,10 +546,10 @@ reject a session or it is being retired.
 | 10 | Return Path | Suppression, opt-in alternate address or SRv6; SR-MPLS unsupported |
 | 11 | Micro-session ID | Numeric validation; no physical LAG member association |
 | 12 | Reflected Test Packet Control | Opt-in asymmetric replies and address group filters |
+| 13, 14 | Reflected IPv6 extension and fixed header data | pnet reflects both, nix on Linux reflects Type 13 and sets C on Type 14 |
 | 15 | Residual BER count, burst and optional nested pattern (sub-TLV 13) | Temporary IANA assignments |
-| 246, 247 | Reflected IPv6 extension and fixed header data | Experimental; pnet reflects both, nix on Linux reflects Type 246 and sets C on Type 247 |
 
-See [experimental codepoints](conformance/README.md#experimental-codepoints)
+See [header reflection codepoints](conformance/README.md#header-reflection-codepoints)
 for allocation and renumbering policy.
 
 ### TLV handling modes
@@ -741,7 +740,7 @@ request whose remaining copies were cancelled.
 
 Outer Type 15 carries the error count and maximum burst in
 eight fixed bytes, followed by an optional pattern sub-TLV (Type 13).
-Type 13 takes priority over the session pattern, the reflector-wide pattern
+Sub-TLV 13 takes priority over the session pattern, the reflector-wide pattern
 and finally `ff00ff00`. A provisioned session keeps its pattern across queued
 replies and MTU retries. Patterns must be at least four bytes long.
 The reflector checks the padding it received,
@@ -824,9 +823,9 @@ remain listed as limitations.
 
 ### Reflected IPv6 Extension and Fixed Header Data TLVs (draft-ietf-ippm-stamp-ext-hdr-26)
 
-Type 246 (IPv6 extension header, §4.1 and §4.2) has an 8-octet Requested
-field. Type 247 (IP fixed header, §6.1 and §6.2) has a 4-octet Requested
-field. The TLV length is the full size of the target header, and a Type 246
+Type 13 (IPv6 extension header, §4.1 and §4.2) has an 8-octet Requested
+field. Type 14 (IP fixed header, §6.1 and §6.2) has a 4-octet Requested
+field. The TLV length is the full size of the target header, and a Type 13
 length must be a multiple of 8. Each zero octet in Requested is a wildcard. A
 Requested field with nonzero octets must identify exactly one unconsumed header
 of matching length. If it matches more than one, the reply gets C and nothing
@@ -837,7 +836,7 @@ is copied into Received. Separate allowlists of source IPs control whether
 fixed headers and extension headers are disclosed, and both deny by default.
 Each captured header is reflected by at most one TLV, so successive TLVs pair
 with successive headers. If no headers were captured, or none match, C is set
-and the value is left unchanged. A Type 247 after a Type 246 sets C on every
+and the value is left unchanged. A Type 14 after a Type 13 sets C on every
 header TLV, and nothing is copied (§7.1).
 
 Revision 26's example with identical prefixes contradicts its own ambiguity
@@ -851,8 +850,8 @@ Where headers come from:
   complete, valid wire checksums, so partial checksum-offloaded frames are
   rejected.
 - **nix on Linux** enables `IPV6_RECVHOPOPTS`, `IPV6_RECVDSTOPTS` and
-  `IPV6_RECVRTHDR` on IPv6 sockets and reflects Type 246 from that ancillary
-  data, in wire order. It cannot see fixed headers, so Type 247 gets C.
+  `IPV6_RECVRTHDR` on IPv6 sockets and reflects Type 13 from that ancillary
+  data, in wire order. It cannot see fixed headers, so Type 14 gets C.
 - **nix on macOS** supplies no headers, so both types get C.
 
 Both backends set C on Type 12 IPv6 Extension Header Control sub-TLVs (§5.1),
@@ -861,7 +860,7 @@ because inserting headers into replies is unsupported.
 On the sender, Linux can attach one Hop-by-Hop and then one Destination Options
 header (`--attach-ext-hdr`). Requests given with `--reflected-ipv6-ext-hdr`
 replace the automatic ones and must match the attached headers in order. If
-they cover an ambiguous subset, they need a selector. Type 247 covers the sender's one fixed
+they cover an ambiguous subset, they need a selector. Type 14 covers the sender's one fixed
 header. A failure to attach a header or set up the route MTU aborts startup.
 See [IPv6 extension headers](usage.md#ipv6-extension-headers) and the
 [conformance matrix](conformance/draft-stamp-ext-hdr.md).

@@ -172,7 +172,7 @@ pub(super) async fn open_socket(
             } else {
                 log::warn!(
                     "--attach-ext-hdr is IPv6-only (IPv6 extension headers do not exist for \
-                     IPv4); the {} header(s) are not attached and no Type-246 request TLV is \
+                     IPv4); the {} header(s) are not attached and no Type-13 request TLV is \
                      emitted for an IPv4 destination",
                     attach_specs.len()
                 );
@@ -184,7 +184,7 @@ pub(super) async fn open_socket(
         if !conf.attach_ext_hdr.is_empty() {
             log::warn!(
                 "--attach-ext-hdr (real IPv6 extension header attachment) requires Linux; \
-                 the header(s) are not attached on this platform, but the matching Type-246 \
+                 the header(s) are not attached on this platform, but the matching Type-13 \
                  request TLV(s) are still sent (draft-ietf-ippm-stamp-ext-hdr-26 §4.2)"
             );
         }
@@ -459,7 +459,7 @@ pub(super) fn static_tlvs(
 
     // Reflected Fixed / IPv6 Extension Header Data TLVs
     // (draft-ietf-ippm-stamp-ext-hdr-26 §4.2, §6.2). The value is a
-    // Requested field (4 octets for Type 247, 8 for Type 246), zero or a
+    // Requested field (4 octets for Type 14, 8 for Type 13), zero or a
     // selector, followed by a zeroed Reflected field. The reflector fills
     // the Reflected field when it can see the header, or returns the TLV
     // with the C flag set (§4.1, §6.1).
@@ -498,7 +498,7 @@ pub(super) fn probe_fixed_overhead(
     };
     // The HMAC reserve follows the origination decision, not key possession:
     // with --tlv-hmac off no HMAC TLV is sent, and reserving for one would
-    // trim Type 246/247 requests that actually fit on the wire.
+    // trim Type 13/14 requests that actually fit on the wire.
     let tlv = |sent: bool, value: usize| if sent { TLV_HEADER_SIZE + value } else { 0 };
     let control = if scale_reflected_control {
         build_reflected_control_tlv(

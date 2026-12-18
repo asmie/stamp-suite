@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Remove Types 246/247 until the packet fits `mtu` (ext-hdr-26 §7.2).
+/// Remove Types 13/14 until the packet fits `mtu` (ext-hdr-26 §7.2).
 /// `fixed_overhead` includes IP, attached headers, UDP, the STAMP base and
 /// per-packet HMAC/DM/Access TLVs. Remove complete header TLVs from the end
 /// (§7.2), preserving every remaining TLV's relative order. Return the count removed.
@@ -36,7 +36,7 @@ pub(super) fn enforce_egress_mtu(
 pub(super) fn log_header_trim(removed: usize, mtu: usize) {
     if removed > 0 {
         log::warn!(
-            "Removed {removed} Reflected Fixed/IPv6 Ext Header TLV(s) (Type 246/247) to keep the \
+            "Removed {removed} Reflected Fixed/IPv6 Ext Header TLV(s) (Type 13/14) to keep the \
              test packet within the {mtu}-byte MTU (draft-ietf-ippm-stamp-ext-hdr-26 §4.2/§6.2)"
         );
     }
@@ -89,7 +89,7 @@ pub(super) fn build_reflected_control_tlv(
             interval_ns
         };
         // Presence-only IPv6 Extension Header Control sub-TLV:
-        // flags=0, type (experimental stand-in for TBA3), length=0.
+        // flags=0, sub-TLV type 12, length=0.
         Some(ReflectedControlTlv::with_sub_tlvs(
             length,
             count,
@@ -143,15 +143,15 @@ pub(super) fn reflected_header_request_tlvs(conf: &Configuration) -> Vec<RawTlv>
     let mut out = Vec::new();
 
     // draft-ietf-ippm-stamp-ext-hdr-26 §7.1: the Reflected Fixed Header Data
-    // (Type 247) TLVs MUST be added before the Reflected IPv6 Extension Header
-    // Data (Type 246) TLVs, so emit every 247 first.
+    // (Type 14) TLVs MUST be added before the Reflected IPv6 Extension Header
+    // Data (Type 13) TLVs, so emit every 14 first.
     let fixed_family_len = if conf.remote_ip().is_ipv4() {
         IPV4_FIXED_HEADER_SIZE
     } else {
         IPV6_FIXED_HEADER_SIZE
     };
     let fixed_specs = conf.fixed_hdr_requests();
-    // §6.2: each occurrence adds a Type-247 TLV of the family's header length,
+    // §6.2: each occurrence adds a Type-14 TLV of the family's header length,
     // in header order; the reflector pairs them with its outer-to-inner
     // capture (rule 3). The backward-compatible standalone
     // `--reflected-fixed-hdr-selector` applies only to the single-header form.
@@ -170,13 +170,13 @@ pub(super) fn reflected_header_request_tlvs(conf: &Configuration) -> Vec<RawTlv>
     }
     if !fixed_specs.is_empty() {
         log::info!(
-            "Reflected Fixed Header TLV(s) (Type 247) requested: {} header(s), {} bytes each",
+            "Reflected Fixed Header TLV(s) (Type 14) requested: {} header(s), {} bytes each",
             fixed_specs.len(),
             fixed_family_len
         );
     }
 
-    // Emit one Type-246 request per attached IPv6 header (ext-hdr-26 §4.2).
+    // Emit one Type-13 request per attached IPv6 header (ext-hdr-26 §4.2).
     // Explicit requests replace these automatic requests. Requested is zero
     // because the kernel chooses Next Header; ordered pairing selects capture.
     // Emit these requests only for IPv6, as the send path does.
@@ -192,7 +192,7 @@ pub(super) fn reflected_header_request_tlvs(conf: &Configuration) -> Vec<RawTlv>
     }
     if !attach_specs.is_empty() {
         log::info!(
-            "Attaching {} real IPv6 extension header(s) with matching Type-246 request TLV(s) \
+            "Attaching {} real IPv6 extension header(s) with matching Type-13 request TLV(s) \
              (draft-ietf-ippm-stamp-ext-hdr-26 §4.2)",
             attach_specs.len()
         );
@@ -220,7 +220,7 @@ pub(super) fn reflected_header_request_tlvs(conf: &Configuration) -> Vec<RawTlv>
     }
     if !ext_specs.is_empty() {
         log::info!(
-            "Reflected IPv6 Ext Header TLV(s) (Type 246) requested: {} header(s)",
+            "Reflected IPv6 Ext Header TLV(s) (Type 13) requested: {} header(s)",
             ext_specs.len()
         );
     }

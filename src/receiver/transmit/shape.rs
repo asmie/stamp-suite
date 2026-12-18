@@ -25,7 +25,7 @@ pub(super) fn is_reflected_header(tlv: &TlvSpan) -> bool {
 }
 
 /// True when the reply is a complete, well-formed TLV chain that includes a
-/// processed Type 246/247 TLV.
+/// processed Type 13/14 TLV.
 pub(super) fn has_reflected_headers(data: &[u8], base: usize) -> bool {
     let mut pos = base;
     let mut found = false;

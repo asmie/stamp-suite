@@ -1,4 +1,4 @@
-//! IPv6 extension-header reflection (Type 246) on the nix backend, from
+//! IPv6 extension-header reflection (Type 13) on the nix backend, from
 //! ancillary data. The sender's sticky Destination Options header needs
 //! CAP_NET_RAW, so this runs in a user and network namespace:
 //! STAMP_EXTHDR_NETNS_TESTS=1 unshare -Urn cargo test --test ext_hdr_nix_test -- --ignored
@@ -7,12 +7,10 @@
     any(feature = "ttl-nix", not(feature = "ttl-pnet"))
 ))]
 
-use std::{
-    net::UdpSocket,
-    os::fd::AsRawFd,
-    process::{Child, Command, Stdio},
-    time::Duration,
-};
+#[path = "common/reflector.rs"]
+mod reflector;
+
+use std::{net::UdpSocket, os::fd::AsRawFd, process::Command, time::Duration};
 
 use stamp_suite::{
     packets::{
@@ -21,14 +19,6 @@ use stamp_suite::{
     },
     tlv::{ReflectedFixedHdrTlv, ReflectedIpv6ExtHdrTlv, TlvList, TlvType, TypedTlv},
 };
-
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 
 #[test]
 #[ignore = "needs a user and network namespace: STAMP_EXTHDR_NETNS_TESTS=1 unshare -Urn"]
@@ -43,22 +33,16 @@ fn nix_reflects_destination_options_from_ancillary_data() {
         .unwrap();
     assert!(up.success());
 
-    let port = UdpSocket::bind("[::1]:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let _reflector = Process(
-        Command::new(env!("CARGO_BIN_EXE_stamp-suite"))
-            .args(["--is-reflector", "--local-addr", "::1", "--local-port"])
-            .arg(port.to_string())
-            .env("RUST_LOG", "off")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    std::thread::sleep(Duration::from_millis(300));
+    // Permit both header types so a fixed-header refusal tests the capture
+    // backend independently of the default-deny disclosure policy.
+    let mut command = reflector::Reflector::command("::1");
+    command.args([
+        "--reflect-ipv6-ext-header-from",
+        "::1",
+        "--reflect-fixed-header-from",
+        "::1",
+    ]);
+    let reflector = reflector::Reflector::spawn(command).unwrap();
 
     let sender = UdpSocket::bind("[::1]:0").unwrap();
     sender
@@ -94,7 +78,7 @@ fn nix_reflects_destination_options_from_ancillary_data() {
         mbz: [0; 28],
     };
     let request = ExtendedPacketUnauthenticated::with_tlvs(base, tlvs).to_bytes();
-    sender.send_to(&request, ("::1", port)).unwrap();
+    sender.send_to(&request, reflector.address).unwrap();
 
     let mut reply = [0u8; 2048];
     let len = sender.recv(&mut reply).expect("a reply from the reflector");
@@ -104,13 +88,13 @@ fn nix_reflects_destination_options_from_ancillary_data() {
     let ext = tlvs
         .iter()
         .find(|t| t.tlv_type == TlvType::ReflectedIpv6ExtHdr)
-        .expect("Type 246 in the reply");
+        .expect("Type 13 in the reply");
     assert!(!ext.flags.conformant_reflected, "ext header not reflected");
     assert_eq!(&ext.value[8..16], &dstopts[8..16]);
     // The fixed header is not visible to a UDP socket.
     let fixed = tlvs
         .iter()
         .find(|t| t.tlv_type == TlvType::ReflectedFixedHdr)
-        .expect("Type 247 in the reply");
+        .expect("Type 14 in the reply");
     assert!(fixed.flags.conformant_reflected);
 }

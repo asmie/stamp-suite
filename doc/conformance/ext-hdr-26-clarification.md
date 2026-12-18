@@ -24,4 +24,4 @@ all-header example require all-zero Requested fields?
 
 stamp-suite applies numbered rule 1 and scores the repeated-nonzero example
 as Partial until this is clarified. The question applies to both Type TBA1 and
-Type TBA2 (stamp-suite uses experimental Types 246 and 247).
+Type TBA2 (IANA has assigned Types 13 and 14).

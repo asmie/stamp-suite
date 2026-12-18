@@ -120,8 +120,8 @@ async fn sender_control_request_is_unique_zero_length_and_opt_in() {
                 let conf = configuration(&peer, mode, extra);
                 let expected = match profile {
                     0 => vec![],
-                    1 => vec![(12, vec![0, 0, 0, 1, 0, 0, 0, 0, 0, 240, 0, 0])],
-                    _ => vec![(12, vec![1, 0, 0, 3, 0, 15, 66, 64, 0, 240, 0, 0])],
+                    1 => vec![(12, vec![0, 0, 0, 1, 0, 0, 0, 0, 0, 12, 0, 0])],
+                    _ => vec![(12, vec![1, 0, 0, 3, 0, 15, 66, 64, 0, 12, 0, 0])],
                 };
                 let stop = CancellationToken::new();
                 let observed = async {
@@ -166,7 +166,7 @@ async fn sender_fixed_header_requests_have_family_length_selector_and_zero_recei
                 let observed = async {
                     let mut bytes = [0; 512];
                     let len = peer.recv(&mut bytes).await.unwrap();
-                    check(&bytes[..len], mode, &[(247, value)]);
+                    check(&bytes[..len], mode, &[(14, value)]);
                     stop.cancel();
                 };
                 run(&conf, observed, stop.clone()).await;
@@ -213,7 +213,7 @@ mod linux {
                         ];
                         let expected = if profile == 0 {
                             args.push("--reflected-fixed-hdr");
-                            vec![(247, vec![0; 40]), (246, vec![0; 16]), (246, vec![0; 24])]
+                            vec![(14, vec![0; 40]), (13, vec![0; 16]), (13, vec![0; 24])]
                         } else if profile == 1 {
                             args.extend([
                                 "--reflected-ipv6-ext-hdr",
@@ -229,17 +229,17 @@ mod linux {
                             first[..8].copy_from_slice(&hbh[..8]);
                             let mut second = vec![0; 24];
                             second[..8].copy_from_slice(&dest[..8]);
-                            vec![(247, fixed), (246, first), (246, second)]
+                            vec![(14, fixed), (13, first), (13, second)]
                         } else {
                             args.extend(["--reflected-ipv6-ext-hdr", "24"]);
-                            vec![(246, vec![0; 24])]
+                            vec![(13, vec![0; 24])]
                         };
                         (args, expected, vec![(0, hbh), (60, dest)])
                     }
                     3 | 4 | 6 => {
                         let mut args = vec!["--attach-ext-hdr", "hbh", "--attach-ext-hdr", "dest"];
                         let expected = if profile == 3 {
-                            vec![(246, vec![0; 8]), (246, vec![0; 8])]
+                            vec![(13, vec![0; 8]), (13, vec![0; 8])]
                         } else {
                             let (selector, next_header) = if profile == 4 {
                                 ("8:11000104", 17)
@@ -247,7 +247,7 @@ mod linux {
                                 ("8:3c000104", 60)
                             };
                             args.extend(["--reflected-ipv6-ext-hdr", selector]);
-                            vec![(246, vec![next_header, 0, 1, 4, 0, 0, 0, 0])]
+                            vec![(13, vec![next_header, 0, 1, 4, 0, 0, 0, 0])]
                         };
                         (
                             args,
@@ -266,7 +266,7 @@ mod linux {
                             "16:11013e0c00000000",
                         ],
                         vec![(
-                            246,
+                            13,
                             vec![17, 1, 0x3e, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
                         )],
                         vec![(

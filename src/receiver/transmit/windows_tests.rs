@@ -96,7 +96,7 @@ fn windows_reflector_mtu_shapes_native_datagrams_and_restores_policy() {
                     t.response.reflected_control.as_mut().unwrap().max_size = u16::MAX;
                     t
                 } else if profile == 1 {
-                    let mut t = single_header_sample(auth, ipv6, 247);
+                    let mut t = single_header_sample(auth, ipv6, 14);
                     // Fill the mandatory budget exactly; the optional header
                     // then has to be removed by the real route query.
                     let padding = cap - base - hmac - 16 - 4;
@@ -169,7 +169,7 @@ fn windows_reflector_mtu_shapes_native_datagrams_and_restores_policy() {
                     }
                     1 => {
                         assert_eq!(len, cap);
-                        assert!(tlvs.iter().all(|t| t.0 != 247));
+                        assert!(tlvs.iter().all(|t| t.0 != 14));
                     }
                     _ => {
                         assert!(cap - len < 5);

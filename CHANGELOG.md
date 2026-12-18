@@ -5,8 +5,14 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ## [Unreleased]
 
+## [1.2.0] - In preparation
+
 ### Breaking changes
 
+- Header reflection now uses the IANA assignments. IPv6 extension and fixed
+  header data move from Types 246 and 247 to 13 and 14. The IPv6 Extension
+  Header Control sub-TLV inside Type 12 moves from 240 to 12. Upgrade both
+  endpoints together. See [header migration](doc/conformance/README.md#header-reflection-codepoints).
 - BER uses the temporary IANA assignments from draft-ietf-bpm-stamp-ber-02,
   outer Type 15 and pattern sub-TLV Type 13. Upgrade both peers together.
   A reflector returns U for the former experimental Type 243, so mixed

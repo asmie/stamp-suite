@@ -845,7 +845,7 @@ struct PacketMeta {
     dscp: u8,
     ecn: u8,
     /// Raw IP-layer bytes for draft-ietf-ippm-stamp-ext-hdr TLV reflection
-    /// (Types 246/247). Captured at the datalink layer; always available
+    /// (Types 13/14). Captured at the datalink layer; always available
     /// when using this backend.
     captured: super::CapturedHeaders,
     /// Source MAC of the Ethernet frame; `None` without an Ethernet header.

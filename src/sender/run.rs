@@ -213,7 +213,7 @@ impl SenderRun {
             TlvHmacMode::Off => false,
         };
 
-        // Fit BER padding and Types 246/247 to the egress MTU using the
+        // Fit BER padding and Types 13/14 to the egress MTU using the
         // worst-case packet size (ext-hdr-26 §§4.2, 6.2).
         let header_requests = !conf.attach_ext_hdr.is_empty()
             || !conf.reflected_fixed_hdr.is_empty()
@@ -1018,7 +1018,7 @@ impl SenderRun {
         }
     }
 
-    /// Fits BER padding and Type 246/247 requests to the current route MTU.
+    /// Fits BER padding and Type 13/14 requests to the current route MTU.
     /// Each probe starts from the original TLVs, allowing padding and header
     /// requests to return after a temporary decrease in the route budget.
     /// A failed lookup refuses the probe; a stale budget cannot authorize it.

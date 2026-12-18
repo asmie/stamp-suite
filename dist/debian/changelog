@@ -1,3 +1,10 @@
+stamp-suite (1.2.0-1) UNRELEASED; urgency=medium
+
+  * Use IANA assignments for reflected IP headers and their control sub-TLV.
+  * Update residual BER assignments and measurement diagnostics.
+
+ -- Piotr Olszewski <asmie@asmie.pl>  Fri, 18 Dec 2026 00:00:00 +0000
+
 stamp-suite (1.1.0-1) unstable; urgency=medium
 
   * Add current STAMP extensions, reflector admission policies and diagnostics.

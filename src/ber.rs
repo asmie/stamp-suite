@@ -35,7 +35,7 @@ pub(crate) fn parse_pattern(hex_pattern: &str) -> Result<Vec<u8>, String> {
     hex::decode(text).map_err(|e| e.to_string())
 }
 
-/// Keep the effective bytes distinct from the decision to send Type 13.
+/// Keep the effective bytes distinct from the decision to send sub-TLV 13.
 /// A configured pattern can be shared by all sessions of a reflector.
 #[derive(Clone, Debug, Default)]
 pub(crate) enum Pattern {

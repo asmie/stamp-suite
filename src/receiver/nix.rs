@@ -219,7 +219,7 @@ pub async fn run_receiver_with_socket(
     }
 
     // IPv6 extension headers arrive as ancillary data, in wire order, for
-    // Type 246 reflection (draft-ietf-ippm-stamp-ext-hdr-26 §4.2). Without
+    // Type 13 reflection (draft-ietf-ippm-stamp-ext-hdr-26 §4.2). Without
     // them those requests get the C flag.
     #[cfg(target_os = "linux")]
     if is_ipv6 {
@@ -241,7 +241,7 @@ pub async fn run_receiver_with_socket(
             };
             if result < 0 {
                 log::warn!(
-                    "Cannot receive IPv6 extension headers: {} (Type 246 requests get C)",
+                    "Cannot receive IPv6 extension headers: {} (Type 13 requests get C)",
                     std::io::Error::last_os_error()
                 );
                 break;
@@ -627,9 +627,9 @@ pub async fn run_receiver_with_socket(
                         ecn: received_ecn,
                         ingress_ifindex,
                         src_mac: None, // a UDP socket does not see the link layer
-                        // A UDP socket cannot read fixed IP headers, so Type 247
+                        // A UDP socket cannot read fixed IP headers, so Type 14
                         // requests get C (draft-ietf-ippm-stamp-ext-hdr-26 §6.1).
-                        // Linux supplies IPv6 extension headers for Type 246;
+                        // Linux supplies IPv6 extension headers for Type 13;
                         // other systems supply none, so those requests get C too.
                         #[cfg(target_os = "linux")]
                         captured_headers: Some(&captured),

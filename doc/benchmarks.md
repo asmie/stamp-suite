@@ -250,8 +250,8 @@ IPv6. The extension modes attach one Destination Options header through
 `IPV6_DSTOPTS` before connecting each generator socket. A skippable
 experimental option carries deterministic bytes, and the kernel sets Next
 Header to UDP. The reflector reads the forward header from ancillary data and
-returns its bytes inside Type 246. In combined mode the Type 247 fixed-header
-request comes before Type 246.
+returns its bytes inside Type 13. In combined mode the Type 14 fixed-header
+request comes before Type 13.
 
 By default the temporary reflector allows requested reflection for the
 loopback sender. `--headers-denied` keeps the default-deny policy. Extension

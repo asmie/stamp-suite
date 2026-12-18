@@ -874,7 +874,7 @@ impl TlvList {
     }
 
     #[cfg(test)]
-    /// Reflect captured headers into Types 246/247 (ext-hdr-26 §§4.1–4.2, 6.1–6.2).
+    /// Reflect captured headers into Types 13/14 (ext-hdr-26 §§4.1–4.2, 6.1–6.2).
     /// Match by length and nonzero Requested octets (zero is a wildcard), then
     /// copy the tail while preserving nonzero Requested. Consume unique matches.
     /// No capture or match sets C without changing the value.
@@ -898,7 +898,7 @@ impl TlvList {
 
     /// Reflect multiple fixed IP headers in outer-to-inner order
     /// (ext-hdr-26 §6.2). None means the backend cannot capture IP headers.
-    /// Each Type-247 TLV consumes the first matching unconsumed header:
+    /// Each Type-14 TLV consumes the first matching unconsumed header:
     /// zero Requested matches by length; nonzero requires a unique wildcard match.
     /// Repeated same-length requests therefore select successive headers.
     pub fn process_reflected_headers_multi(
@@ -961,7 +961,7 @@ impl TlvList {
             .count()
     }
 
-    /// Remove Types 246/247 until `base_len + self.wire_size() <= max_reply_bytes`
+    /// Remove Types 13/14 until `base_len + self.wire_size() <= max_reply_bytes`
     /// (ext-hdr-26 §7.2). Remove complete header TLVs from the end;
     /// leave other types unchanged and repair wire indices. Return the count removed.
     /// In-place reflection does not grow these TLVs, but the reply MTU may differ
@@ -1027,8 +1027,8 @@ impl TlvList {
         if !tlvs.iter().any(is_header_tlv) {
             return report;
         }
-        // ext-hdr-26 §7.1 requires Type 247 before Type 246.
-        // If any 247 follows a 246, set C on all header TLVs and copy no data.
+        // ext-hdr-26 §7.1 requires Type 14 before Type 13.
+        // If any 14 follows a 13, set C on all header TLVs and copy no data.
         let mut seen_ext = false;
         let mut out_of_order = false;
         for tlv in tlvs.iter().filter(|tlv| tlv.is_processable()) {
@@ -1063,7 +1063,7 @@ impl TlvList {
         let fixed_records: Option<Vec<&[u8]>> =
             captured_fixed.map(|list| list.iter().map(Vec::as_slice).collect());
 
-        // Per-packet consumed sets for Type 246 (ext) and Type 247 (fixed)
+        // Per-packet consumed sets for Type 13 (ext) and Type 14 (fixed)
         // first-fit-with-consumption pairing (§4.2/§6.2 rule 1 first-fit-by-length
         // reconciled with rule 3 outer-to-inner ordering). Each captured header is
         // reflected by at most one TLV. Pair each owner once; wire indices
@@ -1108,7 +1108,7 @@ impl TlvList {
         report
     }
 
-    /// Match a Type-247 (N=4) or Type-246 (N=8) request to the first unconsumed
+    /// Match a Type-14 (N=4) or Type-13 (N=8) request to the first unconsumed
     /// capture of the same length (ext-hdr-26 §§4.2, 6.2). Nonzero Requested
     /// requires a unique match of its nonzero octets. Consume only a successful
     /// match; absent or ambiguous matches set C without copying.
@@ -1346,14 +1346,14 @@ fn parse_ext_header_records(blob: &[u8]) -> Vec<&[u8]> {
 }
 
 /// Emits a one-time warning when the reflector receives an extension-header
-/// reflection request (TLV 246/247) but the backend cannot observe raw IP
+/// reflection request (TLV 13/14) but the backend cannot observe raw IP
 /// headers. Fired from `apply_reflected_header`.
 fn log_reflected_hdr_unsupported_once() {
     use std::sync::atomic::{AtomicBool, Ordering};
     static LOGGED: AtomicBool = AtomicBool::new(false);
     if !LOGGED.swap(true, Ordering::Relaxed) {
         log::warn!(
-            "Reflected Fixed/IPv6 Ext Header TLV (Type 247/246) requested, but \
+            "Reflected Fixed/IPv6 Ext Header TLV (Type 14/13) requested, but \
              this backend cannot see those headers; echoing with the C flag \
              (Conformance) per draft-ietf-ippm-stamp-ext-hdr-26 §4.1/§6.1. \
              The pnet backend sees both; the nix backend sees IPv6 extension \
@@ -1363,7 +1363,7 @@ fn log_reflected_hdr_unsupported_once() {
 }
 
 /// Emits a one-time warning when a Reflected Fixed or IPv6 Extension Header
-/// Data TLV (Type 247/246) has a Length that matches no captured header (e.g.
+/// Data TLV (Type 14/13) has a Length that matches no captured header (e.g.
 /// 20 bytes requested for an IPv6 packet). Per draft-ietf-ippm-stamp-ext-hdr-26
 /// §4.1/§6.1 the reflector sets the C flag in that case rather than reflecting
 /// a mismatched header.
@@ -1372,7 +1372,7 @@ fn log_reflected_hdr_length_mismatch_once() {
     static LOGGED: AtomicBool = AtomicBool::new(false);
     if !LOGGED.swap(true, Ordering::Relaxed) {
         log::warn!(
-            "Reflected Fixed/IPv6 Ext Header TLV (Type 247/246) length matches no \
+            "Reflected Fixed/IPv6 Ext Header TLV (Type 14/13) length matches no \
              received header (for a fixed header, perhaps the wrong address \
              family); echoing with the C flag (Conformance) per \
              draft-ietf-ippm-stamp-ext-hdr-26 §4.1/§6.1."
@@ -1381,7 +1381,7 @@ fn log_reflected_hdr_length_mismatch_once() {
 }
 
 /// Emits a one-time warning when a Reflected Fixed/IPv6 Ext Header Data TLV
-/// (Type 246/247) carries a non-zero Requested field that matches none of the
+/// (Type 13/14) carries a non-zero Requested field that matches none of the
 /// captured header(s). Per draft-ietf-ippm-stamp-ext-hdr-26 §4.1/§6.1 the
 /// reflector then returns the TLV with the C flag (Conformance) set.
 fn log_reflected_hdr_selector_no_match_once() {
@@ -1389,7 +1389,7 @@ fn log_reflected_hdr_selector_no_match_once() {
     static LOGGED: AtomicBool = AtomicBool::new(false);
     if !LOGGED.swap(true, Ordering::Relaxed) {
         log::warn!(
-            "Reflected Fixed/IPv6 Ext Header TLV (Type 246/247) Requested field matched \
+            "Reflected Fixed/IPv6 Ext Header TLV (Type 13/14) Requested field matched \
              no captured header; echoing with the C flag (Conformance) per \
              draft-ietf-ippm-stamp-ext-hdr-26 §4.1/§6.1."
         );

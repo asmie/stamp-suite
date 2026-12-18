@@ -206,13 +206,13 @@ async fn reflector_disclosure_order_and_control_use_actual_headers_without_rever
                         let mut fixed = vec![0; 40];
                         fixed[4..].fill(0x5a);
                         let chain = if reversed {
-                            [frame(0x80, 246, &ext), frame(0x80, 247, &fixed)].concat()
+                            [frame(0x80, 13, &ext), frame(0x80, 14, &fixed)].concat()
                         } else {
-                            [frame(0x80, 247, &fixed), frame(0x80, 246, &ext)].concat()
+                            [frame(0x80, 14, &fixed), frame(0x80, 13, &ext)].concat()
                         };
                         let mut control = vec![0, 0, 0, 1, 0, 0, 0, 0];
                         for _ in 0..controls {
-                            control.extend([0, 240, 0, 0]);
+                            control.extend([0, 12, 0, 0]);
                         }
                         let request_chain = if controls != 0 {
                             [chain, frame(0x80, 12, &control)].concat()
@@ -241,14 +241,14 @@ async fn reflector_disclosure_order_and_control_use_actual_headers_without_rever
                             "matching reverse headers must not be attached"
                         );
                         let ext_reply = if !reversed && policy >= 3 {
-                            frame(0, 246, &header)
+                            frame(0, 13, &header)
                         } else {
-                            frame(0x10, 246, &ext)
+                            frame(0x10, 13, &ext)
                         };
                         let fixed_reply = if PNET && !reversed && matches!(policy, 2 | 4) {
-                            frame(0, 247, &captured_fixed)
+                            frame(0, 14, &captured_fixed)
                         } else {
-                            frame(0x10, 247, &fixed)
+                            frame(0x10, 14, &fixed)
                         }; // UDP ancillary capture cannot supply fixed headers.
                         let mut expected = if reversed {
                             [ext_reply, fixed_reply].concat()
@@ -266,7 +266,7 @@ async fn reflector_disclosure_order_and_control_use_actual_headers_without_rever
                 }
                 if mode.keyed() {
                     let value = vec![0; 16];
-                    let chain = frame(0x80, 246, &value);
+                    let chain = frame(0x80, 13, &value);
                     let mut request = packet(mode, 99, &chain);
                     *request.last_mut().unwrap() ^= 1;
                     send(&peer, child.address, &request, &header).await;
@@ -282,7 +282,7 @@ async fn reflector_disclosure_order_and_control_use_actual_headers_without_rever
                     assert!(headers.is_empty());
                     let base = mode.base();
                     let expected = [
-                        frame(0x20, 246, &value),
+                        frame(0x20, 13, &value),
                         frame(0x20, 8, &request[request.len() - 16..]),
                     ]
                     .concat();

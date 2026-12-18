@@ -1,4 +1,4 @@
-//! Reflected Fixed Header Data TLV (Type 247) per
+//! Reflected Fixed Header Data TLV (Type 14) per
 //! draft-ietf-ippm-stamp-ext-hdr-26 §§6.1, 6.2.
 //!
 //! # Wire Format (ext-hdr-26 Figure 5)
@@ -7,7 +7,7 @@
 //!  0                   1                   2                   3
 //!  0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
 //! +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-//! |STAMP TLV Flags|  Type = 247   |         Length                |
+//! |STAMP TLV Flags|  Type = 14    |         Length                |
 //! +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 //! |                  Requested Fixed Header Data                  |
 //! +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
@@ -38,7 +38,7 @@ pub const IPV4_FIXED_HEADER_SIZE: usize = 20;
 /// IPv6 fixed header size in bytes.
 pub const IPV6_FIXED_HEADER_SIZE: usize = 40;
 
-/// Reflected Fixed Header Data TLV (Type 247).
+/// Reflected Fixed Header Data TLV (Type 14).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReflectedFixedHdrTlv {
     /// Requested selector followed by reflected header bytes; total 20 or 40 octets.

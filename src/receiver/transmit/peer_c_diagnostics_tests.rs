@@ -172,7 +172,7 @@ fn peer_c_observation_stops_at_incomplete_children_and_never_scans_values() {
                     );
                 }
             }
-            for kind in [1, 239, 247] {
+            for kind in [1, 239, 14] {
                 let raw = tlv(kind, &child(TlvFlags::C, 238, &[]));
                 let mut tx = reflect(&raw, auth, ipv6, true, |_| {});
                 let counters = ReflectorCounters::new();
@@ -191,7 +191,7 @@ fn peer_and_local_child_c_provenance_remain_distinct_across_later_u() {
             for mode in 0..3 {
                 // A peer C on a child also marked locally receives the known
                 // local reason. The unknown child independently retains peer C.
-                let children = chain(&[child(TlvFlags::C, 239, &[]), child(TlvFlags::C, 240, &[])]);
+                let children = chain(&[child(TlvFlags::C, 239, &[]), child(TlvFlags::C, 12, &[])]);
                 let raw = container(12, &children, 1);
                 let mut tx = reflect(&raw, auth, ipv6, false, |ctx| match mode {
                     1 => ctx.reflected_control_max_count = 0,
@@ -217,9 +217,9 @@ fn peer_and_local_child_c_provenance_remain_distinct_across_later_u() {
             }
             // A later parent after M was not visited by the local C setter.
             let raw = chain(&[
-                container(12, &child(0, 240, &[]), 1),
+                container(12, &child(0, 12, &[]), 1),
                 tlv(4, &[0; 3]),
-                container(12, &child(TlvFlags::C, 240, &[]), 1),
+                container(12, &child(TlvFlags::C, 12, &[]), 1),
             ]);
             let mut tx = reflect(&raw, auth, ipv6, false, |_| {});
             let counters = ReflectorCounters::new();
@@ -237,7 +237,7 @@ fn peer_and_local_child_c_provenance_remain_distinct_across_later_u() {
             // is local and also establishes the duplicate-control condition.
             let raw = container(
                 12,
-                &chain(&[child(TlvFlags::C, 240, &[0]), child(0, 240, &[])]),
+                &chain(&[child(TlvFlags::C, 12, &[0]), child(0, 12, &[])]),
                 1,
             );
             let mut tx = reflect(&raw, auth, ipv6, false, |_| {});

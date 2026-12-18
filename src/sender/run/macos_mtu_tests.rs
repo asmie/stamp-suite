@@ -169,7 +169,7 @@ async fn macos_ipv6_mtu_trims_restores_and_refuses_oversize_before_send() {
         let overhead = 48;
         let base = if mode == 2 { 112 } else { 44 };
         let mac_size = if mode == 0 { 0 } else { 20 };
-        // Mandatory bytes exactly fill 1280; Type 247 only fits without the minimum-MTU cap.
+        // Mandatory bytes exactly fill 1280; Type 14 only fits without the minimum-MTU cap.
         let padding = 1280 - overhead - base - mac_size - 4;
         let mut sender = SenderRun::open(
             Arc::new(configuration(&peer, mode, padding)),
@@ -220,7 +220,7 @@ async fn macos_ipv6_mtu_trims_restores_and_refuses_oversize_before_send() {
                 pos = end;
             }
             assert_eq!(
-                kinds.iter().filter(|&&k| k == 247).count(),
+                kinds.iter().filter(|&&k| k == 14).count(),
                 usize::from(cap == 0)
             );
             assert_eq!(

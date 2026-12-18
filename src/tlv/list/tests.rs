@@ -97,7 +97,7 @@ proptest::proptest! {
 
 #[test]
 fn canonical_duplicate_hmac_flags_and_header_trim_stay_in_wire_order() {
-    let mut bytes = vec![0, 247, 0, 8];
+    let mut bytes = vec![0, 14, 0, 8];
     bytes.extend_from_slice(&[7; 8]);
     for value in [0xAB, 0xCD] {
         bytes.extend_from_slice(&[0, 8, 0, 16]);

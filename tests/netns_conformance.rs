@@ -383,7 +383,7 @@ fn verify_srv6_reply(payload: &[u8], auth: bool, expect_path: bool) {
 // ==========================================================================
 // Scenario 4a: ext-hdr on the nix backend. The Destination Options header
 // arrives as ancillary data and is reflected (draft-ietf-ippm-stamp-ext-hdr-26
-// §4.2). A UDP socket cannot see fixed headers, so Type 247 would get C.
+// §4.2). A UDP socket cannot see fixed headers, so Type 14 would get C.
 // ==========================================================================
 #[test]
 #[ignore = "privileged netns tier: STAMP_NETNS_TESTS=1 + root"]
@@ -439,7 +439,7 @@ fn scenario_4a_ext_hdr_nix_ancillary() {
     assert!(reply.is_v6, "scenario runs over IPv6");
     let tlvs = reply_tlvs(&reply.payload).expect("parse reflected TLVs");
     let ext = find_tlv(&tlvs, TlvType::ReflectedIpv6ExtHdr)
-        .expect("reflected Type-246 TLV present in reply");
+        .expect("reflected Type-13 TLV present in reply");
     assert!(
         !ext.flags.conformant_reflected,
         "nix backend reads the header from ancillary data, so C must be clear"
@@ -500,12 +500,12 @@ fn scenario_4b_ext_hdr_pnet_capture() {
         Err(e) => return netns::emit_skip(scen, &format!("tcpdump: {e}")),
     };
 
-    // Craft a test packet with a Type-246 request whose Length (16) equals the
+    // Craft a test packet with a Type-13 request whose Length (16) equals the
     // 16-byte Destination Options header we inject via a sticky IPV6_DSTOPTS
     // socket option.
     let req_tlv = ReflectedIpv6ExtHdrTlv::request_with_capacity(16).to_raw();
     let mut tlvs = TlvList::new();
-    tlvs.push(req_tlv).expect("push Type-246 request");
+    tlvs.push(req_tlv).expect("push Type-13 request");
     let payload = ExtendedPacketUnauthenticated::with_tlvs(base_unauth(9), tlvs).to_bytes();
     let dstopts = vec![0, 1, 1, 12, 0, 0, 0, 0, 11, 12, 13, 14, 15, 16, 17, 18];
     let dst = SocketAddr::new(IpAddr::V6(refl_v6), port);
@@ -539,7 +539,7 @@ fn scenario_4b_ext_hdr_pnet_capture() {
 
     let rtlvs = reply_tlvs(&reply).expect("parse reflected TLVs");
     let ext =
-        find_tlv(&rtlvs, TlvType::ReflectedIpv6ExtHdr).expect("reflected Type-246 TLV present");
+        find_tlv(&rtlvs, TlvType::ReflectedIpv6ExtHdr).expect("reflected Type-13 TLV present");
     // Success path: C flag clear, and the Reflected field (value[8..]) equals
     // the captured header's bytes from offset 8 (ext-hdr-26 §4.1: Requested(8)
     // + Reflected).
@@ -549,7 +549,7 @@ fn scenario_4b_ext_hdr_pnet_capture() {
     );
     assert!(
         ext.value.len() == 16,
-        "Type-246 value should be the 16-byte header"
+        "Type-13 value should be the 16-byte header"
     );
     assert_eq!(
         &ext.value[8..16],

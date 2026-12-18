@@ -21,7 +21,7 @@ use std::{
 use wire_mode::{Mode, KEY};
 
 fn frame(value: &[u8]) -> Vec<u8> {
-    let mut bytes = vec![0x80, 247];
+    let mut bytes = vec![0x80, 14];
     bytes.extend_from_slice(&(value.len() as u16).to_be_bytes());
     bytes.extend_from_slice(value);
     bytes

@@ -420,8 +420,8 @@ fn live_route_mtu_changes_and_alternate_destinations() {
                     &[
                         (3, vec![0; 4]),
                         (1, padding.clone()),
-                        (247, vec![0; 20]),
-                        (246, vec![0; 8]),
+                        (14, vec![0; 20]),
+                        (13, vec![0; 8]),
                     ],
                 );
                 let headers =
@@ -828,9 +828,9 @@ async fn live_sender_trims_restores_and_refuses_oversized_probes() {
                 let tlvs = sender_wire_tlvs(&bytes[..size], mode, seq as u32);
                 let mut expected = vec![4, 1];
                 if budget > 1280 {
-                    expected.push(247);
+                    expected.push(14);
                     if ipv6 && budget == 1500 {
-                        expected.push(246);
+                        expected.push(13);
                     }
                 }
                 expected.extend([5, 12]);
@@ -849,7 +849,7 @@ async fn live_sender_trims_restores_and_refuses_oversized_probes() {
                 } else {
                     original_padding = Some(padding_value.clone());
                 }
-                for (_, value) in tlvs.iter().filter(|t| t.0 == 246 || t.0 == 247) {
+                for (_, value) in tlvs.iter().filter(|t| t.0 == 13 || t.0 == 14) {
                     assert!(value.iter().all(|&b| b == 0));
                 }
                 let dm = &tlvs.iter().find(|t| t.0 == 5).unwrap().1;
@@ -934,7 +934,7 @@ async fn live_sender_trims_restores_and_refuses_oversized_probes() {
                     .unwrap()
                     .unwrap();
             let tlvs = sender_wire_tlvs(&bytes[..size], mode, seq);
-            let mut kinds = if seq == 0 { vec![] } else { vec![247] };
+            let mut kinds = if seq == 0 { vec![] } else { vec![14] };
             if hmac != 0 {
                 kinds.push(8);
             }

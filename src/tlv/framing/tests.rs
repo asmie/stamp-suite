@@ -204,7 +204,7 @@ proptest! {
     fn opaque_values_and_child_type_numbers_never_trigger_recursion(
         value in proptest::collection::vec(any::<u8>(), 0..4096),
     ) {
-        for opaque in [1, 8, 247, 250, 254] {
+        for opaque in [1, 8, 13, 14, 250, 254] {
             prop_assert_eq!(check_tlv_framing(&frame(opaque, &value)), Ok(()));
         }
         for (parent, prefix) in CONTAINERS {

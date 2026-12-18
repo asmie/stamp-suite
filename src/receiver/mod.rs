@@ -327,7 +327,7 @@ pub struct ProcessingContext<'a> {
     pub reflect_ipv6_ext_header: bool,
     /// Raw bytes of the received IP fixed header and IPv6 extension headers,
     /// for draft-ietf-ippm-stamp-ext-hdr Reflected Fixed/Ext Header TLVs
-    /// (Types 247/246). `None` on backends that cannot observe the IP layer
+    /// (Types 14/13). `None` on backends that cannot observe the IP layer
     /// (the `nix` backend outside Linux): the reflector then returns those
     /// TLVs with the C flag set.
     pub captured_headers: Option<&'a CapturedHeaders>,
@@ -364,11 +364,11 @@ pub struct ProcessingContext<'a> {
 }
 
 /// Raw IP-layer bytes captured at receive time for reflecting back to the
-/// sender via TLV Types 246 and 247 (draft-ietf-ippm-stamp-ext-hdr-26).
+/// sender via TLV Types 13 and 14 (draft-ietf-ippm-stamp-ext-hdr-26).
 ///
 /// The pnet backend, which captures at the datalink layer, fills both fields.
 /// The nix backend on Linux fills only the IPv6 extension headers, from
-/// ancillary data; it cannot observe fixed headers, so Type 247 requests get
+/// ancillary data; it cannot observe fixed headers, so Type 14 requests get
 /// the C flag there. The nix backend on other systems supplies no struct.
 #[derive(Debug, Clone, Default)]
 pub struct CapturedHeaders {
@@ -376,7 +376,7 @@ pub struct CapturedHeaders {
     /// outer→inner. In the common (non-tunneled) case this holds exactly one
     /// header; an IP-in-IP tunnel (IP protocol 4 / next-header 41) contributes
     /// one record per stacked IP header for draft-ietf-ippm-stamp-ext-hdr-26
-    /// §6.2 rule 3 positional pairing of multiple Type-247 TLVs. Empty when
+    /// §6.2 rule 3 positional pairing of multiple Type-14 TLVs. Empty when
     /// the backend cannot observe fixed headers; a captured IP packet always
     /// has at least one.
     pub fixed_headers: Vec<Vec<u8>>,
@@ -1005,7 +1005,7 @@ fn apply_semantic_tlv_processing(
         }
         if removed > 0 {
             crate::warn_throttled!(
-                "Removed {removed} Reflected Fixed/IPv6 Ext Header TLV(s) (Type 246/247) from \
+                "Removed {removed} Reflected Fixed/IPv6 Ext Header TLV(s) (Type 13/14) from \
                  the reply to stay within the {}-byte reply-size limit \
                  (draft-ietf-ippm-stamp-ext-hdr-26 §4.2/§6.2)",
                 ctx.reflected_control_max_size
@@ -1063,7 +1063,7 @@ fn apply_semantic_tlv_processing(
 
             // draft-ietf-ippm-stamp-ext-hdr-26 §5.1: reply header attachment is
             // unsupported, so set C on every control sub-TLV. Duplicates also
-            // violate cardinality. Type-246 reflection is handled independently.
+            // violate cardinality. Type-13 reflection is handled independently.
             let one_way_ext_headers = ipv6_ext_hdr_control_count == 1;
             if ipv6_ext_hdr_control_count >= 1 {
                 generated_reply_controls = true;

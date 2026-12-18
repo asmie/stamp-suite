@@ -89,7 +89,8 @@ Error Estimate multiplier or an invalid PTP nanoseconds value; see
   RFC 10052 reflected test packet control. Physical LAG member association
   and steering are not implemented; SR-MPLS return paths receive U.
 - Three IETF drafts: reflected IP headers (draft-ietf-ippm-stamp-ext-hdr-26,
-  Types 246/247), CoS and ECN (draft-ietf-bpm-stamp-cos-ecn-00) and residual
+  [Types 13/14](doc/conformance/README.md#header-reflection-codepoints)),
+  CoS and ECN (draft-ietf-bpm-stamp-cos-ecn-00) and residual
   bit error rate (BER). BER uses the temporary IANA codepoints from
   draft-ietf-bpm-stamp-ber-02 (Type 15 and pattern sub-TLV 13).
   [Upgrade both BER peers together](doc/ber-migration.md). On Linux, an
@@ -214,7 +215,7 @@ behavior: RFC 8762, RFC 8972, RFC 9503, RFC 9534 and RFC 10052.
 These can change in a minor release:
 
 - Extensions that follow IETF drafts: BER, CoS/ECN and reflected headers
-  (Types 246/247). Their options, defaults and wire formats follow the draft
+  (Types 13/14). Their options, defaults and wire formats follow the draft
   revision each release implements. Codepoints may change as IANA assigns them.
 - The minimum supported Rust version.
 - The Rust library API, which is internal.

@@ -1,6 +1,6 @@
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
-.TH stamp-suite 1  "stamp-suite 1.1.0"
+.TH stamp-suite 1  "stamp-suite 1.2.0"
 .SH NAME
 stamp\-suite \- Simple Two\-Way Active Measurement Protocol (STAMP)
 .SH SYNOPSIS
@@ -306,7 +306,7 @@ provisioned: Only answer explicitly provisioned session identities
 .RE
 .TP
 \fB\-\-reflector\-session\fR \fI<SSID,SOURCE,DESTINATION[,MICRO_ID][,ber=HEX]>\fR
-Provision an exact session; repeat for each tuple/SSID/micro\-session ID. SSID 0 selects a base session without an explicit SSID. IPv6 uses brackets. Append ,ber=HEX to override the local pattern when Type 13 is absent
+Provision an exact session; repeat for each tuple/SSID/micro\-session ID. SSID 0 selects a base session without an explicit SSID. IPv6 uses brackets. Append ,ber=HEX to override the local pattern when sub\-TLV 13 is absent
 .TP
 \fB\-\-session\-timeout\fR \fI<SESSION_TIMEOUT>\fR [default: 300]
 Session timeout in seconds for reflector runtime state. Sessions inactive for this duration may be cleaned up. Default: 300 (5 minutes). Set to 0 to disable
@@ -514,10 +514,10 @@ Linux IPv4 sender: omit the UDP transmit checksum for authenticated BER. Require
 Retired legacy BER workaround. Remove this option: the successor always carries a maximum\-burst field inside its combined TLV. Supplying this option is a configuration error
 .TP
 \fB\-\-ber\-pattern\fR \fI<HEX>\fR
-Bit pattern used to fill the Extra Padding TLV and advertised by the sender in Type 13 with \-\-ber (hex, at least four bytes). Omit this option to use the provisioned pattern or the default FF00FF00
+Bit pattern used to fill the Extra Padding TLV and advertised by the sender in sub\-TLV 13 with \-\-ber (hex, at least four bytes). Omit this option to use the provisioned pattern or the default FF00FF00
 .TP
 \fB\-\-ber\-provisioned\-pattern\fR \fI<HEX>\fR
-Shared BER pattern (hex, at least four bytes) when Type 13 is omitted. Configure the same bytes at both endpoints. A sender requires \-\-ber. An explicit Type 13 in a request takes priority on the reflector
+Shared BER pattern (hex, at least four bytes) when sub\-TLV 13 is omitted. Configure the same bytes at both endpoints. A sender requires \-\-ber. An explicit sub\-TLV 13 in a request takes priority on the reflector
 .TP
 \fB\-\-ber\-padding\-size\fR \fI<BER_PADDING_SIZE>\fR [default: 64]
 Padding length in bytes for the Extra Padding TLV that accompanies the BER TLVs. Ignored unless `\-\-ber` is set
@@ -568,25 +568,25 @@ Type 12 burst\-duration limit per request, in milliseconds (RFC 10052 §5): (cou
 .SH "HEADER REFLECTION"
 .TP
 \fB\-\-reflect\-fixed\-header\-from\fR \fI<IP>\fR
-Permit fixed IP header reflection (Type 247) to this sender IP. Repeat for each permitted sender. Default: deny all header reflection
+Permit fixed IP header reflection (Type 14) to this sender IP. Repeat for each permitted sender. Default: deny all header reflection
 .TP
 \fB\-\-reflect\-ipv6\-ext\-header\-from\fR \fI<IP>\fR
-Permit IPv6 extension header reflection (Type 246) to this sender IP. Repeat for each permitted sender. Default: deny all header reflection
+Permit IPv6 extension header reflection (Type 13) to this sender IP. Repeat for each permitted sender. Default: deny all header reflection
 .TP
 \fB\-\-reflected\-fixed\-hdr\fR [\fI<[SELECTORHEX]>\fR]
-Request the received IP fixed header in Type 247 (draft ext\-hdr\-26 §§6.2, 6.1). The sender originates one IP header and permits one request. The optional hex selector is at most four bytes, zero\-padded to the four\-octet Requested field. Zero octets are wildcards; mutable DSCP/ECN octets must be zero (IPv4 byte 1, IPv6 bytes 0 and 1). A nonzero selector must match a unique header. The nix reflector cannot read fixed headers and returns C. Header requests require a known egress route MTU (Linux, Windows, or unpinned native unicast IPv6 on macOS)
+Request the received IP fixed header in Type 14 (draft ext\-hdr\-26 §§6.2, 6.1). The sender originates one IP header and permits one request. The optional hex selector is at most four bytes, zero\-padded to the four\-octet Requested field. Zero octets are wildcards; mutable DSCP/ECN octets must be zero (IPv4 byte 1, IPv6 bytes 0 and 1). A nonzero selector must match a unique header. The nix reflector cannot read fixed headers and returns C. Header requests require a known egress route MTU (Linux, Windows, or unpinned native unicast IPv6 on macOS)
 .TP
 \fB\-\-reflected\-ipv6\-ext\-hdr\fR [\fI<[LEN[:SELECTORHEX]]>\fR]
-Select attached IPv6 headers for Type 246 reflection (draft ext\-hdr\-26 §§4.2, 4.1). Repeatable `LEN[:SELECTORHEX]` values replace the automatic \-\-attach\-ext\-hdr requests. LEN is a multiple of eight (8..2048); the selector is at most eight bytes, zero\-padded to the eight\-octet Requested field. Requests must match attached headers in wire order. Zero selector octets are wildcards; mutable option data must be zeroed. A nonzero selector must match a unique header. Selecting a same\-length subset requires a unique nonzero selector; ambiguous subsets are rejected. The nix reflector reads these headers on Linux only; elsewhere it returns C
+Select attached IPv6 headers for Type 13 reflection (draft ext\-hdr\-26 §§4.2, 4.1). Repeatable `LEN[:SELECTORHEX]` values replace the automatic \-\-attach\-ext\-hdr requests. LEN is a multiple of eight (8..2048); the selector is at most eight bytes, zero\-padded to the eight\-octet Requested field. Requests must match attached headers in wire order. Zero selector octets are wildcards; mutable option data must be zeroed. A nonzero selector must match a unique header. Selecting a same\-length subset requires a unique nonzero selector; ambiguous subsets are rejected. The nix reflector reads these headers on Linux only; elsewhere it returns C
 .TP
 \fB\-\-attach\-ext\-hdr\fR \fI<KIND[:HEX]>\fR
 Attach an IPv6 Hop\-by\-Hop (hbh) or Destination Options (dest) header and request its reflection (draft ext\-hdr\-26 §4.2). Linux/IPv6 only. At most one of each kind, in hbh then dest order. Optional HEX supplies the entire header whose size must match Hdr Ext Len; byte 0 (Next Header) is kernel\-assigned. Default: an eight\-byte PadN header. Attachment failure aborts startup. Explicit \-\-reflected\-ipv6\-ext\-hdr requests replace automatic requests
 .TP
 \fB\-\-reflected\-ipv6\-ext\-hdr\-selector\fR \fI<HEX>\fR
-Type 246 eight\-octet Requested selector (draft ext\-hdr\-26 §4.1), e.g. 1100010400000000. The header\*(Aqs Next Header byte comes first; up to eight hex\-decoded bytes are zero\-padded. Requires one \-\-reflected\-ipv6\-ext\-hdr and a matching attached header. At least one byte must be nonzero
+Type 13 eight\-octet Requested selector (draft ext\-hdr\-26 §4.1), e.g. 1100010400000000. The header\*(Aqs Next Header byte comes first; up to eight hex\-decoded bytes are zero\-padded. Requires one \-\-reflected\-ipv6\-ext\-hdr and a matching attached header. At least one byte must be nonzero
 .TP
 \fB\-\-reflected\-fixed\-hdr\-selector\fR \fI<HEX>\fR
-Type 247 four\-octet Requested selector (draft ext\-hdr\-26 §6.1). Up to four hex\-decoded bytes, zero\-padded; at least one must be nonzero. Requires one \-\-reflected\-fixed\-hdr without an inline selector
+Type 14 four\-octet Requested selector (draft ext\-hdr\-26 §6.1). Up to four hex\-decoded bytes, zero\-padded; at least one must be nonzero. Requires one \-\-reflected\-fixed\-hdr without an inline selector
 .SH EXTRA
 Examples:
   stamp\-suite \-\-remote\-addr 192.0.2.10 \-\-count 10
@@ -594,6 +594,6 @@ Examples:
 
 Use \-\-config <PATH> for persistent settings.
 .SH VERSION
-v1.1.0
+v1.2.0
 .SH AUTHORS
 Piotr Olszewski

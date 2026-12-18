@@ -2,13 +2,15 @@
 
 use thiserror::Error;
 
-// Experimental and pending-IANA codepoints are defined once in `super::experimental`
-// (see its module docs for the renumbering policy) and re-exported here so
-// `crate::tlv::core::…` import paths resolve.
-pub use super::experimental::{
-    REFLECTED_CONTROL_SUBTLV_IPV6_EXT_HDR_CONTROL, REFLECTED_FIXED_HDR_TLV_TYPE,
-    REFLECTED_IPV6_EXT_HDR_TLV_TYPE,
-};
+/// Reflected IPv6 Extension Header Data (draft-ietf-ippm-stamp-ext-hdr-26 §4.1).
+pub const REFLECTED_IPV6_EXT_HDR_TLV_TYPE: u8 = 13;
+
+/// Reflected Fixed Header Data (draft-ietf-ippm-stamp-ext-hdr-26 §6.1).
+pub const REFLECTED_FIXED_HDR_TLV_TYPE: u8 = 14;
+
+/// IPv6 Extension Header Control inside Reflected Test Packet Control (§5.1).
+/// IANA assigns 12 independently in the TLV and sub-TLV registries.
+pub const REFLECTED_CONTROL_SUBTLV_IPV6_EXT_HDR_CONTROL: u8 = 12;
 
 /// Residual BER in Padding, temporary IANA allocation (draft-ietf-bpm-stamp-ber-02 §4).
 /// Former experimental outer Types 240–243 remain unrecognized.
@@ -268,21 +270,18 @@ pub enum TlvType {
     MicroSessionId = 11,
     /// Reflected Test Packet Control TLV (12) - RFC 10052 §3.
     ReflectedControl = 12,
-    /// Residual BER in Padding (15), draft-ietf-bpm-stamp-ber-02 §4.
-    ResidualBer = RESIDUAL_BER_TLV_TYPE,
-    /// Reflected IPv6 Extension Header Data TLV (246) -
+    /// Reflected IPv6 Extension Header Data TLV (13) -
     /// draft-ietf-ippm-stamp-ext-hdr-26 §§4.1, 4.2. Reflects received IPv6
     /// extension headers such as Hop-by-Hop and Destination Options. The nix
     /// backend on Linux reads them from ancillary data; elsewhere this needs
-    /// the raw-capture backend. Experimental-range stand-in for IANA TBA1,
-    /// renumbered via `experimental::REFLECTED_IPV6_EXT_HDR_TLV_TYPE`.
+    /// the raw-capture backend.
     ReflectedIpv6ExtHdr = REFLECTED_IPV6_EXT_HDR_TLV_TYPE,
-    /// Reflected Fixed Header Data TLV (247) -
+    /// Reflected Fixed Header Data TLV (14) -
     /// draft-ietf-ippm-stamp-ext-hdr-26 §§6.1, 6.2. Reflects the raw IPv4/IPv6
     /// fixed header (20/40 bytes); requires the raw-capture backend.
-    /// Experimental-range stand-in for IANA TBA2, renumbered via
-    /// `experimental::REFLECTED_FIXED_HDR_TLV_TYPE`.
     ReflectedFixedHdr = REFLECTED_FIXED_HDR_TLV_TYPE,
+    /// Residual BER in Padding (15), draft-ietf-bpm-stamp-ber-02 §4.
+    ResidualBer = RESIDUAL_BER_TLV_TYPE,
     /// Unknown type.
     Unknown(u8),
 }
@@ -305,9 +304,9 @@ impl TlvType {
             10 => Self::ReturnPath,
             11 => Self::MicroSessionId,
             12 => Self::ReflectedControl,
-            RESIDUAL_BER_TLV_TYPE => Self::ResidualBer,
             REFLECTED_IPV6_EXT_HDR_TLV_TYPE => Self::ReflectedIpv6ExtHdr,
             REFLECTED_FIXED_HDR_TLV_TYPE => Self::ReflectedFixedHdr,
+            RESIDUAL_BER_TLV_TYPE => Self::ResidualBer,
             n => Self::Unknown(n),
         }
     }
@@ -329,9 +328,9 @@ impl TlvType {
             Self::ReturnPath => 10,
             Self::MicroSessionId => 11,
             Self::ReflectedControl => 12,
-            Self::ResidualBer => RESIDUAL_BER_TLV_TYPE,
             Self::ReflectedIpv6ExtHdr => REFLECTED_IPV6_EXT_HDR_TLV_TYPE,
             Self::ReflectedFixedHdr => REFLECTED_FIXED_HDR_TLV_TYPE,
+            Self::ResidualBer => RESIDUAL_BER_TLV_TYPE,
             Self::Unknown(n) => n,
         }
     }

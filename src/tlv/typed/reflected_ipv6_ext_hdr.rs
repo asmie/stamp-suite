@@ -1,4 +1,4 @@
-//! Reflected IPv6 Extension Header Data TLV (Type 246) per
+//! Reflected IPv6 Extension Header Data TLV (Type 13) per
 //! draft-ietf-ippm-stamp-ext-hdr-26 §§4.1, 4.2.
 //!
 //! # Wire Format (ext-hdr-26 Figure 2)
@@ -7,7 +7,7 @@
 //!  0                   1                   2                   3
 //!  0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
 //! +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-//! |STAMP TLV Flags|  Type = 246   |         Length                |
+//! |STAMP TLV Flags|  Type = 13    |         Length                |
 //! +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 //! |               Requested IPv6 Extension Header Data            |
 //! |                       (8 octets)                              |
@@ -36,7 +36,7 @@ use crate::tlv::traits::TypedTlv;
 /// Default request length for one eight-byte IPv6 extension header.
 pub const DEFAULT_IPV6_EXT_HDR_REQUEST_CAPACITY: usize = 8;
 
-/// Reflected IPv6 Extension Header Data TLV (Type 246).
+/// Reflected IPv6 Extension Header Data TLV (Type 13).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReflectedIpv6ExtHdrTlv {
     /// Eight-byte Requested selector followed by the reflected header tail.

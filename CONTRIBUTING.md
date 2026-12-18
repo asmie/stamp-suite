@@ -167,7 +167,7 @@ STAMP_UPDATE_MAN=1 cargo test --all-features --test man_page
   matrix row and rerun both conformance scripts.
 
 Changes to experimental codepoints follow the policy in
-[doc/conformance/README.md](doc/conformance/README.md#experimental-codepoints).
+[doc/conformance/README.md](doc/conformance/README.md#header-reflection-codepoints).
 
 ## Code provenance
 

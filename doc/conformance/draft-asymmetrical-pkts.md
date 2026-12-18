@@ -18,7 +18,7 @@ Reply sizing depends on a known route MTU, which Linux, Windows and (for
 native IPv6) macOS provide; see
 [Reply size and route MTU](#reply-size-and-route-mtu). Burst timing is
 best-effort; see [Burst timing](#burst-timing). The IPv6 Extension Header Control
-sub-TLV (240) carried inside Type 12 is covered in the
+sub-TLV (12) carried inside Type 12 is covered in the
 [ext-hdr matrix](draft-stamp-ext-hdr.md).
 
 The matrix leaves out keyword boilerplate, editorial and registry instructions,

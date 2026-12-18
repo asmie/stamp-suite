@@ -871,7 +871,7 @@ impl TlvList {
                 TlvType::Hmac => tlv.value.len() != HMAC_TLV_VALUE_SIZE,
                 TlvType::MicroSessionId => tlv.value.len() != MICRO_SESSION_ID_TLV_VALUE_SIZE,
                 TlvType::ReflectedControl => tlv.value.len() < REFLECTED_CONTROL_TLV_MIN_VALUE_SIZE,
-                // 246/247: variable Value is valid (request: zeros sized to
+                // 13/14: variable Value is valid (request: zeros sized to
                 // header; response: filled).
                 TlvType::ReflectedIpv6ExtHdr | TlvType::ReflectedFixedHdr => false,
                 TlvType::ResidualBer

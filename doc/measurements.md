@@ -252,7 +252,7 @@ OWD summary.
 ## Integrity and BER
 
 Active BER uses the combined successor TLV (Type 15) with an
-optional pattern sub-TLV (Type 13). Without Type 13 each endpoint uses its
+optional pattern sub-TLV (Type 13). Without sub-TLV 13 each endpoint uses its
 [provisioned pattern](usage.md#residual-bit-error-rate) or the default
 `FF00FF00`. Different settings can produce errors even on a clean path.
 The sender checks U, M, I and C on parent and nested TLVs before
