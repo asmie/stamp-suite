@@ -17,24 +17,37 @@ class ReleaseMetadataTests(unittest.TestCase):
     def test_versions_and_crate_list(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['package']['version']
+            package = tomllib.loads((ROOT / 'Cargo.toml').read_text())['package']
+            version = package['version']
+            self.assertEqual(release.check_metadata(ROOT), version)
             ebuild_name = f'dist/gentoo/net-analyzer/stamp-suite/stamp-suite-{version}.ebuild'
-            for name in ['Cargo.toml', 'Cargo.lock', 'fuzz/Cargo.toml', 'CHANGELOG.md', 'dist/debian/changelog',
-                         'dist/openwrt/Makefile', 'dist/man/stamp-suite.1',
-                         ebuild_name]:
+            for name in ['Cargo.toml', 'fuzz/Cargo.toml', 'CHANGELOG.md', 'dist/debian/changelog',
+                         'dist/openwrt/Makefile', 'dist/man/stamp-suite.1']:
                 dest = root / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / name, dest)
+            # Model a tag with a matched lockfile and ebuild. The working
+            # tree's lockfile can already be ahead of the published tag.
+            lock = root / 'Cargo.lock'
+            lock_template = (
+                f'[[package]]\nname = "stamp-suite"\nversion = "{version}"\n'
+                '[[package]]\nname = "example"\nversion = "{dependency}"\n'
+                'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            )
+            lock.write_text(lock_template.format(dependency='1.0.0'))
+            ebuild = root / ebuild_name
+            ebuild.parent.mkdir(parents=True)
+            ebuild.write_text(f'RUST_MIN_VER="{package["rust-version"]}"\nCRATES="example@1.0.0"\n')
             self.assertEqual(release.check_metadata(root, version), version)
             with self.assertRaises(ValueError):
                 release.check_metadata(root, '0.0.0')
-            ebuild = root / ebuild_name
-            ebuild.write_text(ebuild.read_text().replace('CRATES="', 'CRATES="\n\tobsolete@0.1.0'))
+            lock.write_text(lock_template.format(dependency='1.0.1'))
             with self.assertRaisesRegex(ValueError, 'CRATES'):
                 release.check_metadata(root, version)
             # Between releases, the last release's ebuild keeps its own crate
             # list while Cargo.lock moves on; only a release checks it.
             self.assertEqual(release.check_metadata(root), version)
+            lock.write_text(lock_template.format(dependency='1.0.0'))
             ebuild.write_text(ebuild.read_text().replace('RUST_MIN_VER="', 'RUST_MIN_VER="0'))
             self.assertEqual(release.check_metadata(root), version)
             with self.assertRaisesRegex(ValueError, 'RUST_MIN_VER'):

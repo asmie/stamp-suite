@@ -47,6 +47,13 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
   the sub-TLV and stops processing of later extensions. The new
   `empty_padding` and `short_pattern` counters identify these failures.
 
+### Security
+
+- Raised the minimum `serde_json` version to 1.0.157 and updated both
+  lockfiles for [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html),
+  [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html)
+  and [RUSTSEC-2026-0659](https://rustsec.org/advisories/RUSTSEC-2026-0659.html).
+
 ## [1.1.0] - 2026-11-18
 
 ### Breaking changes

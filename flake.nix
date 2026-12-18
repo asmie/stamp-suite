@@ -18,7 +18,7 @@
 
         # Shared by the package and lint derivations. After a Cargo.lock change,
         # temporarily use pkgs.lib.fakeHash, build, then copy the reported hash.
-        cargoDepsHash = "sha256-7Sqzrmtb9fZp9VE+kk2pvai74I4206AkPHNjJY/XMUE=";
+        cargoDepsHash = "sha256-LHIAaKCrTmKnJLQnh4Y4L0VGACdXaLIzip9qBSIYDLA=";
       in
       {
         packages = {
