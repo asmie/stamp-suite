@@ -201,7 +201,7 @@ impl SenderRun {
             setup::congestion_controller(conf, ecn_response_active, scale_reflected_control);
 
         let access_report_state = setup::access_report_state(conf);
-        let (mut extra_tlvs, sent_pattern) = setup::static_tlvs(conf, scale_reflected_control)?;
+        let (mut extra_tlvs, ber_pattern) = setup::static_tlvs(conf, scale_reflected_control)?;
 
         // RFC 8972 §4.8 origination is separate from holding a key: --tlv-hmac
         // off keeps the key for verifying replies without putting an HMAC TLV on
@@ -231,11 +231,12 @@ impl SenderRun {
             &mut extra_tlvs,
             probe_fixed_overhead,
             header_requests,
+            &ber_pattern,
         )?;
 
         let ber = conf.ber.then(|| {
             BerCollector::new(
-                sent_pattern,
+                ber_pattern,
                 reflected_control_requested,
                 extra_tlvs
                     .iter()
@@ -1038,11 +1039,12 @@ impl SenderRun {
         match mtu {
             Some(mtu) => {
                 self.extra_tlvs.clone_from(template);
-                if self.conf.ber {
+                if let Some(ber) = &self.ber {
                     crate::ber::fit_padding(
                         &mut self.extra_tlvs,
                         mtu as usize,
                         self.probe_fixed_overhead,
+                        &ber.pattern,
                     )
                     .map_err(|e| crate::StartupError::io("Cannot fit the BER padding", e))?;
                 }

@@ -546,6 +546,9 @@ fn real_reflector_signs_repaired_ber_padding() {
         for auth in [false, true] {
             let mut command = reflector::Reflector::command(ip);
             command.args([
+                // The explicit four-byte pattern below takes precedence.
+                "--ber-provisioned-pattern",
+                "0102030405",
                 "--hwtstamp",
                 "off",
                 "--hmac-key",
@@ -601,6 +604,15 @@ fn real_reflector_signs_repaired_ber_padding() {
 ))]
 #[tokio::test]
 async fn stateful_type12_burst_measures_resized_ber_in_both_directions() {
+    type12_burst(false).await;
+    type12_burst(true).await;
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "ttl-nix", not(feature = "ttl-pnet"))
+))]
+async fn type12_burst(provisioned: bool) {
     for (ip, auth) in [("127.0.0.1", false), ("::1", true)] {
         let mut command = reflector::Reflector::command(ip);
         command.args([
@@ -619,10 +631,17 @@ async fn stateful_type12_burst_measures_resized_ber_in_both_directions() {
         if auth {
             command.args(key);
         }
+        let local_pattern = ["--ber-provisioned-pattern", "0123456789"];
+        if provisioned {
+            command.args(local_pattern);
+        }
         let peer = reflector::Reflector::spawn(command).unwrap();
         let port = peer.address.port().to_string();
-        // Base + Type 12 + BER + optional HMAC + four bytes of padding
-        // and its header. Each reply is 12 bytes shorter than the probe.
+        // A provisioned five-byte pattern must fill the 20-byte reply
+        // padding without adding a Type 13 sub-TLV to the size budget.
+        let (sent, returned) = if provisioned { (40u64, 20u64) } else { (16, 4) };
+        let request_padding = sent.to_string();
+        let reply_length = (if auth { 164 } else { 76 } + returned).to_string();
         let mut args = vec![
             "test",
             "--local-addr",
@@ -641,12 +660,15 @@ async fn stateful_type12_burst_measures_resized_ber_in_both_directions() {
             "2",
             "--ber",
             "--ber-padding-size",
-            "16",
+            &request_padding,
             "--reflected-control-count",
             "3",
             "--reflected-control-length",
-            if auth { "168" } else { "80" },
+            &reply_length,
         ];
+        if provisioned {
+            args.extend(local_pattern);
+        }
         if auth {
             args.extend(key);
         }
@@ -661,9 +683,9 @@ async fn stateful_type12_burst_measures_resized_ber_in_both_directions() {
         assert_eq!(ber.forward.excluded_samples, 0);
         assert_eq!(ber.reverse.excluded_samples, 0);
         assert_eq!(ber.forward.packets_received, 1);
-        assert_eq!(ber.forward.padding_bits, 128);
+        assert_eq!(ber.forward.padding_bits, sent * 8);
         assert_eq!(ber.reverse.packets_received, 3, "{}", peer.diagnostics());
-        assert_eq!(ber.reverse.padding_bits, 96);
+        assert_eq!(ber.reverse.padding_bits, 3 * returned * 8);
         assert_eq!(ber.forward.bit_errors + ber.reverse.bit_errors, 0);
     }
 }
@@ -718,4 +740,68 @@ fn nested_framing_keeps_the_acknowledged_prefix_and_opaque_remainder() {
     );
     assert_eq!(raw.value[8], 0x40);
     assert_eq!(raw.value[15], 0xb7);
+}
+
+#[tokio::test]
+async fn provisioned_pattern_omits_type13_and_measures_reverse_errors() {
+    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let conf = Configuration::try_parse_from([
+        "test",
+        "--local-addr",
+        "127.0.0.1",
+        "--local-port",
+        "0",
+        "--remote-addr",
+        "127.0.0.1",
+        "--remote-port",
+        &peer.local_addr().unwrap().port().to_string(),
+        "--ber",
+        "--ber-provisioned-pattern",
+        "123456789a",
+        "--ber-padding-size",
+        "15",
+        "--count",
+        "1",
+        "--timeout",
+        "1",
+        "--hwtstamp",
+        "off",
+    ])
+    .unwrap();
+    let pattern = [0x12, 0x34, 0x56, 0x78, 0x9a];
+    let task = tokio::spawn(async move {
+        let mut buf = [0; 256];
+        let (size, source) = peer.recv_from(&mut buf).await.unwrap();
+        let request = &buf[..size];
+        let at = offset(request, 44, 15);
+        assert_eq!(
+            &request[at..at + 12],
+            &[128, 15, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+        let pad = offset(request, 44, 1);
+        assert_eq!(&request[pad + 4..pad + 19], pattern.repeat(3));
+
+        // Independent reply with no Type 13, two reported forward errors
+        // and one reverse error in the last repetition.
+        let mut reply = vec![0; 44];
+        reply[0..4].copy_from_slice(&request[0..4]);
+        reply[4..16].copy_from_slice(&request[4..16]);
+        reply[16..24].copy_from_slice(&request[4..12]);
+        reply[24..38].copy_from_slice(&request[..14]);
+        reply.extend([0, 15, 0, 8, 0, 0, 0, 2, 0, 0, 0, 1]);
+        reply.extend([0, 1, 0, 15]);
+        reply.extend(pattern.repeat(3));
+        *reply.last_mut().unwrap() ^= 1;
+        peer.send_to(&reply, source).await.unwrap();
+    });
+    let stats = tokio::time::timeout(Duration::from_secs(5), run_sender(&conf))
+        .await
+        .unwrap()
+        .unwrap();
+    task.await.unwrap();
+    let ber = stats.ber.unwrap();
+    assert_eq!(ber.forward.padding_bits, 120);
+    assert_eq!(ber.reverse.padding_bits, 120);
+    assert_eq!(ber.forward.bit_errors, 2);
+    assert_eq!(ber.reverse.bit_errors, 1);
 }

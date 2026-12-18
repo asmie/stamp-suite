@@ -12,7 +12,7 @@ use super::*;
 use crate::tlv::core::RawTlv;
 use crate::tlv::{
     AccessReportTlv, DirectMeasurementTlv, ExtraPaddingTlv, FollowUpTelemetryTlv, LocationTlv,
-    ReflectedControlTlv, ResidualBerValue, TimestampInfoTlv,
+    ReflectedControlTlv, ResidualBerValue, TimestampInfoTlv, RESIDUAL_BER_DEFAULT_PATTERN,
 };
 
 #[test]

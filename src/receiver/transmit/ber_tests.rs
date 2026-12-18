@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    ber::Pattern,
     crypto::HmacKey,
     tlv::{
         ExtraPaddingTlv, ResidualBerValue, TlvFlags, TlvList, TlvType, TypedTlv,
@@ -232,6 +233,18 @@ fn controlled_sample(
     prior_c: bool,
     header: bool,
 ) -> Transmission {
+    let pattern =
+        explicit_pattern.map_or(Pattern::Default, |bytes| Pattern::Explicit(bytes.into()));
+    controlled_sample_with_pattern(mode, ipv6, pattern, prior_c, header)
+}
+
+fn controlled_sample_with_pattern(
+    mode: u8,
+    ipv6: bool,
+    pattern: Pattern,
+    prior_c: bool,
+    header: bool,
+) -> Transmission {
     let auth = mode == 2;
     let signed = mode != 0;
     let key = HmacKey::new(vec![0xab; 16]).unwrap();
@@ -240,9 +253,8 @@ fn controlled_sample(
     } else {
         UNAUTH_BASE_SIZE
     };
-    let pattern = explicit_pattern.unwrap_or(&[0xff, 0, 0xff, 0]);
     let mut value =
-        ResidualBerValue::request(RESIDUAL_BER_PATTERN_SUBTLV_TYPE, explicit_pattern).unwrap();
+        ResidualBerValue::request(RESIDUAL_BER_PATTERN_SUBTLV_TYPE, pattern.wire()).unwrap();
     value.count = 6;
     value.max_burst = 3;
     for sub in &mut value.sub_tlvs {
@@ -264,7 +276,7 @@ fn controlled_sample(
         list.push(raw).unwrap();
     }
     let mut pad = ExtraPaddingTlv {
-        padding: pattern.repeat(500),
+        padding: pattern.bytes().repeat(500),
     }
     .to_raw();
     pad.clear_reflector_flags();
@@ -288,9 +300,13 @@ fn controlled_sample(
     let source = if ipv6 { "[::1]:4000" } else { "127.0.0.1:4000" }
         .parse()
         .unwrap();
+    let mut session = Session::new(0);
+    if matches!(pattern, Pattern::Provisioned(_)) {
+        session.ber_pattern = pattern;
+    }
     Transmission::new(
         response,
-        Arc::new(Session::new(0)),
+        Arc::new(session),
         source,
         ClockFormat::NTP,
         auth,
@@ -532,6 +548,49 @@ fn controlled_ber_clamp_omits_padding_or_fits_whole_patterns() {
                 .is_none());
         }
     }
+}
+
+#[test]
+fn provisioned_ber_mtu_retry_preserves_whole_patterns_without_type13() {
+    let pattern = [1, 2, 3, 4, 5];
+    let mut tx = controlled_sample_with_pattern(
+        2,
+        false,
+        Pattern::Provisioned(pattern.into()),
+        false,
+        false,
+    );
+    let fixed = tx.response.data.len() - 500 * pattern.len();
+    let mut sends = 0;
+    tx.send_next_with_mtu(
+        &ReflectorCounters::new(),
+        &RateLimiter::new(0),
+        |_, _, refresh| Ok(if refresh { 1300 } else { 1400 }),
+        |bytes, _, _| {
+            sends += 1;
+            if sends == 1 {
+                return Err(message_too_large_error());
+            }
+            let tlvs = &bytes[AUTH_BASE_SIZE..];
+            let list = TlvList::parse(tlvs).unwrap();
+            let ber = list
+                .iter()
+                .find(|t| t.tlv_type == TlvType::ResidualBer)
+                .unwrap();
+            assert!(ber.flags.conformant_reflected);
+            assert!(ResidualBerValue::from_raw(ber).unwrap().sub_tlvs.is_empty());
+            let pad = list
+                .iter()
+                .find(|t| t.tlv_type == TlvType::ExtraPadding)
+                .unwrap();
+            assert_eq!(pad.value, pattern.repeat((1300 - fixed) / pattern.len()));
+            list.verify_hmac(&HmacKey::new(vec![0xab; 16]).unwrap(), &bytes[..4], tlvs)
+                .unwrap();
+            Ok(bytes.len())
+        },
+    )
+    .unwrap();
+    assert_eq!(sends, 2);
 }
 
 #[test]

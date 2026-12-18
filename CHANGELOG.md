@@ -14,6 +14,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Added
 
+- Use `--ber-provisioned-pattern HEX` on both endpoints to measure BER
+  without sending the pattern in Type 13. Provisioned reflector sessions
+  can override the shared pattern with a `,ber=HEX` suffix.
 - Reflectors report forward BER totals and intervals in the control API
   and shutdown statistics. Use `--ber` on a dedicated reflector to include
   requests missing Type 15 as exclusions. CSV reports with BER data append

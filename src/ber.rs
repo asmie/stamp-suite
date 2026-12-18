@@ -10,6 +10,7 @@ pub use reflector::{ReflectorBerSummary, ReflectorInterval};
 
 use std::{
     collections::VecDeque,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -32,6 +33,32 @@ pub(crate) fn parse_pattern(hex_pattern: &str) -> Result<Vec<u8>, String> {
         return Err("empty pattern".into());
     }
     hex::decode(text).map_err(|e| e.to_string())
+}
+
+/// Keep the effective bytes distinct from the decision to send Type 13.
+/// A configured pattern can be shared by all sessions of a reflector.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum Pattern {
+    #[default]
+    Default,
+    Explicit(Arc<[u8]>),
+    Provisioned(Arc<[u8]>),
+}
+
+impl Pattern {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Default => &RESIDUAL_BER_DEFAULT_PATTERN,
+            Self::Explicit(bytes) | Self::Provisioned(bytes) => bytes,
+        }
+    }
+
+    pub(crate) fn wire(&self) -> Option<&[u8]> {
+        match self {
+            Self::Explicit(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,7 +99,7 @@ pub(crate) enum Observation {
 pub(crate) fn observation(
     tlvs: &TlvList,
     integrity_ok: bool,
-    sent_pattern: Option<&[u8]>,
+    expected: &Pattern,
     sent_padding: usize,
     control_requested: bool,
 ) -> Option<Observation> {
@@ -135,13 +162,13 @@ pub(crate) fn observation(
     }
     let value = metadata?;
     // Explicit FF00FF00 still requires a matching sub-TLV in the reply.
-    let pattern = sent_pattern.unwrap_or(&RESIDUAL_BER_DEFAULT_PATTERN);
+    let pattern = expected.bytes();
     match value
         .explicit_pattern(RESIDUAL_BER_PATTERN_SUBTLV_TYPE)
         .ok()?
     {
         Some(actual) if actual != pattern => return None,
-        None if sent_pattern.is_some() => return None,
+        None if expected.wire().is_some() => return None,
         _ => {}
     }
     if sent_padding == 0 || !sent_padding.is_multiple_of(pattern.len()) {
@@ -261,8 +288,7 @@ pub struct BerSummary {
 }
 
 pub(crate) struct BerCollector {
-    /// None when the sender omitted the Bit Pattern sub-TLV.
-    pub sent_pattern: Option<Vec<u8>>,
+    pub pattern: Pattern,
     pub control_requested: bool,
     pub summary: BerSummary,
     start: Instant,
@@ -276,7 +302,7 @@ pub(crate) struct BerCollector {
 }
 impl BerCollector {
     pub fn new(
-        sent_pattern: Option<Vec<u8>>,
+        pattern: Pattern,
         control_requested: bool,
         padding: usize,
         interval: Duration,
@@ -284,7 +310,7 @@ impl BerCollector {
         thresholds: [Option<f64>; 2],
     ) -> Self {
         Self {
-            sent_pattern,
+            pattern,
             control_requested,
             start,
             interval,
@@ -479,6 +505,7 @@ pub(crate) fn fit_padding(
     tlvs: &mut [RawTlv],
     cap: usize,
     overhead: usize,
+    fallback: &Pattern,
 ) -> std::io::Result<bool> {
     let wire: usize = tlvs.iter().map(RawTlv::wire_size).sum();
     if overhead + wire <= cap {
@@ -498,7 +525,7 @@ pub(crate) fn fit_padding(
     let pattern_len = value
         .explicit_pattern(RESIDUAL_BER_PATTERN_SUBTLV_TYPE)
         .map_err(|_| fail())?
-        .unwrap_or(&RESIDUAL_BER_DEFAULT_PATTERN)
+        .unwrap_or_else(|| fallback.bytes())
         .len();
     let padding = tlvs
         .iter_mut()
@@ -550,7 +577,7 @@ mod tests {
     fn long_run_bounds_history_and_preserves_totals_and_alarm_transitions() {
         let start = Instant::now();
         let mut collector = BerCollector::new(
-            None,
+            Pattern::Default,
             false,
             1,
             Duration::from_millis(1),
@@ -620,7 +647,7 @@ mod tests {
     fn directional_intervals_ratios_and_threshold_crossings() {
         let start = Instant::now();
         let mut c = BerCollector::new(
-            None,
+            Pattern::Default,
             false,
             2,
             Duration::from_secs(1),
@@ -653,7 +680,7 @@ mod tests {
     fn exclusions_keep_intervals_without_diluting_rates_or_resetting_alarms() {
         let start = Instant::now();
         let mut c = BerCollector::new(
-            None,
+            Pattern::Default,
             false,
             4,
             Duration::from_secs(1),
@@ -699,7 +726,14 @@ mod tests {
     #[test]
     fn incomplete_and_empty_windows_and_omitted_burst_are_honest() {
         let start = Instant::now();
-        let mut c = BerCollector::new(None, false, 2, Duration::from_secs(1), start, [None; 2]);
+        let mut c = BerCollector::new(
+            Pattern::Default,
+            false,
+            2,
+            Duration::from_secs(1),
+            start,
+            [None; 2],
+        );
         assert!(c.snapshot(start).forward.bit_error_ratio.is_none());
         c.record(both(16, 1, None, 0, 0), start + Duration::from_secs(20));
         let s = c.snapshot(start + Duration::from_millis(20_500));
@@ -720,12 +754,19 @@ mod tests {
             (0, 1, 2, RESIDUAL_BER_DEFAULT_PATTERN.to_vec()),
             (0, 0, 0, vec![0xff]),
         ] {
-            assert!(observation(&reply(flags, count, burst, pad), true, None, 4, false).is_none());
+            assert!(observation(
+                &reply(flags, count, burst, pad),
+                true,
+                &Pattern::Default,
+                4,
+                false
+            )
+            .is_none());
         }
         let sample = observation(
             &reply(0, 4, 2, vec![0xfe, 0, 0xff, 0]),
             true,
-            None,
+            &Pattern::Default,
             4,
             false,
         )
@@ -742,20 +783,20 @@ mod tests {
         let mut t = ResidualBerValue::default().to_raw().unwrap();
         t.flags = TlvFlags::default();
         duplicate.push(t).unwrap();
-        assert!(observation(&duplicate, true, None, 4, false).is_none());
+        assert!(observation(&duplicate, true, &Pattern::Default, 4, false).is_none());
     }
     #[test]
     fn unsupported_and_integrity_gate() {
         let list = reply(0x80, 0, 0, RESIDUAL_BER_DEFAULT_PATTERN.to_vec());
         assert!(matches!(
-            observation(&list, true, None, 4, false),
+            observation(&list, true, &Pattern::Default, 4, false),
             Some(Observation::Unsupported)
         ));
-        assert!(observation(&list, false, None, 4, false).is_none());
+        assert!(observation(&list, false, &Pattern::Default, 4, false).is_none());
         let mut flagged = reply(0, 4, 2, vec![0xfe, 0, 0xff, 0]);
-        assert!(observation(&flagged, true, None, 4, false).is_some());
+        assert!(observation(&flagged, true, &Pattern::Default, 4, false).is_some());
         flagged.mark_all_integrity_failed();
-        assert!(observation(&flagged, true, None, 4, false).is_none());
+        assert!(observation(&flagged, true, &Pattern::Default, 4, false).is_none());
     }
 
     /// Builds a reply from `(flags, raw)` entries in wire order.
@@ -789,7 +830,7 @@ mod tests {
             observation(
                 &controlled_reply(count, padding, flags),
                 true,
-                None,
+                &Pattern::Default,
                 sent,
                 true,
             )
@@ -840,15 +881,28 @@ mod tests {
         // Neither an unsolicited control nor a missing acknowledgement can
         // relax the symmetric length check.
         let unsolicited = controlled_reply(0, None, 0);
-        assert!(observation(&unsolicited, true, None, sent, false).is_none());
-        assert!(observation(&reply(0, 0, 0, vec![0; 4]), true, None, sent, true).is_none());
+        assert!(observation(&unsolicited, true, &Pattern::Default, sent, false).is_none());
+        assert!(observation(
+            &reply(0, 0, 0, vec![0; 4]),
+            true,
+            &Pattern::Default,
+            sent,
+            true
+        )
+        .is_none());
     }
 
     #[test]
     fn reverse_only_intervals_are_retained_and_raise_alarms() {
         let start = Instant::now();
-        let mut ber =
-            BerCollector::new(None, true, 8, Duration::from_secs(1), start, [Some(1.0); 2]);
+        let mut ber = BerCollector::new(
+            Pattern::Default,
+            true,
+            8,
+            Duration::from_secs(1),
+            start,
+            [Some(1.0); 2],
+        );
         let result = Observation::Sample {
             forward: None,
             reverse: Some(Sample {
@@ -890,7 +944,7 @@ mod tests {
         };
         let other = RawTlv::new(TlvType::Location, vec![0; 4]);
         let run = |entries: Vec<(u8, RawTlv)>, integrity_ok: bool| {
-            observation(&ordered(entries), integrity_ok, None, 4, false)
+            observation(&ordered(entries), integrity_ok, &Pattern::Default, 4, false)
         };
         let (u, c, m) = (TlvFlags::U, TlvFlags::C, TlvFlags::M);
         for padding_first in [false, true] {
@@ -982,11 +1036,11 @@ mod tests {
         ber.value[8] = TlvFlags::M;
         for flags in [TlvFlags::M, TlvFlags::C, 0] {
             let list = ordered(vec![(flags, ber.clone()), (TlvFlags::U, pad.clone())]);
-            assert!(observation(&list, true, None, 4, false).is_none());
+            assert!(observation(&list, true, &Pattern::Default, 4, false).is_none());
         }
         ber.value.pop();
         let truncated = ordered(vec![(TlvFlags::C, ber), (TlvFlags::U, pad)]);
-        assert!(observation(&truncated, true, None, 4, false).is_none());
+        assert!(observation(&truncated, true, &Pattern::Default, 4, false).is_none());
 
         for (first, second, unsupported) in [
             (TlvFlags::M, TlvFlags::U, false),
@@ -996,7 +1050,7 @@ mod tests {
                 v[8] = first;
                 v.extend_from_slice(&[second, 245, 0, 0]);
             });
-            let result = observation(&list, true, None, 4, false);
+            let result = observation(&list, true, &Pattern::Default, 4, false);
             if unsupported {
                 assert!(matches!(result, Some(Observation::Unsupported)));
             } else {
@@ -1011,30 +1065,38 @@ mod tests {
         let default = edited_reply(|_| {});
         let other = edited_reply(|v| v[12..].copy_from_slice(&[1, 2, 3, 4]));
         for sent in [
-            None,
-            Some(RESIDUAL_BER_DEFAULT_PATTERN.as_slice()),
-            Some(&[1, 2, 3, 4]),
+            Pattern::Default,
+            Pattern::Explicit(RESIDUAL_BER_DEFAULT_PATTERN.into()),
+            Pattern::Explicit([1, 2, 3, 4].into()),
+            Pattern::Provisioned([1, 2, 3, 4].into()),
         ] {
             let accepts = |list| {
                 matches!(
-                    observation(list, true, sent, 4, false),
+                    observation(list, true, &sent, 4, false),
                     Some(Observation::Sample { .. })
                 )
             };
-            assert_eq!(accepts(&omitted), sent.is_none());
+            assert_eq!(accepts(&omitted), sent.wire().is_none());
             assert_eq!(
                 accepts(&default),
-                sent.is_none_or(|p| p == RESIDUAL_BER_DEFAULT_PATTERN)
+                sent.bytes() == RESIDUAL_BER_DEFAULT_PATTERN
             );
-            assert_eq!(accepts(&other), sent.is_some_and(|p| p == [1, 2, 3, 4]));
+            assert_eq!(accepts(&other), sent.bytes() == [1, 2, 3, 4]);
         }
-        assert!(observation(&reply(0, 0, 0, vec![]), true, None, 0, false).is_none());
+        assert!(observation(&reply(0, 0, 0, vec![]), true, &Pattern::Default, 0, false).is_none());
     }
 
     #[test]
     fn unsupported_is_recorded_once_and_stops_ber_requests() {
         let start = Instant::now();
-        let mut c = BerCollector::new(None, false, 2, Duration::from_secs(1), start, [None; 2]);
+        let mut c = BerCollector::new(
+            Pattern::Default,
+            false,
+            2,
+            Duration::from_secs(1),
+            start,
+            [None; 2],
+        );
         c.record(Observation::Unsupported, start);
         c.record(Observation::Unsupported, start);
         c.record(both(16, 1, Some(1), 0, 0), start);
@@ -1054,19 +1116,26 @@ mod tests {
     }
     #[test]
     fn padding_budget_preserves_whole_pattern_and_mandatory_fields() {
-        let mut tlvs = vec![
-            ResidualBerValue::request(RESIDUAL_BER_PATTERN_SUBTLV_TYPE, Some(&[1, 2, 3, 4, 5]))
-                .unwrap()
-                .to_raw()
-                .unwrap(),
-            ExtraPaddingTlv {
-                padding: [1, 2, 3, 4, 5].repeat(10),
-            }
-            .to_raw(),
-        ];
-        assert!(fit_padding(&mut tlvs, 80, 44).unwrap());
-        assert_eq!(tlvs[1].value.len(), 10);
-        assert!(fit_padding(&mut tlvs, 65, 44).is_err());
+        let bytes = [1, 2, 3, 4, 5];
+        for pattern in [
+            Pattern::Explicit(bytes.into()),
+            Pattern::Provisioned(bytes.into()),
+        ] {
+            let mut tlvs = vec![
+                ResidualBerValue::request(RESIDUAL_BER_PATTERN_SUBTLV_TYPE, pattern.wire())
+                    .unwrap()
+                    .to_raw()
+                    .unwrap(),
+                ExtraPaddingTlv {
+                    padding: bytes.repeat(10),
+                }
+                .to_raw(),
+            ];
+            let fixed = 44 + tlvs[0].wire_size() + crate::tlv::TLV_HEADER_SIZE;
+            assert!(fit_padding(&mut tlvs, fixed + 12, 44, &pattern).unwrap());
+            assert_eq!(tlvs[1].value, bytes.repeat(2));
+            assert!(fit_padding(&mut tlvs, fixed + 4, 44, &pattern).is_err());
+        }
     }
 
     #[test]
@@ -1106,7 +1175,7 @@ mod tests {
     fn unavailable_burst_keeps_count_without_inventing_a_clean_burst() {
         let list = reply(0, 2, 0, RESIDUAL_BER_DEFAULT_PATTERN.to_vec());
         assert!(matches!(
-            observation(&list, true, None, 4, false),
+            observation(&list, true, &Pattern::Default, 4, false),
             Some(Observation::Sample {
                 forward: Some(Sample {
                     errors: 2,
@@ -1118,7 +1187,7 @@ mod tests {
         ));
         let list = reply(0, 0, 0, RESIDUAL_BER_DEFAULT_PATTERN.to_vec());
         assert!(matches!(
-            observation(&list, true, None, 4, false),
+            observation(&list, true, &Pattern::Default, 4, false),
             Some(Observation::Sample {
                 forward: Some(Sample {
                     errors: 0,
@@ -1140,7 +1209,7 @@ mod tests {
             TlvFlags::U | TlvFlags::I,
         ] {
             let list = edited_reply(|value| value[8] = flags);
-            let result = observation(&list, true, None, 4, false);
+            let result = observation(&list, true, &Pattern::Default, 4, false);
             if flags == TlvFlags::U {
                 assert!(matches!(result, Some(Observation::Unsupported)));
             } else {
@@ -1148,10 +1217,10 @@ mod tests {
             }
         }
         let list = edited_reply(|value| value.extend_from_slice(&[0, 13, 0, 4, 255, 0, 255, 0]));
-        assert!(observation(&list, true, None, 4, false).is_none());
+        assert!(observation(&list, true, &Pattern::Default, 4, false).is_none());
         for flags in [0, TlvFlags::U] {
             let list = edited_reply(|value| value.extend_from_slice(&[flags, 245, 0, 0]));
-            let result = observation(&list, true, None, 4, false);
+            let result = observation(&list, true, &Pattern::Default, 4, false);
             if flags == TlvFlags::U {
                 assert!(matches!(result, Some(Observation::Unsupported)));
             } else {

@@ -3909,3 +3909,73 @@ fn reflector_ber_config_applies_interval_and_respects_tlv_ignore() {
     mixed.record_ber_request(true, None);
     assert_eq!(mixed.ber_summary().unwrap().interval_ms, 10_000.0);
 }
+
+#[test]
+fn provisioned_ber_follows_exact_session_across_expiry_and_omitted_type13() {
+    use clap::Parser;
+    let conf = Configuration::parse_from([
+        "test",
+        "--is-reflector",
+        "--local-addr",
+        "127.0.0.1",
+        "--ber-provisioned-pattern",
+        "aabbccdd",
+        "--session-admission",
+        "provisioned",
+        "--reflector-session",
+        "41,127.0.0.1:4000,127.0.0.1:862,ber=0102030405",
+        "--reflector-session",
+        "42,127.0.0.1:4000,127.0.0.1:862",
+    ]);
+    let shared = create_shared_state(&conf).unwrap();
+    let src = "127.0.0.1:4000".parse().unwrap();
+    let local = "127.0.0.1:862".parse().unwrap();
+    for stateful in [false, true] {
+        let ctx = ProcessingContext {
+            session_manager: Some(&shared.session_manager),
+            packet_local_addr: Some(local),
+            stateful_reflector: stateful,
+            ..test_ctx(0, 0)
+        };
+        for (ssid, pattern) in [
+            (41u16, &[1, 2, 3, 4, 5][..]),
+            (42, &[0xaa, 0xbb, 0xcc, 0xdd][..]),
+        ] {
+            let mut data = vec![0; UNAUTH_BASE_SIZE];
+            data[14..16].copy_from_slice(&ssid.to_be_bytes());
+            data.extend([128, 15, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0]);
+            let pad = pattern.repeat(2);
+            data.extend([128, 1, 0, pad.len() as u8]);
+            data.extend_from_slice(&pad);
+            *data.last_mut().unwrap() ^= 3;
+            let response = process_stamp_packet(&data, src, 64, false, &ctx).unwrap();
+            assert_eq!(
+                &response.data[44..56],
+                &[0, 15, 0, 8, 0, 0, 0, 2, 0, 0, 0, 2]
+            );
+            assert_eq!(&response.data[60..], pad);
+            let key = ctx.packet_session_key(&data, src, false).unwrap();
+            if stateful {
+                assert!(shared.session_manager.expire_session(key));
+            }
+            assert_eq!(shared.session_manager.session_count(), 0);
+            let (_, session, _) = process_session_packet_isolated(
+                &data,
+                src,
+                64,
+                false,
+                &ctx,
+                &shared.counters,
+                false,
+            )
+            .unwrap();
+            assert_eq!(session.ber_pattern.bytes(), pattern);
+            assert!(shared.session_manager.expire_session(key));
+            data[14..16].copy_from_slice(&43u16.to_be_bytes());
+            assert!(process_stamp_packet(&data, src, 64, false, &ctx).is_none());
+        }
+    }
+    let summary = shared.counters.ber_summary().unwrap();
+    assert_eq!(summary.forward.valid_samples, 4);
+    assert_eq!(summary.forward.bit_errors, 8);
+}

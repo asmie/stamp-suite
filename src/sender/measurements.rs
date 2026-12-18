@@ -555,7 +555,7 @@ impl Measurements {
             observation(
                 tlvs,
                 integrity_ok,
-                ber.sent_pattern.as_deref(),
+                &ber.pattern,
                 sent_padding,
                 ber.control_requested,
             )

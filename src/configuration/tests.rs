@@ -3476,3 +3476,76 @@ fn writable_config_file_warning_is_returned_for_logging_after_startup() {
         }
     }
 }
+
+#[test]
+fn provisioned_ber_pattern_cli_and_toml_validate_the_effective_pattern() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stamp.toml");
+    let args = ["test", "--config", path.to_str().unwrap()];
+    std::fs::write(
+        &path,
+        "ber = true\nber_provisioned_pattern = '0x123456789a'\nber_padding_size = 15\n",
+    )
+    .unwrap();
+    let conf = load_from_args(&args).unwrap();
+    let pattern = conf.sender_ber_pattern().unwrap();
+    assert_eq!(pattern.bytes(), [0x12, 0x34, 0x56, 0x78, 0x9a]);
+    assert!(pattern.wire().is_none());
+    let mut conflicting = args.to_vec();
+    conflicting.extend(["--ber-pattern", "0001020304"]);
+    assert!(load_from_args(&conflicting).is_err());
+    let mut invalid = conf;
+    invalid.ber_padding_size = 16;
+    assert!(invalid.validate().is_err());
+    invalid.ber_padding_size = 15;
+    invalid.ber = false;
+    assert!(invalid.validate().is_err());
+
+    let mut reflector = Configuration::parse_from([
+        "test",
+        "--is-reflector",
+        "--ber",
+        "--ber-provisioned-pattern",
+        "0102030405",
+    ]);
+    // The local sender's default padding size is irrelevant on the reflector.
+    assert!(reflector.validate().is_ok());
+    for bad in [
+        "",
+        "aa55",
+        "zzzzzzzz",
+        "123456789",
+        &"12".repeat(MAX_PADDING_BYTES + 1),
+    ] {
+        reflector.ber_provisioned_pattern = Some(bad.into());
+        assert!(reflector.validate().is_err());
+    }
+}
+
+#[test]
+fn per_session_ber_pattern_is_policy_not_part_of_the_identity() {
+    let identity = "42,[::1]:4000,[::1]:862,7";
+    let mut conf = Configuration::parse_from([
+        "test",
+        "--is-reflector",
+        "--local-addr",
+        "::",
+        "--session-admission",
+        "provisioned",
+        "--reflector-session",
+        &format!("{identity},ber=12345678"),
+    ]);
+    let key = identity.parse().unwrap();
+    assert!(conf.provisioned_sessions().unwrap().contains(&key));
+    assert_eq!(
+        conf.session_provisioning().unwrap().sessions[&key].bytes(),
+        [0x12, 0x34, 0x56, 0x78]
+    );
+    conf.reflector_sessions
+        .push(format!("{identity},ber=01020304"));
+    assert!(conf.validate().is_err());
+    for suffix in ["", "aa55", "gg112233", "11223344,ber=01020304"] {
+        conf.reflector_sessions = vec![format!("{identity},ber={suffix}")];
+        assert!(conf.validate().is_err());
+    }
+}

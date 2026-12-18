@@ -4,6 +4,7 @@ use clap::{Parser, ValueEnum};
 use thiserror::Error;
 
 use crate::{
+    ber::Pattern as BerPattern,
     cos_policy::{parse_destination_rule, CosAdmissionPolicy, DscpSet, EcnSet},
     tlv::LocationDisclosure,
 };
@@ -612,9 +613,10 @@ pub struct Configuration {
 
     /// Provision an exact session; repeat for each tuple/SSID/micro-session ID. SSID 0
     /// selects a base session without an explicit SSID. IPv6 uses brackets.
+    /// Append ,ber=HEX to override the local pattern when Type 13 is absent.
     #[clap(
         long = "reflector-session",
-        value_name = "SSID,SOURCE,DESTINATION[,MICRO_ID]",
+        value_name = "SSID,SOURCE,DESTINATION[,MICRO_ID][,ber=HEX]",
         help_heading = "Reflector",
         hide_short_help = true
     )]
@@ -1115,9 +1117,9 @@ pub struct Configuration {
     #[clap(long, default_value_t = TlvHmacMode::Auto, value_name = "MODE", help_heading = "Authentication", hide_short_help = true)]
     pub tlv_hmac: TlvHmacMode,
 
-    /// Bit pattern used to fill the Extra Padding TLV when `--ber` is set.
-    /// Hex string of at least four bytes (e.g. "ff00ff00" or "aa55aa55").
-    /// Defaults to 0xFF00FF00; omission uses no explicit pattern sub-TLV. Ignored unless `--ber` is set.
+    /// Bit pattern used to fill the Extra Padding TLV and advertised by the sender
+    /// in Type 13 with --ber (hex, at least four bytes).
+    /// Omit this option to use the provisioned pattern or the default FF00FF00.
     #[clap(
         long,
         value_name = "HEX",
@@ -1125,6 +1127,18 @@ pub struct Configuration {
         hide_short_help = true
     )]
     pub ber_pattern: Option<String>,
+
+    /// Shared BER pattern (hex, at least four bytes) when Type 13 is omitted.
+    /// Configure the same bytes at both endpoints. A sender requires --ber.
+    /// An explicit Type 13 in a request takes priority on the reflector.
+    #[clap(
+        long,
+        value_name = "HEX",
+        conflicts_with = "ber_pattern",
+        help_heading = "Bit Error Rate",
+        hide_short_help = true
+    )]
+    pub ber_provisioned_pattern: Option<String>,
 
     /// Padding length in bytes for the Extra Padding TLV that accompanies the
     /// BER TLVs. Ignored unless `--ber` is set.
@@ -1450,6 +1464,12 @@ impl Configuration {
     pub fn provisioned_sessions(
         &self,
     ) -> Result<std::collections::HashSet<SessionKey>, ConfigurationError> {
+        Ok(self.session_provisioning()?.sessions.into_keys().collect())
+    }
+
+    pub(crate) fn session_provisioning(
+        &self,
+    ) -> Result<crate::session::Provisioning, ConfigurationError> {
         if (!self.reflector_sessions.is_empty()
             || self.session_admission == SessionAdmission::Provisioned)
             && !self.is_reflector
@@ -1463,9 +1483,21 @@ impl Configuration {
                 "--reflector-session requires --session-admission provisioned",
             ));
         }
-        let mut keys = std::collections::HashSet::new();
+        let mut provisioned = crate::session::Provisioning::default();
+        if self.is_reflector {
+            provisioned.fallback = self.local_ber_pattern()?;
+        }
         for spec in &self.reflector_sessions {
-            let key: SessionKey = spec.parse().map_err(invalid)?;
+            let (identity, pattern) = match spec.split_once(",ber=") {
+                Some((identity, hex)) => (
+                    identity,
+                    BerPattern::Provisioned(
+                        checked_ber_pattern("--reflector-session ber", hex)?.into(),
+                    ),
+                ),
+                None => (spec.as_str(), provisioned.fallback.clone()),
+            };
+            let key: SessionKey = identity.parse().map_err(invalid)?;
             if key.local.is_ipv4() != self.local_addr.is_ipv4()
                 || (!self.local_addr.is_unspecified() && key.local.ip() != self.local_addr)
                 || key.local.port() != self.local_port
@@ -1475,11 +1507,11 @@ impl Configuration {
                     key.local
                 )));
             }
-            if !keys.insert(key) {
+            if provisioned.sessions.insert(key, pattern).is_some() {
                 return Err(invalid(format!("duplicate provisioned session: {key}")));
             }
         }
-        Ok(keys)
+        Ok(provisioned)
     }
 
     /// The local bind address, port and IPv6 scope.
@@ -1707,7 +1739,7 @@ impl Configuration {
         if self.reflector_shutdown_grace_ms > 60_000 {
             return Err(invalid("reflector_shutdown_grace_ms must not exceed 60000"));
         }
-        self.provisioned_sessions()?;
+        self.session_provisioning()?;
         // Surface a bad Location disclosure list at startup rather than
         // silently falling back to a default policy per packet.
         self.location_disclosure()?;
@@ -1797,6 +1829,42 @@ impl Configuration {
         Ok(())
     }
 
+    fn local_ber_pattern(&self) -> Result<BerPattern, ConfigurationError> {
+        let Some(hex) = &self.ber_provisioned_pattern else {
+            return Ok(BerPattern::Default);
+        };
+        if self.ber_pattern.is_some() {
+            return Err(invalid(
+                "ber_provisioned_pattern conflicts with ber_pattern",
+            ));
+        }
+        if !self.is_reflector && !self.ber {
+            return Err(invalid(
+                "--ber-provisioned-pattern requires --ber on the sender",
+            ));
+        }
+        Ok(BerPattern::Provisioned(
+            checked_ber_pattern("--ber-provisioned-pattern", hex)?.into(),
+        ))
+    }
+
+    pub(crate) fn sender_ber_pattern(&self) -> Result<BerPattern, ConfigurationError> {
+        let mut pattern = self.local_ber_pattern()?;
+        if self.ber {
+            if let Some(hex) = &self.ber_pattern {
+                pattern = BerPattern::Explicit(checked_ber_pattern("--ber-pattern", hex)?.into());
+            }
+            if self.ber_padding_size == 0
+                || !self.ber_padding_size.is_multiple_of(pattern.bytes().len())
+            {
+                return Err(invalid(
+                    "ber_padding_size must be positive and a multiple of the pattern length",
+                ));
+            }
+        }
+        Ok(pattern)
+    }
+
     /// Extra Padding and BER (padding sizes, pattern, intervals, thresholds).
     fn validate_padding(&self) -> Result<(), ConfigurationError> {
         // clap's `conflicts_with` covers the CLI; a config file can set both.
@@ -1835,25 +1903,10 @@ impl Configuration {
         if self.ber_omit_burst {
             return Err(invalid("ber_omit_burst is retired: remove --ber-omit-burst / ber_omit_burst; successor BER always carries the burst field"));
         }
+        if !self.is_reflector || self.ber_pattern.is_some() {
+            self.sender_ber_pattern()?;
+        }
         if self.ber {
-            let pattern =
-                crate::ber::parse_pattern(self.ber_pattern.as_deref().unwrap_or("ff00ff00"))
-                    .map_err(|e| invalid(format!("Invalid --ber-pattern: {e}")))?;
-            if pattern.len() < crate::tlv::RESIDUAL_BER_MIN_PATTERN_SIZE {
-                return Err(invalid("successor BER requires a pattern of at least four bytes; repeat a legacy pattern explicitly (for example aa55aa55)"));
-            }
-            if pattern.len()
-                > usize::from(u16::MAX)
-                    - crate::tlv::RESIDUAL_BER_FIXED_VALUE_SIZE
-                    - crate::tlv::TLV_HEADER_SIZE
-            {
-                return Err(invalid("BER pattern exceeds the combined TLV length field"));
-            }
-            if self.ber_padding_size == 0 || !self.ber_padding_size.is_multiple_of(pattern.len()) {
-                return Err(invalid(
-                    "ber_padding_size must be positive and a multiple of the pattern length",
-                ));
-            }
             if self.ber_interval == 0 || self.send_delay.duration().is_zero() {
                 return Err(invalid("BER requires positive ber_interval and send_delay"));
             }
@@ -2501,6 +2554,7 @@ impl Configuration {
             ber,
             zero_udp_checksum,
             ber_pattern,
+            ber_provisioned_pattern,
             ber_padding_size,
             ber_interval,
             ber_bit_threshold,
@@ -2633,6 +2687,7 @@ impl Configuration {
         merge!(ber);
         merge!(zero_udp_checksum);
         merge_opt!(ber_pattern);
+        merge_opt!(ber_provisioned_pattern);
         merge!(ber_padding_size);
         merge!(ber_interval);
         merge_opt!(ber_bit_threshold);
@@ -2699,6 +2754,22 @@ fn unspecified_like(addr: std::net::IpAddr) -> std::net::IpAddr {
         std::net::IpAddr::V4(_) => std::net::Ipv4Addr::UNSPECIFIED.into(),
         std::net::IpAddr::V6(_) => std::net::Ipv6Addr::UNSPECIFIED.into(),
     }
+}
+
+fn checked_ber_pattern(option: &str, hex: &str) -> Result<Vec<u8>, ConfigurationError> {
+    if hex.strip_prefix("0x").unwrap_or(hex).len() > 2 * MAX_PADDING_BYTES {
+        return Err(invalid(format!(
+            "{option} exceeds the maximum padding length"
+        )));
+    }
+    let bytes =
+        crate::ber::parse_pattern(hex).map_err(|e| invalid(format!("Invalid {option}: {e}")))?;
+    if bytes.len() < crate::tlv::RESIDUAL_BER_MIN_PATTERN_SIZE {
+        return Err(invalid(format!(
+            "{option} requires a pattern of at least four bytes"
+        )));
+    }
+    Ok(bytes)
 }
 
 fn invalid(msg: impl Into<String>) -> ConfigurationError {
@@ -2820,6 +2891,7 @@ pub struct FileConfiguration {
     pub ber: Option<bool>,
     pub zero_udp_checksum: Option<bool>,
     pub ber_pattern: Option<String>,
+    pub ber_provisioned_pattern: Option<String>,
     pub ber_padding_size: Option<usize>,
     pub ber_interval: Option<u32>,
     pub ber_bit_threshold: Option<f64>,
@@ -2953,6 +3025,7 @@ pub const CONFIG_JSON_SCHEMA: &str = r##"{
     "ber": { "type": "boolean" },
     "zero_udp_checksum": { "type": "boolean" },
     "ber_pattern": { "type": "string", "pattern": "^(0x)?([0-9a-fA-F]{2}){4,}$" },
+    "ber_provisioned_pattern": { "type": "string", "pattern": "^(0x)?([0-9a-fA-F]{2}){4,}$" },
     "ber_padding_size": { "type": "integer", "minimum": 0, "maximum": 65347 },
     "extra_padding": { "type": "integer", "minimum": 0, "maximum": 65347 },
     "ber_interval": { "type": "integer", "minimum": 1, "maximum": 4294967295 },

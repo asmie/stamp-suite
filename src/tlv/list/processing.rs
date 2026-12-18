@@ -1,6 +1,6 @@
 //! In-place reflector updates for `TlvList`.
 
-use crate::ber::{xor_popcount_and_max_burst, BerConformanceErrors, BerConformanceReason};
+use crate::ber::{xor_popcount_and_max_burst, BerConformanceErrors, BerConformanceReason, Pattern};
 use crate::tlv::core::{
     RawTlv, TlvFlags, TlvSpan, TlvType, ACCESS_REPORT_TLV_VALUE_SIZE, COS_TLV_VALUE_SIZE,
     DIRECT_MEASUREMENT_TLV_VALUE_SIZE, FOLLOW_UP_TELEMETRY_TLV_VALUE_SIZE,
@@ -11,8 +11,8 @@ use crate::tlv::{
     ClassOfServiceTlv, DestinationNodeAddressTlv, LocationDisclosure, LocationSubType,
     MicroSessionIdTlv, PacketAddressInfo, ReflectedControlTlv, ReturnPathAction, ReturnPathTlv,
     SegmentList, SyncSource, TimestampMethod, TlvConformanceErrors, TlvConformanceReason,
-    TlvFrames, TypedTlv, RESIDUAL_BER_DEFAULT_PATTERN, RESIDUAL_BER_FIXED_VALUE_SIZE,
-    RESIDUAL_BER_MIN_PATTERN_SIZE, RESIDUAL_BER_PATTERN_SUBTLV_TYPE,
+    TlvFrames, TypedTlv, RESIDUAL_BER_FIXED_VALUE_SIZE, RESIDUAL_BER_MIN_PATTERN_SIZE,
+    RESIDUAL_BER_PATTERN_SUBTLV_TYPE,
 };
 
 use super::TlvList;
@@ -691,7 +691,7 @@ impl TlvList {
     /// Validate BER before measuring or repairing padding (BPM BER-02 §§4, 5.3.2).
     /// Call only after HMAC admission, before other semantic TLV processing.
     pub fn process_ber(&mut self) -> BerConformanceErrors {
-        self.measure_ber().0
+        self.measure_ber(&Pattern::Default).0
     }
 
     pub(crate) fn has_ber(&self) -> bool {
@@ -699,7 +699,10 @@ impl TlvList {
     }
 
     /// Return the original forward result before reply padding can change.
-    pub(crate) fn measure_ber(&mut self) -> (BerConformanceErrors, Option<crate::ber::Sample>) {
+    pub(crate) fn measure_ber(
+        &mut self,
+        fallback: &Pattern,
+    ) -> (BerConformanceErrors, Option<crate::ber::Sample>) {
         let mut reasons = BerConformanceErrors::default();
         if !self.has_ber {
             return (reasons, None);
@@ -755,7 +758,7 @@ impl TlvList {
             return (reasons, None);
         }
         let (raw, pad) = ber_and_padding_mut(self.non_hmac_tlvs_mut(), ber, padding);
-        let pattern = pattern.map_or(&RESIDUAL_BER_DEFAULT_PATTERN[..], |r| &raw.value[r]);
+        let pattern = pattern.map_or_else(|| fallback.bytes(), |r| &raw.value[r]);
         if !pad.value.len().is_multiple_of(pattern.len()) {
             raw.set_conformant_reflected();
             reasons.insert(BerConformanceReason::PaddingMisaligned);
@@ -796,7 +799,7 @@ impl TlvList {
     /// patterns are usable. The caller decides whether the original request
     /// passed BER validation, independently of any Type 12 C flag.
     /// Returns whether the value fit exactly, or None for unusable metadata.
-    pub(crate) fn repair_reflected_padding(&mut self) -> Option<bool> {
+    pub(crate) fn repair_reflected_padding(&mut self, fallback: &Pattern) -> Option<bool> {
         let mut metadata = self
             .non_hmac_tlvs()
             .iter()
@@ -815,7 +818,7 @@ impl TlvList {
         if !pad.is_processable() {
             return None;
         }
-        let pattern = pattern.map_or(&RESIDUAL_BER_DEFAULT_PATTERN[..], |r| &raw.value[r]);
+        let pattern = pattern.map_or_else(|| fallback.bytes(), |r| &raw.value[r]);
         let remainder = pad.value.len() % pattern.len();
         pad.value.truncate(pad.value.len() - remainder);
         fill_with_pattern(&mut pad.value, pattern);
@@ -826,6 +829,14 @@ impl TlvList {
     /// resize, including omitted or empty padding, leaves them usable
     /// (draft-ietf-bpm-stamp-ber-02 §5.3.4).
     pub fn finish_ber_padding(&mut self, original_len: Option<usize>) -> BerConformanceErrors {
+        self.finish_ber_padding_with_pattern(original_len, &Pattern::Default)
+    }
+
+    pub(crate) fn finish_ber_padding_with_pattern(
+        &mut self,
+        original_len: Option<usize>,
+        fallback: &Pattern,
+    ) -> BerConformanceErrors {
         let mut reasons = BerConformanceErrors::default();
         let Some(ber) = self
             .non_hmac_tlvs()
@@ -850,7 +861,8 @@ impl TlvList {
         if original_len.is_none() {
             reasons.insert(BerConformanceReason::MissingPadding);
         } else {
-            let trimmed = padding_len.is_some() && self.repair_reflected_padding() == Some(false);
+            let trimmed =
+                padding_len.is_some() && self.repair_reflected_padding(fallback) == Some(false);
             if trimmed || (!controlled && original_len != padding_len) {
                 reasons.insert(BerConformanceReason::PaddingResized);
             }

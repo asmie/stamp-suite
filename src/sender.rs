@@ -62,8 +62,7 @@ use crate::{
         ReflectedControlTlv, ReflectedFixedHdrTlv, ReflectedIpv6ExtHdrTlv, ResidualBerValue,
         ReturnPathTlv, TimestampInfoTlv, TlvList, TlvType, TypedTlv, ACCESS_REPORT_TLV_VALUE_SIZE,
         DIRECT_MEASUREMENT_TLV_VALUE_SIZE, HMAC_TLV_VALUE_SIZE, IPV4_FIXED_HEADER_SIZE,
-        IPV6_FIXED_HEADER_SIZE, RESIDUAL_BER_DEFAULT_PATTERN, RESIDUAL_BER_PATTERN_SUBTLV_TYPE,
-        TLV_HEADER_SIZE,
+        IPV6_FIXED_HEADER_SIZE, RESIDUAL_BER_PATTERN_SUBTLV_TYPE, TLV_HEADER_SIZE,
     },
 };
 
@@ -250,7 +249,7 @@ pub fn fuzz_reply(
         measurements.sent(seq, probe, seq + 1);
     }
     let mut ber = BerCollector::new(
-        None,
+        crate::ber::Pattern::Default,
         true,
         64,
         Duration::from_secs(1),

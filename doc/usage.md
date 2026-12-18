@@ -679,6 +679,12 @@ without a micro ID matches only packets that carry no Micro-session ID TLV; it
 is not a wildcard. `--reflector-member-link-id` sets the reflector's own
 micro-session ID.
 
+For a session with its own [BER pattern](#residual-bit-error-rate), append
+`,ber=HEX` after the destination or the optional micro ID. For example,
+`43,192.0.2.10:4862,192.0.2.20:862,7,ber=0123456789` uses a five-byte
+pattern for micro ID 7. Two entries with the same identity and different
+patterns are duplicates and fail validation.
+
 An empty provisioned list denies all traffic. Startup fails on invalid or
 duplicate entries, entries that do not fit the bind address, and entries given
 in permissive mode. Per-SSID HMAC keys play no part in admission: installing a
@@ -1366,12 +1372,23 @@ logs one warning, turns BER off and keeps measuring delay and loss.
 A reflector with `--tlv-mode ignore` returns the sender's U flags unchanged,
 so it also turns BER off.
 
-The default padding pattern is `ff00ff00`, sent without a pattern sub-TLV.
-If you set `--ber-pattern` explicitly, even to `ff00ff00`, the peer must echo
-the pattern sub-TLV for either direction to contribute a BER sample.
-For a custom pattern, use `--ber-pattern aa55aa55 --ber-padding-size 64`. A
-pattern you set must be at least four bytes long, and the padding must hold a
-whole number of repetitions; a five-byte pattern works with a matching size.
+By default both endpoints use `ff00ff00` and omit Type 13. To advertise a
+custom pattern, use `--ber-pattern aa55aa55 --ber-padding-size 64` on the
+sender. The reflector gives Type 13 priority over local settings. The sender
+requires an exact echo of any advertised pattern, even `ff00ff00`, for
+either direction to contribute a BER sample.
+
+To omit Type 13 with a custom pattern, configure identical bytes at both
+endpoints using `--ber-provisioned-pattern` (TOML `ber_provisioned_pattern`).
+For example, add `--ber --ber-provisioned-pattern 0123456789 --ber-padding-size 60`
+to the sender and `--ber-provisioned-pattern 0123456789` to the reflector.
+The reflector uses a session's `,ber=HEX` override first, then its global
+pattern, then `ff00ff00`. The peers cannot negotiate or verify these settings.
+A mismatch can appear as bit errors or cause the reflector to reject
+misaligned padding.
+
+Choose only one pattern option. Patterns must be at least four bytes long,
+and the sender's padding must hold a whole number of repetitions.
 To keep an old two-byte pattern, write it out repeated. Remove
 `--ber-omit-burst` and `ber_omit_burst = true` from your setup: the burst field
 in the successor draft is fixed and cannot be omitted, so the old option now

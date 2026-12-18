@@ -1,3 +1,4 @@
+use crate::ber::Pattern;
 pub use crate::session_identity::{SessionAdmission, SessionKey};
 use crate::tlv::TimestampMethod;
 
@@ -55,6 +56,8 @@ const REPLAY_BITMAP_MASK: u32 = REPLAY_INITIALIZED - 1;
 pub struct Session {
     /// Unique identifier for this session.
     sess_id: u32,
+    /// Immutable across all queued copies and route retries.
+    pub(crate) ber_pattern: Pattern,
     /// Atomic counter for generating sequential packet numbers.
     curr_seq: AtomicU32,
     /// Total packets received in this session (for Direct Measurement TLV).
@@ -85,6 +88,7 @@ impl Session {
     pub fn new(id: u32) -> Session {
         Session {
             sess_id: id,
+            ber_pattern: Pattern::Default,
             curr_seq: AtomicU32::new(0),
             packets_received: AtomicU32::new(0),
             packets_transmitted: AtomicU32::new(0),
@@ -377,7 +381,7 @@ pub struct SessionManager {
     #[cfg(feature = "control")]
     inventory_enabled: AtomicBool,
     admission: SessionAdmission,
-    provisioned: HashSet<SessionKey>,
+    provisioned: Provisioning,
     /// Counter for generating unique session IDs.
     next_session_id: AtomicU32,
     /// Optional timeout after which inactive sessions may be cleaned up.
@@ -395,6 +399,20 @@ pub struct SessionManager {
     epoch: Instant,
 }
 
+/// Static session policy survives runtime session expiry. A permissive
+/// reflector uses the fallback for every dynamically learned identity.
+#[derive(Default)]
+pub(crate) struct Provisioning {
+    pub(crate) sessions: HashMap<SessionKey, Pattern>,
+    pub(crate) fallback: Pattern,
+}
+
+impl Provisioning {
+    fn pattern(&self, key: &SessionKey) -> &Pattern {
+        self.sessions.get(key).unwrap_or(&self.fallback)
+    }
+}
+
 /// One immutable provisioning decision, bound to its manager and full identity.
 /// Consuming it still checks the current cap/drain state under the table lock.
 /// It neither allocates nor pins a runtime session and is not an authentication
@@ -404,7 +422,11 @@ pub(crate) struct SessionAdmissionPermit<'a> {
     key: SessionKey,
 }
 
-impl SessionAdmissionPermit<'_> {
+impl<'a> SessionAdmissionPermit<'a> {
+    pub(crate) fn ber_pattern(&self) -> &'a Pattern {
+        self.manager.provisioned.pattern(&self.key)
+    }
+
     pub(crate) fn acquire(self) -> Option<Arc<Session>> {
         self.manager.get_or_create_admitted(self.key)
     }
@@ -431,6 +453,27 @@ impl SessionManager {
         admission: SessionAdmission,
         provisioned: HashSet<SessionKey>,
     ) -> Self {
+        let sessions = provisioned
+            .into_iter()
+            .map(|key| (key, Pattern::Default))
+            .collect();
+        Self::with_provisioning(
+            session_timeout,
+            max_sessions,
+            admission,
+            Provisioning {
+                sessions,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub(crate) fn with_provisioning(
+        session_timeout: Option<Duration>,
+        max_sessions: Option<usize>,
+        admission: SessionAdmission,
+        provisioned: Provisioning,
+    ) -> Self {
         SessionManager {
             #[cfg(test)]
             admission_checks: AtomicUsize::new(0),
@@ -456,7 +499,8 @@ impl SessionManager {
     pub fn admits(&self, key: &SessionKey) -> bool {
         #[cfg(test)]
         self.admission_checks.fetch_add(1, Ordering::Relaxed);
-        self.admission == SessionAdmission::Permissive || self.provisioned.contains(key)
+        self.admission == SessionAdmission::Permissive
+            || self.provisioned.sessions.contains_key(key)
     }
 
     /// Check immutable provisioning once without touching the runtime table.
@@ -471,7 +515,7 @@ impl SessionManager {
     }
 
     pub fn provisioned_count(&self) -> usize {
-        self.provisioned.len()
+        self.provisioned.sessions.len()
     }
 
     /// Expire exactly one matching runtime entry, refusing an ambiguous client.
@@ -649,7 +693,10 @@ impl SessionManager {
                 #[cfg(feature = "control")]
                 let inventory_id = self.insert_inventory_entry(client)?;
                 let session_id = self.next_session_id.fetch_add(1, Ordering::Relaxed);
-                let session = Arc::new(Session::new(session_id));
+                let session = Arc::new(Session {
+                    ber_pattern: self.provisioned.pattern(&client).clone(),
+                    ..Session::new(session_id)
+                });
                 vacant.insert(SessionEntry {
                     session: Arc::clone(&session),
                     last_active: AtomicU64::new(self.now_ns()),

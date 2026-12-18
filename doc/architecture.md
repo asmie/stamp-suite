@@ -741,8 +741,10 @@ request whose remaining copies were cancelled.
 
 Outer Type 15 carries the error count and maximum burst in
 eight fixed bytes, followed by an optional pattern sub-TLV (Type 13).
-Without the sub-TLV the pattern is `ff00ff00`. An explicit pattern must be at
-least four bytes. The reflector checks the padding it received,
+Type 13 takes priority over the session pattern, the reflector-wide pattern
+and finally `ff00ff00`. A provisioned session keeps its pattern across queued
+replies and MTU retries. Patterns must be at least four bytes long.
+The reflector checks the padding it received,
 reports the forward errors, and repairs the padding for the reverse
 measurement. Missing, empty, duplicate or misaligned request padding, duplicate
 BER TLVs and duplicate patterns get C on the BER TLV. A short outer value

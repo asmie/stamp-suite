@@ -74,7 +74,7 @@ pub fn create_shared_state(
     };
 
     let provisioned = conf
-        .provisioned_sessions()
+        .session_provisioning()
         .map_err(crate::StartupError::config)?;
     let hmac_keys = conf.key_source().load_key_set()?;
 
@@ -101,7 +101,7 @@ pub fn create_shared_state(
     }
     Ok(ReceiverSharedState {
         counters: Arc::new(counters),
-        session_manager: Arc::new(SessionManager::with_admission(
+        session_manager: Arc::new(SessionManager::with_provisioning(
             session_timeout,
             max_sessions,
             conf.session_admission,

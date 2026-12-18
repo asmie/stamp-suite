@@ -576,6 +576,7 @@ fn process_stamp_packet_inner(
     // base-field/framing admission have passed. Complete frames still receive
     // the ordinary semantic and integrity-error handling after this boundary.
     let mut ctx = ctx.clone();
+    let mut standalone_pattern = None;
     let acquired_session = if tracking.is_some() || ctx.stateful_reflector {
         match admission {
             Some(permit) => Some(permit.acquire()?),
@@ -584,6 +585,7 @@ fn process_stamp_packet_inner(
     } else {
         // Standalone stateless processing checks provisioning without creating
         // runtime state, preserving the public processing API's behavior.
+        standalone_pattern = admission.as_ref().map(|permit| permit.ber_pattern());
         None
     };
     if let Some((counters, drop_replayed)) = tracking {
@@ -635,6 +637,11 @@ fn process_stamp_packet_inner(
     };
     let ctx = &ctx;
     let counters = tracking.map(|(counters, _)| counters);
+    let ber = acquired_session
+        .as_ref()
+        .map(|session| &session.ber_pattern)
+        .or(standalone_pattern)
+        .map(|pattern| BerContext { pattern, counters });
     if !has_tlvs && ctx.tlv_mode == TlvHandlingMode::Echo {
         if let Some(counters) = counters {
             counters.record_ber_request(false, None);
@@ -657,7 +664,7 @@ fn process_stamp_packet_inner(
                     tlv_hmac_key,
                     verify_tlv_hmac,
                     ctx,
-                    counters,
+                    ber,
                 ))
             } else {
                 // The symmetric no-TLV path has no Destination Node Address
@@ -693,7 +700,7 @@ fn process_stamp_packet_inner(
                     tlv_hmac_key,
                     verify_tlv_hmac,
                     ctx,
-                    counters,
+                    ber,
                 ))
             } else {
                 Some(StampResponse::new(assemble_unauth_answer_symmetric(
@@ -843,6 +850,7 @@ fn apply_semantic_tlv_processing(
     ctx: &ProcessingContext,
     tlv_hmac_key: Option<&HmacKey>,
     base_bytes: &[u8],
+    pattern: &crate::ber::Pattern,
 ) -> Option<SemanticResult> {
     let mut tlv_conformance = crate::tlv::TlvConformanceErrors::default();
     let mut generated_reply_controls = false;
@@ -1189,7 +1197,7 @@ fn apply_semantic_tlv_processing(
                     tlv_conformance.insert(crate::tlv::TlvConformanceReason::Type12DurationLimit);
                 }
 
-                ber_conformance = tlvs.finish_ber_padding(ber_padding_len);
+                ber_conformance = tlvs.finish_ber_padding_with_pattern(ber_padding_len, pattern);
                 if ber_conformance.contains(crate::ber::BerConformanceReason::PaddingResized) {
                     // The exact target would have ended in an incomplete pattern.
                     non_conformant = true;

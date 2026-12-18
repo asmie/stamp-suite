@@ -332,6 +332,7 @@ impl Transmission {
                     cap,
                     self.response.reflected_control.is_some(),
                     &mut ber_conformance,
+                    &self.session.ber_pattern,
                 )?;
                 if tlv_conformance.has_header_reasons() {
                     let mut pos = base;
