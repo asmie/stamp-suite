@@ -71,6 +71,7 @@ instead of being ignored.
 {
   "version": "1.1.0",
   "uptime_seconds": 12345,
+  "ber": null,
   "draining": false,
   "sessions": 17,
   "session_admission": "provisioned",
@@ -123,8 +124,14 @@ instead of being ignored.
 }
 ```
 
-`session_admission` is `permissive` or `provisioned`. All counters are totals
-since startup.
+`session_admission` is `permissive` or `provisioned`. The `counters` object
+holds totals since startup.
+
+The top-level `ber` field contains [forward receive statistics](measurements.md#reading-reflector-ber-counters)
+across sessions. It includes `measurement_point`, `expect_ber`, `interval_ms`,
+`requests_received`, `forward`, `intervals` and `intervals_omitted`. It is
+`null` when TLVs are ignored or a mixed reflector has received no Type 15
+requests. A dedicated `--ber` reflector starts with zero counts.
 
 `counters.ber_conformance` has one counter for each reason the reflector
 itself sets the C flag in a BER TLV. A counter goes up by one for each reply

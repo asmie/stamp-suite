@@ -411,6 +411,7 @@ fn test_stats_json_none_fields() {
 #[test]
 fn test_reflector_stats_text() {
     let stats = ReflectorStats {
+        ber: None,
         total_packets_received: 100,
         total_packets_reflected: 98,
         total_packets_dropped: 2,
@@ -433,6 +434,7 @@ fn test_reflector_stats_text() {
 #[test]
 fn test_reflector_stats_json() {
     let stats = ReflectorStats {
+        ber: None,
         total_packets_received: 100,
         total_packets_reflected: 98,
         total_packets_dropped: 2,
@@ -448,6 +450,7 @@ fn test_reflector_stats_json() {
 #[test]
 fn test_reflector_stats_csv() {
     let stats = ReflectorStats {
+        ber: None,
         total_packets_received: 100,
         total_packets_reflected: 98,
         total_packets_dropped: 2,
@@ -458,6 +461,31 @@ fn test_reflector_stats_csv() {
         sessions: vec![],
     };
     check_reflector_render(&stats, OutputFormat::Csv);
+}
+
+#[test]
+fn reflector_ber_shutdown_reports_include_exclusion_only_intervals() {
+    let counters = crate::receiver::ReflectorCounters::new();
+    counters.record_ber_request(true, None);
+    let mut stats = build_reflector_stats(1, 0, 0, vec![], 0, 0.1);
+    stats.ber = counters.ber_summary();
+    let render = |format| {
+        let mut bytes = vec![];
+        stats.write_report(&mut bytes, format).unwrap();
+        String::from_utf8(bytes).unwrap()
+    };
+    let text = render(OutputFormat::Text);
+    assert!(text.contains("measurement_point=session_reflector"));
+    assert!(text.contains("valid_samples=0 excluded_samples=1"));
+    assert!(text.contains("BER=n/a packet_error_ratio=n/a"));
+    assert!(!text.contains("Reverse"));
+    let json: serde_json::Value = serde_json::from_str(&render(OutputFormat::Json)).unwrap();
+    let csv = csv_report(&render(OutputFormat::Csv));
+    let ber: serde_json::Value = serde_json::from_str(&csv["ber"]).unwrap();
+    assert_eq!(ber, json["ber"]);
+    assert_eq!(ber["requests_received"], 1);
+    assert_eq!(ber["intervals"][0]["forward"]["excluded_samples"], 1);
+    assert!(ber["forward"]["bit_error_ratio"].is_null());
 }
 
 #[test]
@@ -878,6 +906,7 @@ fn check_reflector_render(stats: &ReflectorStats, format: OutputFormat) {
         }
         OutputFormat::Csv => {
             let cells = csv_report(&text);
+            assert_eq!(cells.contains_key("ber"), stats.ber.is_some());
             assert_eq!(
                 cells["total_received"],
                 stats.total_packets_received.to_string()

@@ -235,6 +235,7 @@ fn exercise(format: &str, log_format: &str, periodic: bool, quiet: bool) {
                 .all(|v| v["type"] == "interim"));
             let reflected: serde_json::Value = serde_json::from_str(&reflector_stdout).unwrap();
             assert!(reflected["total_packets_reflected"].as_u64().unwrap() >= 4);
+            check_reflector_ber(&reflected["ber"]);
         } else {
             let mut lines = stdout.lines();
             let header = lines.next().unwrap();
@@ -264,14 +265,23 @@ fn exercise(format: &str, log_format: &str, periodic: bool, quiet: bool) {
             assert_eq!(reflected.len(), 2);
             assert_eq!(
                 reflected[0],
-                "total_received,total_reflected,total_dropped,active_sessions,uptime_seconds,reply_queue_rejected,queued_replies_cancelled"
+                "total_received,total_reflected,total_dropped,active_sessions,uptime_seconds,reply_queue_rejected,queued_replies_cancelled,ber"
             );
-            assert_eq!(reflected[1].split(',').count(), 7);
-            assert!(reflected[1]
-                .split(',')
-                .all(|cell| cell.parse::<f64>().is_ok()));
+            let cells = csv_cells(reflected[1]);
+            assert_eq!(cells.len(), 8);
+            assert!(cells[..7].iter().all(|cell| cell.parse::<f64>().is_ok()));
+            check_reflector_ber(&serde_json::from_str(&cells[7]).unwrap());
         }
     }
+}
+
+fn check_reflector_ber(ber: &serde_json::Value) {
+    // The readiness probe has no BER metadata.
+    assert_eq!(ber["measurement_point"], "session_reflector");
+    assert_eq!(ber["requests_received"], 3);
+    assert_eq!(ber["forward"]["valid_samples"], 3);
+    assert_eq!(ber["forward"]["excluded_samples"], 0);
+    assert_eq!(ber["forward"]["padding_bits"], 3 * 64 * 8);
 }
 
 #[test]

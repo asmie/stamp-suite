@@ -289,6 +289,42 @@ For example, one probe with 16 padding bytes and three valid replies with
 8 padding bytes and distinct reflector sequences contributes 128 forward
 bits and 192 reverse bits. The top-level RTT count increases by one.
 
+### Reading reflector BER counters
+
+The reflector reports one `ber` object across all sessions with
+`measurement_point` set to `session_reflector`. Read it from
+[`GET /v1/status`](control-plane.md#status) or the shutdown report.
+The totals and each interval contain `requests_received` and a `forward`
+summary. One admitted request contributes one receipt and either one
+`valid_samples` or one `excluded_samples` entry.
+
+By default, the reflector tracks only requests containing Type 15. Use
+`--ber` on a dedicated BER reflector to set `expect_ber` and include
+requests missing that TLV as exclusions. This includes ordinary STAMP
+probes, so leave this option off on a mixed deployment. With
+`--tlv-mode ignore`, the reflector performs no BER measurements.
+
+Base authentication, session admission, framing policy and configured
+replay drops precede BER accounting. An admitted request with failed TLV
+integrity, malformed BER metadata, an unknown BER child, or missing or
+unusable padding contributes an exclusion. So does a Type 12 limit that
+sets BER C during request processing.
+
+The reflector uses the original padding length and counts errors before
+repair. Only valid samples contribute to bit, packet and burst statistics.
+Reply suppression, additional copies, send-time MTU changes and failed
+sends leave the receive counts unchanged. For example, a 16-byte request
+followed by three replies with four padding bytes each contributes 128
+forward bits at the reflector. The sender can measure 96 reverse bits
+when the copies have distinct reflector sequences.
+
+Intervals start at reflector startup and use the local monotonic clock.
+They last `--ber-interval` times `--send-delay` (ten seconds by default).
+Configure the expected probe spacing on the reflector. Each endpoint
+numbers intervals from its own start time, so matching indexes alone do
+not identify the same time window. The [history limit](statistics.md#memory-and-ber-history)
+applies independently at each endpoint.
+
 ### Reading sender BER counters
 
 The `ber` object identifies its `measurement_point` as `session_sender`.

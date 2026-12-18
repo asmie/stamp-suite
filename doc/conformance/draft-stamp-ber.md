@@ -10,15 +10,18 @@ Summary: 54 clauses: 49 Compliant, 4 Partial, 0 Gap, 1 N-A, 0 Excluded.
 The baseline remains revision 01 during the migration. The codepoints,
 reflector checks for short patterns and empty request padding, sender
 checks for U and explicit pattern echoes, Type 12 handling at both
-endpoints and sender sample accounting follow
+endpoints and sample accounting follow
 [revision 02 §§4, 5.1, 5.3.2, 5.3.4, 6.2 and 9](https://www.ietf.org/archive/id/draft-ietf-bpm-stamp-ber-02.txt).
 The retired outer Types 240–243 get U. A TLV's length never selects a format.
 See the [migration guide](../ber-migration.md).
 
 The [sender counters](../measurements.md#reading-sender-ber-counters)
-describe replies received at the Session-Sender. Revision 02 §6.2 also
-requires forward receive counters at the Session-Reflector. That reporting
-remains outstanding and cannot be inferred from sender observations.
+describe replies received at the Session-Sender. The
+[reflector counters](../measurements.md#reading-reflector-ber-counters)
+report forward receipts at the Session-Reflector across sessions. Each
+report identifies its own measurement point. Use `--ber` on a dedicated
+reflector to count requests missing Type 15. The live wire peer verifies
+both configurations, including TLV integrity exclusions and base rejection.
 
 The [independent BER wire peer](../../scripts/interop_ber.py) imports no crate
 code and implements both roles with the Python standard library. Its 60 cases
@@ -84,12 +87,12 @@ structural length bounds.
 | ber-6.1-size | Configure aligned padding size. | MUST | Sender | Compliant | `src/configuration.rs` (`--ber-padding-size`); the peer uses 60 bytes for four- and five-byte patterns. Wire test: `scripts/interop_ber.py::sender_case`. |
 | ber-6.1-pattern | Configure a variable pattern of at least four bytes. | MUST | Sender | Compliant | `src/configuration.rs` (`--ber-pattern`); explicit-5, and short-pattern rejection. Wire test: `scripts/interop_ber.py::sender_case`. |
 | ber-6.1-transmit | Configure transmit interval. | MUST | Sender | Compliant | `src/configuration.rs` (`--send-delay`); the peer runs the sender with `--send-delay 100`. Wire test: `scripts/interop_ber.py::sender_case`. |
-| ber-6.1-computation | Configure computation interval as a transmit-interval multiple. | MUST | Sender | Compliant | `src/ber.rs::directional_intervals_ratios_and_threshold_crossings`; the peer checks interval totals with `--ber-interval 1`. Wire test: `scripts/interop_ber.py::sender_case`. |
-| ber-6.2-forward-packets | Report received packets per forward interval. | MUST | Sender | Compliant | The sender distinguishes accepted forward results from excluded attempts. Test: `src/sender/run/admission_tests.rs::type12_ber_retains_original_size_after_an_unusable_first_copy`. Wire test: `scripts/interop_ber.py::sender_case`. |
-| ber-6.2-forward-errored | Report forward packets with nonzero count. | MUST | Sender | Compliant | Expected: 3 (baseline), 2 (gates), 0 (U fallback). Unusable replies add no sample. Wire test: `scripts/interop_ber.py::sender_case`. |
-| ber-6.2-forward-bits | Report total forward padding bits. | MUST | Sender | Compliant | Expected: samples × 60 × 8. Symmetric replies with a changed padding size or duplicate metadata add no sample. For Type 12, tests `src/ber.rs::type12_checks_each_direction_against_its_own_padding` and `src/sender/run/admission_tests.rs::type12_ber_retains_original_size_after_an_unusable_first_copy` check the transmitted size. Wire test: `scripts/interop_ber.py::sender_case`. |
-| ber-6.2-forward-errors | Report forward bit error total. | MUST | Sender | Compliant | Expected: 12 (baseline), 6 (gates, including a count-only sample with an unavailable burst). Wire test: `scripts/interop_ber.py::sender_case`. |
-| ber-6.2-forward-burst | Report maximum and average forward burst. | MUST | Sender | Compliant | The peer expects maximum and average 4 and checks burst sample counts; `src/ber.rs::unavailable_burst_keeps_count_without_inventing_a_clean_burst`. Wire test: `scripts/interop_ber.py::sender_case`. Test: `src/ber.rs::directional_intervals_ratios_and_threshold_crossings` checks unequal burst samples and their average. |
+| ber-6.1-computation | Configure computation interval as a transmit-interval multiple. | MUST | Both | Compliant | Tests: `src/ber.rs::directional_intervals_ratios_and_threshold_crossings`, `src/receiver/tests.rs::reflector_ber_config_applies_interval_and_respects_tlv_ignore`. Wire test: `scripts/interop_ber.py::sender_case`. |
+| ber-6.2-forward-packets | Report received packets per forward interval. | MUST | Both | Compliant | The reflector counts each request once before reply transmission. Tests: `src/receiver/tests.rs::reflector_ber_counts_original_padding_once_before_type12_transmission`, `src/ber/reflector.rs::reflector_intervals_keep_exclusions_and_valid_denominators`, `src/control/tests.rs::status_distinguishes_forward_requests_from_successful_replies`, `src/stats/tests.rs::reflector_ber_shutdown_reports_include_exclusion_only_intervals`. The sender tracks results from admitted replies. Test: `src/sender/run/admission_tests.rs::type12_ber_retains_original_size_after_an_unusable_first_copy`. Wire tests: `scripts/interop_ber.py::reflector_case`, `scripts/interop_ber.py::sender_case`. |
+| ber-6.2-forward-errored | Report forward packets with nonzero count. | MUST | Both | Compliant | Expected: 3 (baseline), 2 (gates), 0 (U fallback). Unusable replies add no sample. Wire tests: `scripts/interop_ber.py::sender_case`, `scripts/interop_ber.py::reflector_case`. |
+| ber-6.2-forward-bits | Report total forward padding bits. | MUST | Both | Compliant | Expected: samples × 60 × 8. Symmetric replies with a changed padding size or duplicate metadata add no sample. For Type 12, tests `src/ber.rs::type12_checks_each_direction_against_its_own_padding` and `src/sender/run/admission_tests.rs::type12_ber_retains_original_size_after_an_unusable_first_copy` check the transmitted size. Wire tests: `scripts/interop_ber.py::sender_case`, `scripts/interop_ber.py::reflector_case`. |
+| ber-6.2-forward-errors | Report forward bit error total. | MUST | Both | Compliant | Expected: 12 (baseline), 6 (gates, including a count-only sample with an unavailable burst). Wire tests: `scripts/interop_ber.py::sender_case`, `scripts/interop_ber.py::reflector_case`. |
+| ber-6.2-forward-burst | Report maximum and average forward burst. | MUST | Both | Compliant | The peer expects maximum and average 4 and checks burst sample counts; `src/ber.rs::unavailable_burst_keeps_count_without_inventing_a_clean_burst`. Wire tests: `scripts/interop_ber.py::sender_case`, `scripts/interop_ber.py::reflector_case`. Test: `src/ber.rs::directional_intervals_ratios_and_threshold_crossings` checks unequal burst samples and their average. |
 | ber-6.2-reverse-packets | Report received packets per reverse interval. | MUST | Sender | Compliant | The live peer checks receipts, valid samples, exclusions and packet error ratios. Wire test: `scripts/interop_ber.py::sender_case`. Tests: `tests/ber_measurement_test.rs::base_only_reply_is_received_but_excluded_from_both_ber_directions` and `src/ber.rs::exclusions_keep_intervals_without_diluting_rates_or_resetting_alarms`. |
 | ber-6.2-reverse-errored | Report reverse packets with padding errors. | MUST | Sender | Compliant | Expected: 3 (baseline), 1 (gates), 0 (U fallback). Wire test: `scripts/interop_ber.py::sender_case`. |
 | ber-6.2-reverse-bits | Report total reverse padding bits. | MUST | Sender | Compliant | The peer checks the total and per-interval sums for both patterns. Tests `src/sender/run/admission_tests.rs::type12_ber_counts_one_forward_and_unique_reverse_sequences` and `src/ber.rs::reverse_only_intervals_are_retained_and_raise_alarms` cover distinct reflector sequences and reverse-only intervals. Wire test: `scripts/interop_ber.py::sender_case`. |

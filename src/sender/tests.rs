@@ -2837,6 +2837,7 @@ fn test_access_report_loopback_acked_on_first_reply() {
         None,
         false,
         &ctx,
+        None,
     );
 
     // --- Sender side: process the reflected reply exactly as the send
@@ -3261,6 +3262,7 @@ async fn ack_nth_then_watch_for_more(
                 None,
                 false,
                 &ctx,
+                None,
             );
             let _ = socket.send_to(&response.data, src).await;
 

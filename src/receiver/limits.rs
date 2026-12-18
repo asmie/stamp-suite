@@ -33,10 +33,19 @@ pub struct ReflectorCounters {
     tlv_conformance: [AtomicU64; crate::tlv::TlvConformanceReason::ALL.len()],
     /// Successful reflected datagrams per locally generated BER C condition.
     ber_conformance: [AtomicU64; crate::ber::BerConformanceReason::ALL.len()],
+    /// False on a mixed reflector. Plain STAMP then bypasses the BER lock.
+    expect_ber: bool,
+    ber: std::sync::Mutex<crate::ber::ReflectorCollector>,
 }
 
 impl ReflectorCounters {
+    pub(super) const DEFAULT_BER_INTERVAL: Duration = Duration::from_secs(10);
+
     pub fn new() -> Self {
+        Self::with_ber(Instant::now(), Self::DEFAULT_BER_INTERVAL, false)
+    }
+
+    pub(super) fn with_ber(start: Instant, interval: Duration, expect_ber: bool) -> Self {
         ReflectorCounters {
             #[cfg(feature = "metrics")]
             metrics_enabled: false,
@@ -50,7 +59,29 @@ impl ReflectorCounters {
             packets_reordered: AtomicU64::new(0),
             tlv_conformance: std::array::from_fn(|_| AtomicU64::new(0)),
             ber_conformance: std::array::from_fn(|_| AtomicU64::new(0)),
+            expect_ber,
+            ber: std::sync::Mutex::new(crate::ber::ReflectorCollector::new(
+                start, interval, expect_ber,
+            )),
         }
+    }
+
+    /// Record one admitted request, independently of any outgoing copies.
+    pub(crate) fn record_ber_request(&self, has_ber: bool, sample: Option<crate::ber::Sample>) {
+        if has_ber || self.expect_ber {
+            self.ber
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record(sample, Instant::now());
+        }
+    }
+
+    /// Forward results for this reflector, across sessions and both backends.
+    pub fn ber_summary(&self) -> Option<crate::ber::ReflectorBerSummary> {
+        self.ber
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot(Instant::now())
     }
 
     pub(super) fn record_received(&self) {

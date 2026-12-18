@@ -794,29 +794,8 @@ impl StatsSnapshot {
                     ber.intervals_omitted, ber.alarms_omitted
                 )?;
             }
-            let ratio =
-                |value: Option<f64>| value.map_or_else(|| "n/a".into(), |v| format!("{v:.6e}"));
-            for (name, stats) in [("Forward", &ber.forward), ("Reverse", &ber.reverse)] {
-                writeln!(
-                    out,
-                    "{prefix}  {name}: packets={} valid_samples={} excluded_samples={} \
-                     errored={} bits={} errors={} BER={} packet_error_ratio={} \
-                     burst max={} avg={} samples={}",
-                    stats.packets_received,
-                    stats.valid_samples,
-                    stats.excluded_samples,
-                    stats.packets_with_errors,
-                    stats.padding_bits,
-                    stats.bit_errors,
-                    ratio(stats.bit_error_ratio),
-                    ratio(stats.packet_error_ratio),
-                    stats
-                        .max_burst_bits
-                        .map_or_else(|| "n/a".into(), |v| v.to_string()),
-                    fmt_opt(stats.average_max_burst_bits),
-                    stats.burst_samples
-                )?;
-            }
+            write_ber_direction(out, prefix, "Forward", &ber.forward)?;
+            write_ber_direction(out, prefix, "Reverse", &ber.reverse)?;
             for interval in &ber.intervals {
                 writeln!(
                     out,
@@ -938,6 +917,34 @@ impl StatsSnapshot {
     }
 }
 
+fn write_ber_direction(
+    out: &mut impl Write,
+    prefix: &str,
+    name: &str,
+    stats: &crate::ber::DirectionSummary,
+) -> io::Result<()> {
+    let ratio = |value: Option<f64>| value.map_or_else(|| "n/a".into(), |v| format!("{v:.6e}"));
+    writeln!(
+        out,
+        "{prefix}  {name}: packets={} valid_samples={} excluded_samples={} \
+         errored={} bits={} errors={} BER={} packet_error_ratio={} \
+         burst max={} avg={} samples={}",
+        stats.packets_received,
+        stats.valid_samples,
+        stats.excluded_samples,
+        stats.packets_with_errors,
+        stats.padding_bits,
+        stats.bit_errors,
+        ratio(stats.bit_error_ratio),
+        ratio(stats.packet_error_ratio),
+        stats
+            .max_burst_bits
+            .map_or_else(|| "n/a".into(), |v| v.to_string()),
+        fmt_opt(stats.average_max_burst_bits),
+        stats.burst_samples
+    )
+}
+
 fn fmt_opt(v: Option<f64>) -> String {
     v.map_or_else(String::new, |x| format!("{:.3}", x))
 }
@@ -969,6 +976,8 @@ pub struct ReflectorStats {
     pub active_sessions: usize,
     pub uptime_seconds: f64,
     pub sessions: Vec<ClientSessionStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ber: Option<crate::ber::ReflectorBerSummary>,
 }
 
 impl ReflectorStats {
@@ -1002,6 +1011,19 @@ impl ReflectorStats {
             self.queued_replies_cancelled
         )?;
         writeln!(out, "Active sessions: {}", self.active_sessions)?;
+        if let Some(ber) = &self.ber {
+            writeln!(
+                out,
+                "BER: measurement_point={} interval={}ms expect_ber={} requests_received={} intervals_omitted={}",
+                ber.measurement_point, ber.interval_ms, ber.expect_ber, ber.requests_received, ber.intervals_omitted
+            )?;
+            write_ber_direction(out, "", "Forward", &ber.forward)?;
+            for interval in &ber.intervals {
+                write!(out, "  BER interval: ")?;
+                serde_json::to_writer(&mut *out, interval)?;
+                writeln!(out)?;
+            }
+        }
         if !self.sessions.is_empty() {
             writeln!(out, "Sessions:")?;
             for s in &self.sessions {
@@ -1028,8 +1050,9 @@ impl ReflectorStats {
     }
 
     fn write_csv(&self, out: &mut impl Write) -> io::Result<()> {
-        writeln!(out,"total_received,total_reflected,total_dropped,active_sessions,uptime_seconds,reply_queue_rejected,queued_replies_cancelled")?;
-        writeln!(
+        let suffix = if self.ber.is_some() { ",ber" } else { "" };
+        writeln!(out,"total_received,total_reflected,total_dropped,active_sessions,uptime_seconds,reply_queue_rejected,queued_replies_cancelled{suffix}")?;
+        write!(
             out,
             "{},{},{},{},{:.1},{},{}",
             self.total_packets_received,
@@ -1040,7 +1063,14 @@ impl ReflectorStats {
             self.reply_queue_rejected,
             self.queued_replies_cancelled,
         )?;
-        Ok(())
+        if let Some(ber) = &self.ber {
+            write!(
+                out,
+                ",\"{}\"",
+                serde_json::to_string(ber)?.replace('"', "\"\"")
+            )?;
+        }
+        writeln!(out)
     }
 }
 
@@ -1073,6 +1103,7 @@ pub(crate) fn build_reflector_stats(
         active_sessions,
         uptime_seconds,
         sessions,
+        ber: None,
     }
 }
 

@@ -256,14 +256,36 @@ def launched(command, directory, result):
             result['stdout'], result['stderr'] = out.read(), err.read()
 
 
+def verify_reflector_summary(ber, mode, dedicated):
+    # 17 Type 15 requests. Dedicated runs also include the warmup and the
+    # retired format. Only TLV HMAC failures make it past base admission.
+    received = 17 + int(mode != 'open') + 2 * int(dedicated)
+    require(ber['measurement_point'] == 'session_reflector', 'wrong reflector measurement point')
+    require(ber['expect_ber'] == dedicated, 'wrong BER monitoring mode')
+    require(ber['requests_received'] == received, 'wrong BER request count')
+    require(sum(w['requests_received'] for w in ber['intervals']) == received,
+            'wrong interval request count')
+    # Two 64-byte default patterns and two 60-byte explicit patterns.
+    expected = dict(valid_samples=4, excluded_samples=received - 4, padding_bits=1984,
+                    bit_errors=12, packets_with_errors=3, burst_samples=4)
+    for metric, value in expected.items():
+        require(ber['forward'][metric] == value, f'wrong reflector {metric}')
+        require(sum(w['forward'][metric] for w in ber['intervals']) == value,
+                f'wrong reflector interval {metric}')
+    for metric, value in dict(bit_error_ratio=12 / 1984, packet_error_ratio=.75,
+                             max_burst_bits=4, average_max_burst_bits=3).items():
+        require(ber['forward'][metric] == value, f'wrong reflector {metric}')
+
+
 def reflector_case(binary, ip, mode, stateful, vectors, result):
     with tempfile.TemporaryDirectory(prefix='stamp-ber-wire-') as temporary:
         directory = Path(temporary)
         command = [str(binary), '--is-reflector', '--local-addr', ip, '--local-port', '0',
-                   '--hwtstamp', 'off', '--log-format', 'json', '--auth-mode', 'A' if mode == 'auth' else 'O']
+                   '--hwtstamp', 'off', '--log-format', 'json', '--output-format', 'json',
+                   '--auth-mode', 'A' if mode == 'auth' else 'O']
         command += key_args(directory, mode)
         if stateful:
-            command += ['--stateful-reflector']
+            command += ['--stateful-reflector', '--ber']
         if mode != 'open':
             command += ['--verify-tlv-hmac']
         with launched(command, directory, result) as (process, _, err):
@@ -313,6 +335,9 @@ def reflector_case(binary, ip, mode, stateful, vectors, result):
                             result['wire'].append(dict(direction='timeout', expected='invalid base HMAC'))
                         else:
                             raise WireError('invalid base HMAC was accepted')
+        require(result['returncode'] == 0, 'reflector failed at shutdown')
+        result['summary'] = json.loads(result['stdout'])
+        verify_reflector_summary(result['summary']['ber'], mode, stateful)
 
 
 def verify_sender_request(packet, mode, pattern, padding_size, expect_ber=True, explicit=False):

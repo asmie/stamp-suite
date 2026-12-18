@@ -3,7 +3,10 @@
 //! Intervals use monotonic receive time and a fixed multiple of the
 //! configured transmit interval.
 mod diagnostics;
+mod reflector;
 pub use diagnostics::{BerConformanceErrors, BerConformanceReason};
+pub(crate) use reflector::ReflectorCollector;
+pub use reflector::{ReflectorBerSummary, ReflectorInterval};
 
 use std::{
     collections::VecDeque,
@@ -36,6 +39,16 @@ pub(crate) struct Sample {
     bits: u64,
     errors: u32,
     burst: Option<u32>,
+}
+
+impl Sample {
+    pub(crate) fn measured(padding_bytes: usize, errors: u32, burst: u32) -> Self {
+        Self {
+            bits: padding_bytes as u64 * 8,
+            errors,
+            burst: Some(burst),
+        }
+    }
 }
 
 /// Each direction can contribute independently for a Type 12 reply.
@@ -157,11 +170,7 @@ pub(crate) fn observation(
     // A missing or empty Type 12 padding value carries no reverse sample.
     let reverse = (!padding.is_empty()).then(|| {
         let (errors, burst) = xor_popcount_and_max_burst(padding, pattern);
-        Sample {
-            bits: padding.len() as u64 * 8,
-            errors,
-            burst: Some(burst),
-        }
+        Sample::measured(padding.len(), errors, burst)
     });
     Some(Observation::Sample { forward, reverse })
 }

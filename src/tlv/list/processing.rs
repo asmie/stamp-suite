@@ -691,14 +691,24 @@ impl TlvList {
     /// Validate BER before measuring or repairing padding (BPM BER-02 §§4, 5.3.2).
     /// Call only after HMAC admission, before other semantic TLV processing.
     pub fn process_ber(&mut self) -> BerConformanceErrors {
+        self.measure_ber().0
+    }
+
+    pub(crate) fn has_ber(&self) -> bool {
+        self.has_ber
+    }
+
+    /// Return the original forward result before reply padding can change.
+    pub(crate) fn measure_ber(&mut self) -> (BerConformanceErrors, Option<crate::ber::Sample>) {
         let mut reasons = BerConformanceErrors::default();
         if !self.has_ber {
-            return reasons;
+            return (reasons, None);
         }
         let mut ber = None;
         let mut padding = None;
         let mut pattern = None;
         let mut stopped = false;
+        let mut unknown_child = false;
         // The non-HMAC prefix retains encounter order, including padding that
         // followed the HMAC on the wire. The HMAC itself is signed separately.
         for (i, tlv) in self.non_hmac_tlvs_mut().iter_mut().enumerate() {
@@ -713,7 +723,7 @@ impl TlvList {
                     }
                     if tlv.is_processable() {
                         ber.get_or_insert(i);
-                        match validate_ber_children(tlv, &mut reasons) {
+                        match validate_ber_children(tlv, &mut reasons, &mut unknown_child) {
                             Ok(range) => pattern = range,
                             Err(()) => stopped = true,
                         }
@@ -732,30 +742,34 @@ impl TlvList {
         }
         let Some(ber) = ber else {
             // No admitted BER owner, e.g. after an earlier malformed TLV.
-            return BerConformanceErrors::default();
+            return (BerConformanceErrors::default(), None);
         };
         let Some(padding) = padding.filter(|_| reasons.is_empty()) else {
             if padding.is_none() {
                 reasons.insert(BerConformanceReason::MissingPadding);
             }
             self.mark_ber_tlvs_nonconformant();
-            return reasons;
+            return (reasons, None);
         };
         if stopped || !self.non_hmac_tlvs()[padding].is_processable() {
-            return reasons;
+            return (reasons, None);
         }
         let (raw, pad) = ber_and_padding_mut(self.non_hmac_tlvs_mut(), ber, padding);
         let pattern = pattern.map_or(&RESIDUAL_BER_DEFAULT_PATTERN[..], |r| &raw.value[r]);
         if !pad.value.len().is_multiple_of(pattern.len()) {
             raw.set_conformant_reflected();
             reasons.insert(BerConformanceReason::PaddingMisaligned);
-            return reasons;
+            return (reasons, None);
         }
         let (count, burst) = xor_popcount_and_max_burst(&pad.value, pattern);
         fill_with_pattern(&mut pad.value, pattern);
         raw.value[..4].copy_from_slice(&count.to_be_bytes());
         raw.value[4..8].copy_from_slice(&burst.to_be_bytes());
-        reasons
+        // Unknown children are echoed with U. Preserve the existing wire
+        // repair, but exclude the measurement from the local data model.
+        let sample =
+            (!unknown_child).then(|| crate::ber::Sample::measured(pad.value.len(), count, burst));
+        (reasons, sample)
     }
 
     /// Add locally generated Type 12 padding, including an empty TLV when
@@ -1375,6 +1389,7 @@ fn log_reflected_hdr_selector_no_match_once() {
 fn validate_ber_children(
     raw: &mut RawTlv,
     reasons: &mut BerConformanceErrors,
+    unknown_child: &mut bool,
 ) -> Result<Option<std::ops::Range<usize>>, ()> {
     if raw.value.len() < RESIDUAL_BER_FIXED_VALUE_SIZE {
         raw.set_conformant_reflected();
@@ -1410,6 +1425,8 @@ fn validate_ber_children(
                 reasons.insert(BerConformanceReason::ShortPattern);
                 return Err(());
             }
+        } else {
+            *unknown_child = true;
         }
         raw.value[offset] = ber_sub_tlv_flags(&raw.value, offset);
         offset = sub.end();

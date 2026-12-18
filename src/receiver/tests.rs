@@ -780,6 +780,7 @@ fn reflect_unauth_tlvs(tlvs: &[u8], ctx: &ProcessingContext) -> Vec<u8> {
         None,
         false,
         ctx,
+        None,
     );
     response.data[UNAUTH_BASE_SIZE..].to_vec()
 }
@@ -1219,6 +1220,7 @@ fn test_assemble_unauth_with_tlvs_ignore_mode() {
         None,
         false,
         &test_ctx(0, 0),
+        None,
     );
 
     // TLVs are copied unprocessed, flags included (RFC 8972 §4).
@@ -1255,6 +1257,7 @@ fn test_assemble_unauth_with_tlvs_echo_mode() {
         None,
         false,
         &test_ctx(0, 0),
+        None,
     );
 
     // Response should include echoed TLV
@@ -1290,6 +1293,7 @@ fn test_assemble_unauth_with_tlvs_does_not_truncate_oversized_response() {
         None,
         false,
         &test_ctx(0, 0),
+        None,
     );
 
     assert!(response.data.len() > 1_500);
@@ -1326,6 +1330,7 @@ fn test_assemble_unauth_with_tlvs_marks_unknown() {
         None,
         false,
         &test_ctx(0, 0),
+        None,
     );
 
     // Check U-flag is set (0x80, the most significant flags bit, RFC 8972 §4)
@@ -1367,6 +1372,7 @@ fn test_assemble_auth_with_tlvs_ignore_mode() {
         None,
         false,
         &test_ctx(0, 0),
+        None,
     );
 
     // TLVs are copied unprocessed, flags included (RFC 8972 §4).
@@ -1406,6 +1412,7 @@ fn test_assemble_auth_with_tlvs_echo_mode() {
         None,
         false,
         &test_ctx(0, 0),
+        None,
     );
 
     // Response should include echoed TLV
@@ -1445,6 +1452,7 @@ fn test_assemble_auth_with_tlvs_does_not_truncate_oversized_response() {
         Some(&key),
         false,
         &test_ctx(0, 0),
+        None,
     );
 
     assert!(response.data.len() > 1_500);
@@ -1487,6 +1495,7 @@ fn test_zero_trailer_reply_preserves_symmetric_size_unauth() {
         None,
         false,
         &test_ctx(0, 0),
+        None,
     );
 
     assert_eq!(
@@ -1531,6 +1540,7 @@ fn test_zero_trailer_reply_preserves_symmetric_size_auth() {
         None,
         false,
         &test_ctx(0, 0),
+        None,
     );
 
     assert_eq!(
@@ -1587,6 +1597,7 @@ fn test_nonaligned_garbage_trailer_preserves_size_unauth() {
         None,
         false,
         &test_ctx(0, 0),
+        None,
     );
 
     assert_eq!(
@@ -1625,6 +1636,7 @@ fn test_stateless_vs_stateful_follow_up_telemetry_reply() {
             None,
             false,
             ctx,
+            None,
         )
     };
 
@@ -1678,6 +1690,7 @@ fn keyed_open_reply(tail: &[u8], always_sign: bool) -> Vec<u8> {
         Some(&key),
         true,
         &ctx,
+        None,
     )
     .data
 }
@@ -1815,6 +1828,7 @@ fn test_assemble_auth_with_tlvs_adds_hmac_even_when_request_has_none() {
         Some(&tlv_key),
         false,
         &test_ctx(0, 0),
+        None,
     );
 
     // 112 base + (4 header + 4 CoS value) + (4 header + 16 HMAC value)
@@ -1864,6 +1878,7 @@ fn auth_reply_with_only_extra_padding_is_not_signed_unless_asked() {
             Some(&tlv_key),
             true,
             &test_ctx(0, 0),
+            None,
         );
         assert_eq!(response.data.len(), original_data.len());
         let reply = TlvList::parse(&response.data[112..]).unwrap();
@@ -2003,6 +2018,7 @@ fn test_assemble_unauth_with_tlvs_hmac_failure_preserves_original() {
         Some(&key2), // Wrong key for verification
         true,        // Verify HMAC (will fail)
         &test_ctx(0, 0),
+        None,
     );
 
     // Response should include TLVs
@@ -2082,6 +2098,7 @@ fn test_assemble_unauth_marks_only_semantically_processed_tlvs() {
             None,
             false,
             &test_ctx(0, 0),
+            None,
         );
         assert_eq!(response.tlv_processed, processed, "{mode:?}");
         assert!(!response.tlv_hmac_generated);
@@ -2131,6 +2148,7 @@ fn test_assemble_unauth_with_tlvs_hmac_success_regenerates() {
         Some(&key), // Correct key for verification
         true,       // Verify HMAC (will succeed)
         &test_ctx(0, 0),
+        None,
     );
 
     // Response should include TLVs
@@ -2193,6 +2211,7 @@ fn test_assemble_unauth_with_malformed_tlv_sets_mflag() {
         None,
         false,
         &test_ctx(0, 0),
+        None,
     );
 
     // Response should include base + malformed TLV (header + truncated value)
@@ -2246,6 +2265,7 @@ fn test_assemble_unauth_with_malformed_tlv_no_hmac_regen() {
         Some(&key),
         false,
         &test_ctx(0, 0),
+        None,
     );
 
     // Response should only have the malformed TLV, no HMAC TLV added
@@ -2300,6 +2320,7 @@ fn test_assemble_unauth_with_cos_tlv_updates_dscp_ecn() {
         None,
         false,
         &test_ctx(received_dscp, received_ecn),
+        None,
     );
 
     // Response should include base + CoS TLV
@@ -2366,6 +2387,7 @@ fn test_assemble_auth_with_cos_tlv_updates_dscp_ecn() {
         None,
         false,
         &test_ctx(received_dscp, received_ecn),
+        None,
     );
 
     // Response should include base + CoS TLV
@@ -2640,6 +2662,7 @@ fn test_set_cos_policy_rejected_unauth() {
         None,
         false,
         &test_ctx(0, 0),
+        None,
     );
 
     // Verify RPD (value byte 1, bits 1:0) is initially 0
@@ -2686,6 +2709,7 @@ fn test_set_cos_policy_rejected_auth() {
         None,
         false,
         &test_ctx(0, 0),
+        None,
     );
 
     // Verify RPD (value byte 1, bits 1:0) is initially 0
@@ -2791,6 +2815,7 @@ fn test_unauth_dest_node_addr_match() {
         None,
         false,
         &ctx,
+        None,
     );
 
     // Check TLV is echoed without U-flag (flags byte at offset 44 = 0x00)
@@ -2832,6 +2857,7 @@ fn test_unauth_dest_node_addr_mismatch() {
         None,
         false,
         &ctx,
+        None,
     );
 
     // Check TLV is echoed WITH U-flag set (flags byte bit 7)
@@ -2982,6 +3008,7 @@ fn test_unauth_return_path_suppress() {
         None,
         false,
         &ctx,
+        None,
     );
 
     assert_eq!(response.return_path_action, ReturnPathAction::SuppressReply);
@@ -3022,6 +3049,7 @@ fn test_unauth_return_path_alternate_addr() {
         None,
         false,
         &ctx,
+        None,
     );
 
     assert_eq!(
@@ -3067,6 +3095,7 @@ fn test_unauth_return_path_alternate_addr_denied_by_default() {
         None,
         false,
         &ctx,
+        None,
     );
 
     // No redirection: reply goes to the packet source (Normal).
@@ -3125,6 +3154,7 @@ fn test_cos_policy_evaluated_against_alternate_return_address() {
         None,
         false,
         &ctx,
+        None,
     );
 
     assert_eq!(
@@ -3155,6 +3185,7 @@ fn test_cos_policy_evaluated_against_alternate_return_address() {
         None,
         false,
         &ctx,
+        None,
     );
     assert_eq!(response.return_path_action, ReturnPathAction::Normal);
     assert_eq!(response.cos_request, Some((46, 0)));
@@ -3191,6 +3222,7 @@ fn test_unauth_return_path_sr_unsupported() {
         None,
         false,
         &ctx,
+        None,
     );
 
     assert_eq!(response.return_path_action, ReturnPathAction::UnsupportedSr);
@@ -3277,6 +3309,7 @@ fn test_unauth_with_micro_session_id_fills_reflector_id() {
         None,
         false,
         &ctx,
+        None,
     );
 
     // Should not suppress reply
@@ -3328,6 +3361,7 @@ fn test_unauth_micro_session_id_without_member_link_reports_zero() {
             None,
             false,
             &ctx,
+            None,
         );
         assert!(!matches!(
             response.return_path_action,
@@ -3375,6 +3409,7 @@ fn test_unauth_with_micro_session_id_mismatch_discards() {
         None,
         false,
         &ctx,
+        None,
     );
 
     // Should suppress reply (discard) due to reflector ID mismatch
@@ -3418,6 +3453,7 @@ fn test_auth_with_micro_session_id_fills_reflector_id() {
         None,
         false,
         &ctx,
+        None,
     );
 
     assert!(!matches!(
@@ -3467,6 +3503,7 @@ fn test_auth_with_micro_session_id_mismatch_discards() {
         None,
         false,
         &ctx,
+        None,
     );
 
     assert!(matches!(
@@ -3766,4 +3803,109 @@ fn burst_duration_limit_boundaries_and_overflow() {
     assert!(burst_exceeds_duration(u16::MAX, u32::MAX, 281_466_386));
     assert!(!burst_exceeds_duration(u16::MAX, u32::MAX, 281_466_387));
     assert!(!burst_exceeds_duration(u16::MAX, u32::MAX, u32::MAX));
+}
+
+#[test]
+fn reflector_ber_counts_original_padding_once_before_type12_transmission() {
+    let manager = Arc::new(SessionManager::new(None, Some(1)));
+    let counters = ReflectorCounters::new();
+    let ctx = ProcessingContext {
+        session_manager: Some(&manager),
+        packet_local_addr: Some("127.0.0.1:862".parse().unwrap()),
+        reflected_control_max_count: 3,
+        reflected_control_min_interval_ns: 0,
+        reflected_control_max_rate: u64::MAX,
+        ..test_ctx(0, 0)
+    };
+    let process = |seq: u32, copies: u8| {
+        let mut packet = vec![0; UNAUTH_BASE_SIZE];
+        packet[..4].copy_from_slice(&seq.to_be_bytes());
+        packet.extend([128, 12, 0, 12, 0, 80, 0, copies, 0, 15, 66, 64, 0, 0, 0, 0]);
+        packet.extend([128, 15, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0]);
+        packet.extend([128, 1, 0, 16]);
+        packet.extend([0; 16]);
+        process_session_packet_isolated(
+            &packet,
+            "127.0.0.1:4000".parse().unwrap(),
+            64,
+            false,
+            &ctx,
+            &counters,
+            false,
+        )
+        .unwrap()
+        .0
+    };
+    let response = process(1, 3);
+    assert_eq!(response.data.len(), 80);
+    assert_eq!(response.reflected_control.unwrap().extra_copies, 2);
+    let summary = counters.ber_summary().unwrap();
+    assert_eq!(summary.requests_received, 1);
+    assert_eq!(summary.forward.padding_bits, 128);
+    assert_eq!(summary.forward.bit_errors, 64);
+    assert_eq!(summary.forward.max_burst_bits, Some(8));
+    // Administrative Type 12 C is known before transmission. No successful
+    // send is needed for either the receipt or the exclusion.
+    let limited = process(2, 4);
+    assert!(limited
+        .ber_conformance
+        .contains(crate::ber::BerConformanceReason::Type12Nonconformant));
+    let summary = counters.ber_summary().unwrap();
+    assert_eq!(summary.requests_received, 2);
+    assert_eq!(summary.forward.excluded_samples, 1);
+    assert_eq!(summary.forward.valid_samples, 1);
+    assert_eq!(summary.forward.padding_bits, 128);
+    assert!(counters
+        .ber_conformance_counts()
+        .values()
+        .all(|&count| count == 0));
+}
+
+#[test]
+fn reflector_ber_config_applies_interval_and_respects_tlv_ignore() {
+    use clap::Parser;
+    let mut conf = Configuration::parse_from([
+        "test",
+        "--is-reflector",
+        "--ber",
+        "--send-delay",
+        "250us",
+        "--ber-interval",
+        "3",
+    ]);
+    let counters = create_shared_state(&conf).unwrap().counters;
+    assert_eq!(counters.ber_summary().unwrap().interval_ms, 0.75);
+    counters.record_ber_request(false, None);
+    assert_eq!(counters.ber_summary().unwrap().forward.excluded_samples, 1);
+
+    conf.tlv_mode = TlvHandlingMode::Ignore;
+    let ignored = create_shared_state(&conf).unwrap().counters;
+    let manager = Arc::new(SessionManager::new(None, Some(1)));
+    let ctx = ProcessingContext {
+        session_manager: Some(&manager),
+        packet_local_addr: Some("127.0.0.1:862".parse().unwrap()),
+        tlv_mode: TlvHandlingMode::Ignore,
+        ..test_ctx(0, 0)
+    };
+    let mut packet = vec![0; UNAUTH_BASE_SIZE];
+    packet.extend([128, 15, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert!(process_session_packet_isolated(
+        &packet,
+        "127.0.0.1:4000".parse().unwrap(),
+        64,
+        false,
+        &ctx,
+        &ignored,
+        false
+    )
+    .is_some());
+    assert!(ignored.ber_summary().is_none());
+
+    conf.tlv_mode = TlvHandlingMode::Echo;
+    conf.ber_interval = 0;
+    assert!(create_shared_state(&conf).is_err());
+    conf.ber = false;
+    let mixed = create_shared_state(&conf).unwrap().counters;
+    mixed.record_ber_request(true, None);
+    assert_eq!(mixed.ber_summary().unwrap().interval_ms, 10_000.0);
 }

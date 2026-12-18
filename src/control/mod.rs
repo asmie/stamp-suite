@@ -89,6 +89,7 @@ async fn get_status(State(s): State<ControlState>) -> Json<serde_json::Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "uptime_seconds": s.start_time.elapsed().as_secs(),
         "draining": s.session_manager.is_draining(),
+        "ber": s.counters.ber_summary(),
         "sessions": s.session_manager.session_count(),
         "session_admission": s.session_manager.admission(),
         "provisioned_sessions": s.session_manager.provisioned_count(),

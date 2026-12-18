@@ -108,7 +108,7 @@ promise for the CLI, the configuration or the wire format.
 | `net_scope.rs` | Interface zones for IPv6 link-local endpoints. |
 | `hwtstamp.rs` | Kernel and NIC timestamping with per-packet provenance. |
 | `stats.rs`, `stats/` | Statistics collection and text/JSON/CSV output; `stats/quantiles.rs` holds the fixed-memory quantiles and `stats/clock_quality.rs` the declared clock quality. |
-| `ber.rs`, `ber/diagnostics.rs` | Residual bit error measurement and the nine fixed reasons for BER C flags the reflector sets. |
+| `ber.rs`, `ber/reflector.rs`, `ber/diagnostics.rs` | Residual bit error measurements at both endpoints and the ten fixed reasons for BER C flags the reflector sets. |
 | `log_throttle.rs` | Throttled logging for events a remote peer can trigger on every packet. |
 
 ### Monitoring and control (optional features)
@@ -761,6 +761,12 @@ direction to count. A nonzero count with a zero burst still contributes
 to bit and packet error statistics. The burst measurement is unavailable.
 Legacy Types 240–243 get U, and `--ber-omit-burst` is a migration error. See
 [migration and peer compatibility](ber-migration.md).
+
+The reflector passes the original padding error count and burst to one
+bounded collector shared across sessions. It records each request before
+queueing a transmission. The control API and shutdown report snapshot the
+collector under a mutex and serialize after releasing it. Ordinary probes
+on a mixed reflector bypass the lock. See [reflector counters](measurements.md#reading-reflector-ber-counters).
 
 After reply admission, the sender uses the probe history to recover the
 original padding size and record the first valid forward BER result. For

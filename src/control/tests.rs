@@ -280,6 +280,27 @@ async fn status_reports_uptime_and_counters() {
 }
 
 #[tokio::test]
+async fn status_distinguishes_forward_requests_from_successful_replies() {
+    let state = test_state();
+    let app = router(state.clone()).unwrap();
+    assert!(get_json(&app, "/v1/status").await["ber"].is_null());
+    state
+        .counters
+        .record_ber_request(true, Some(crate::ber::Sample::measured(8, 2, 1)));
+    state.counters.record_ber_request(true, None);
+    state.counters.record_ber_request(false, None);
+    let status = get_json(&app, "/v1/status").await;
+    let ber = &status["ber"];
+    assert_eq!(ber["measurement_point"], "session_reflector");
+    assert_eq!(ber["requests_received"], 2);
+    assert_eq!(ber["forward"]["valid_samples"], 1);
+    assert_eq!(ber["forward"]["excluded_samples"], 1);
+    assert_eq!(ber["forward"]["padding_bits"], 64);
+    assert_eq!(ber["forward"]["bit_error_ratio"], 2.0 / 64.0);
+    assert_eq!(status["counters"]["packets_reflected"], 0);
+}
+
+#[tokio::test]
 async fn sessions_lists_and_expires() {
     let state = test_state();
     let addr: std::net::SocketAddr = "10.0.0.1:5000".parse().unwrap();

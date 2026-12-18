@@ -1078,7 +1078,8 @@ pub struct Configuration {
     /// Enable Residual BER in Padding with the draft-ietf-bpm-stamp-ber-02 codepoints.
     /// Uses outer Type 15 and optional pattern sub-TLV Type 13.
     /// Upgrade both peers together. Experimental outer Types 240–243 are retired.
-    /// Sender-side only; the reflector measures and repairs Extra Padding.
+    /// Reflectors measure Type 15 automatically. Set this on a dedicated BER
+    /// reflector to count requests missing Type 15 as exclusions too.
     #[clap(long, help_heading = "Bit Error Rate", hide_short_help = true)]
     pub ber: bool,
 
@@ -1136,6 +1137,7 @@ pub struct Configuration {
     pub ber_padding_size: usize,
 
     /// BER computation interval in multiples of --send-delay (must be positive).
+    /// On a reflector, set --send-delay to the expected probe interval.
     #[clap(
         long,
         default_value_t = 10,

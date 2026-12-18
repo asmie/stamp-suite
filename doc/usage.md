@@ -1396,6 +1396,27 @@ See [measurement semantics](measurements.md#integrity-and-ber)
 and [migration details](ber-migration.md). Upgrade both endpoints when
 moving from 1.0.x or 1.1.x.
 
+### Reflector BER reporting
+
+The reflector automatically reports forward results for Type 15 requests.
+For a dedicated BER endpoint that expects a probe every 100 ms and reports
+one-second intervals, run
+
+```sh
+stamp-suite --is-reflector --ber --send-delay 100 --ber-interval 10 --output-format json
+```
+
+With `--ber`, a request missing Type 15 counts as an exclusion. Omit
+`--ber` on a mixed reflector so ordinary STAMP requests stay outside
+the measurement. Mixed reflectors with a zero timing setting use the
+default ten-second interval. The `--tlv-mode ignore` setting disables
+BER processing in both cases.
+
+Read [reflector BER counters](measurements.md#reading-reflector-ber-counters)
+in the control API or the shutdown report. When available, the report adds
+a `ber` object to JSON and a final `ber` column containing quoted JSON to
+CSV. Without BER data, the original seven-column CSV format is unchanged.
+
 ### Zero-checksum BER transmission
 
 On Linux, an IPv4 sender can use `--zero-udp-checksum` (TOML

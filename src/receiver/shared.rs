@@ -78,8 +78,23 @@ pub fn create_shared_state(
         .map_err(crate::StartupError::config)?;
     let hmac_keys = conf.key_source().load_key_set()?;
 
+    let start_time = Instant::now();
+    let mut interval = conf.send_delay.duration() * conf.ber_interval;
+    if interval.is_zero() {
+        if conf.ber {
+            return Err(crate::StartupError::config(
+                "BER requires positive ber_interval and send_delay",
+            ));
+        }
+        // Mixed reflectors historically accepted zero sender timing settings.
+        interval = ReflectorCounters::DEFAULT_BER_INTERVAL;
+    }
     #[allow(unused_mut)]
-    let mut counters = ReflectorCounters::new();
+    let mut counters = ReflectorCounters::with_ber(
+        start_time,
+        interval,
+        conf.ber && conf.tlv_mode == TlvHandlingMode::Echo,
+    );
     #[cfg(feature = "metrics")]
     {
         counters.metrics_enabled = conf.metrics;
@@ -92,7 +107,7 @@ pub fn create_shared_state(
             conf.session_admission,
             provisioned,
         )),
-        start_time: Instant::now(),
+        start_time,
         rate_limiter,
         hmac_keys: Arc::new(std::sync::RwLock::new(hmac_keys)),
         caps: Arc::new(RuntimeCaps::from_conf(conf)),
@@ -118,6 +133,7 @@ pub(crate) fn print_reflector_stats(
     );
     stats.reply_queue_rejected = counters.reply_queue_rejected.load(Ordering::Relaxed);
     stats.queued_replies_cancelled = counters.queued_replies_cancelled.load(Ordering::Relaxed);
+    stats.ber = counters.ber_summary();
     if let Err(error) = stats.write_report(&mut std::io::stdout().lock(), output_format) {
         log::error!("Cannot write reflector summary: {error}");
     }

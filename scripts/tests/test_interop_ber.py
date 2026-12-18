@@ -155,6 +155,25 @@ class BerOracleChecks(unittest.TestCase):
                 with self.subTest(behavior=case['behavior'], path=path), self.assertRaises(wire.WireError):
                     wire.verify_summary(value, case['behavior'], 60)
 
+    def test_reflector_summary_rejects_copy_counts_and_invalid_denominators(self):
+        counts = dict(valid_samples=4, excluded_samples=16, padding_bits=1984,
+                      bit_errors=12, packets_with_errors=3, burst_samples=4)
+        forward = dict(counts, bit_error_ratio=12 / 1984, packet_error_ratio=.75,
+                       max_burst_bits=4, average_max_burst_bits=3)
+        window = dict(requests_received=20, forward=counts)
+        ber = dict(measurement_point='session_reflector', expect_ber=True, requests_received=20,
+                   forward=forward, intervals=[window])
+        wire.verify_reflector_summary(ber, 'auth', True)
+        for path, value in [(('requests_received',), 21), (('forward', 'packet_error_ratio'), 3 / 20),
+                            (('intervals', 0, 'forward', 'excluded_samples'), 15)]:
+            changed = copy.deepcopy(ber)
+            target = changed
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+            with self.subTest(path=path), self.assertRaises(wire.WireError):
+                wire.verify_reflector_summary(changed, 'auth', True)
+
     def test_exclusion_only_window_has_no_error_rates(self):
         direction = dict(valid_samples=0, excluded_samples=1, packets_received=0,
                          packets_with_errors=0, packet_error_ratio=None, bit_error_ratio=None,

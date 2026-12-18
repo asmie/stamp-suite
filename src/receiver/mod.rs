@@ -634,6 +634,12 @@ fn process_stamp_packet_inner(
         None
     };
     let ctx = &ctx;
+    let counters = tracking.map(|(counters, _)| counters);
+    if !has_tlvs && ctx.tlv_mode == TlvHandlingMode::Echo {
+        if let Some(counters) = counters {
+            counters.record_ber_request(false, None);
+        }
+    }
     let result = match packet {
         ValidatedBase::Auth(packet) => {
             // Use TLV-aware assembly if packet has TLVs
@@ -651,6 +657,7 @@ fn process_stamp_packet_inner(
                     tlv_hmac_key,
                     verify_tlv_hmac,
                     ctx,
+                    counters,
                 ))
             } else {
                 // The symmetric no-TLV path has no Destination Node Address
@@ -686,6 +693,7 @@ fn process_stamp_packet_inner(
                     tlv_hmac_key,
                     verify_tlv_hmac,
                     ctx,
+                    counters,
                 ))
             } else {
                 Some(StampResponse::new(assemble_unauth_answer_symmetric(

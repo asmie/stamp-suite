@@ -505,7 +505,7 @@ Reflector: send Return Address replies to the requested address (RFC 9503 §4.1.
 .SH "BIT ERROR RATE"
 .TP
 \fB\-\-ber\fR
-Enable Residual BER in Padding with the draft\-ietf\-bpm\-stamp\-ber\-02 codepoints. Uses outer Type 15 and optional pattern sub\-TLV Type 13. Upgrade both peers together. Experimental outer Types 240–243 are retired. Sender\-side only; the reflector measures and repairs Extra Padding
+Enable Residual BER in Padding with the draft\-ietf\-bpm\-stamp\-ber\-02 codepoints. Uses outer Type 15 and optional pattern sub\-TLV Type 13. Upgrade both peers together. Experimental outer Types 240–243 are retired. Reflectors measure Type 15 automatically. Set this on a dedicated BER reflector to count requests missing Type 15 as exclusions too
 .TP
 \fB\-\-zero\-udp\-checksum\fR
 Linux IPv4 sender: omit the UDP transmit checksum for authenticated BER. Requires \-\-ber and authenticated mode with TLV HMAC enabled. Replies use normal receive checksum validation. Open mode and IPv6 are unsupported
@@ -520,7 +520,7 @@ Bit pattern used to fill the Extra Padding TLV when `\-\-ber` is set. Hex string
 Padding length in bytes for the Extra Padding TLV that accompanies the BER TLVs. Ignored unless `\-\-ber` is set
 .TP
 \fB\-\-ber\-interval\fR \fI<BER_INTERVAL>\fR [default: 10]
-BER computation interval in multiples of \-\-send\-delay (must be positive)
+BER computation interval in multiples of \-\-send\-delay (must be positive). On a reflector, set \-\-send\-delay to the expected probe interval
 .TP
 \fB\-\-ber\-bit\-threshold\fR \fI<BER_BIT_THRESHOLD>\fR
 Alarm threshold for bit errors per million padding bits, in either direction
