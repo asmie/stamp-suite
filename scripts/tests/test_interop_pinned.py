@@ -1,0 +1,178 @@
+"""Replay the pinned peer's wire evidence without requiring peer binaries."""
+import contextlib
+import copy
+import gzip
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import interop_apps as apps
+import summarize_interop_apps as summary
+
+
+class PinnedInterop(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        capture = json.loads((Path(__file__).parent / 'fixtures/interop-pinned.json').read_text())
+        profile, configs, digest = apps.pinned_profile()
+        cls.specs = profile['cases']
+        cls.recorded = dict(suite='pinned', peer_revisions=capture['peer_revisions'],
+                            expectations_sha256=capture['expectations_sha256'],
+                            runner_sha256='0'*64, binary_sha256={'tea': '1'*64, 'stamp': '2'*64},
+                            started_utc='start', completed_utc='end', expected=len(configs), cases=[])
+        if digest != capture['expectations_sha256']:
+            raise ValueError('refresh pinned captures after changing expectations')
+        for i, (config, packets) in enumerate(zip(configs, capture['cases'], strict=True)):
+            if config['sender'] == 'stamp':
+                output = json.dumps(dict(type='summary', packets_sent=config['count'],
+                                         packets_received=packets['accepted']))
+            else:
+                output = 'Deserialized response:' if packets['accepted'] else 'No response'
+            cls.recorded['cases'].append(dict(config, id=i, wire=packets['wire'], sender_stdout=output,
+                                              sender_exit=0, reflector_exited_early=False, reflector_exit=-9,
+                                              provision_response=json.dumps(dict(ssid=42, key=apps.KEY))))
+
+    def setUp(self):
+        self.report = copy.deepcopy(self.recorded)
+        self.cases = self.report['cases']
+
+    def score(self, i):
+        case = self.cases[i]
+        decoded = apps.examine(case, case)
+        return summary.evaluate(case, self.specs[i], decoded, summary.audit(case, decoded))[0]
+
+    def run_summary(self, directory, *options):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return summary.main([str(directory), *options])
+
+    def test_pinned_verdicts_and_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            path = directory / 'run.json.gz'
+            path.write_bytes(gzip.compress(json.dumps(self.report).encode()))
+            self.assertEqual(self.run_summary(directory, '--check'), 0)
+            index = json.loads((directory / 'index.json').read_text())
+            self.assertEqual(index['totals']['verdicts'], {
+                'base': 4, 'extensions': 4, 'known-incompatibility': 2, 'unsupported': 1, 'rejected': 1})
+            results = index['reports'][0]['cases']
+            self.assertEqual(results[4]['validated_extensions'], 'time+cos')
+            self.assertTrue(results[10]['base_accepted'])
+            self.assertFalse(results[10]['validated_extensions'])
+            self.cases[0]['wire'].pop()
+            path.write_bytes(gzip.compress(json.dumps(self.report).encode()))
+            self.assertEqual(self.run_summary(directory, '--check'), 1)
+            self.cases[1]['sender_timeout'] = True
+            path.write_bytes(gzip.compress(json.dumps(self.report).encode()))
+            self.assertEqual(self.run_summary(directory, '--check'), 2)
+
+    def test_reparse_wire_instead_of_trusting_cached_success(self):
+        self.assertEqual(self.score(4), 'extensions')
+        reply = self.cases[4]['wire'][1]
+        original = reply['hex']
+        for bad in (original[:70], original[:-2], original + '00', original[:88],
+                    original[:88] + '80' + original[90:], original[:-8] + '00000000'):
+            with self.subTest(packet=bad):
+                reply['hex'] = bad
+                self.assertEqual(self.score(4), 'regression')
+        reply['hex'] = original
+        reply['tos'] = 0
+        self.assertEqual(self.score(4), 'regression')
+
+    def test_missing_and_duplicate_replies(self):
+        wire = self.cases[0]['wire']
+        wire[-1] = wire[1]
+        self.assertEqual(self.score(0), 'regression')
+        wire[:] = [r for r in wire if r['direction'] == 'request']
+        self.assertEqual(self.score(0), 'regression')
+
+    def test_bad_hmac_in_either_direction(self):
+        for i, offset in ((2, 96), (6, -1), (7, -1)):
+            for record in (0, 1):
+                with self.subTest(case=i, record=record):
+                    self.cases[i] = copy.deepcopy(self.recorded['cases'][i])
+                    packet = self.cases[i]['wire'][record]
+                    data = bytearray.fromhex(packet['hex'])
+                    data[offset] ^= 1
+                    packet['hex'] = data.hex()
+                    self.assertEqual(self.score(i), 'regression')
+
+    def test_teaparty_sender_must_accept_the_response(self):
+        self.cases[3]['sender_stderr'] = 'InvalidSignature'
+        self.assertEqual(self.score(3), 'regression')
+
+    def test_exceptions_are_exact(self):
+        for i in (8, 9, 10):
+            with self.subTest(case=i):
+                reply = self.cases[i]['wire'][1]
+                raw = bytearray.fromhex(reply['hex'])
+                offset = apps.tlvs(raw, self.cases[i]['sender_auth'])[-1]['offset']
+                raw[offset] = 0
+                reply['hex'] = raw.hex()
+                self.assertEqual(self.score(i), 'regression')
+                self.cases[i]['wire'].pop(1)
+                self.assertEqual(self.score(i), 'regression')
+
+    def test_wrong_key_needs_real_requests_and_no_acceptance(self):
+        case = self.cases[11]
+        self.assertEqual(self.score(11), 'rejected')
+        case['wire'].append(self.cases[2]['wire'][1])
+        self.assertEqual(self.score(11), 'regression')
+        case['wire'].pop()
+        case['sender_stdout'] = self.cases[2]['sender_stdout']
+        self.assertEqual(self.score(11), 'regression')
+        case['sender_stdout'] = self.recorded['cases'][11]['sender_stdout']
+        case['wire'][0] = self.cases[2]['wire'][0]
+        self.assertEqual(self.score(11), 'regression')
+
+    def test_setup_failure_cannot_satisfy_rejection(self):
+        for change in (dict(sender_stdout='{}'), dict(sender_exit=1), dict(reflector_exited_early=True),
+                       dict(wire=[]), dict(harness_error='bind failed'), dict(provision_response='null')):
+            with self.subTest(change=change):
+                self.cases[11] = {**self.recorded['cases'][11], **change}
+                self.assertEqual(self.score(11), 'infrastructure-error')
+
+    def test_check_requires_pinned_complete_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            self.assertEqual(self.run_summary(directory, '--check'), 2)
+            path = directory / 'run.json'
+            for change in (dict(suite='smoke'), dict(peer_revisions={'tea': 'a'*40}),
+                           dict(expectations_sha256='b'*64), dict(completed_utc=None),
+                           dict(cases=self.cases[:-1], expected=len(self.cases)-1),
+                           dict(cases=[dict(self.cases[0], sender='tea'), *self.cases[1:]])):
+                with self.subTest(fields=list(change)):
+                    path.write_text(json.dumps({**self.report, **change}))
+                    self.assertEqual(self.run_summary(directory, '--check'), 2)
+            self.cases[0]['wire'][0]['hex'] = 'corrupt'
+            path.write_text(json.dumps(self.report))
+            self.assertEqual(self.run_summary(directory, '--check'), 2)
+
+    def test_exploratory_exchange_is_unscored(self):
+        case = self.cases[0]
+        apps.examine(case, case)
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            report = dict(expected=1, cases=[case], runner_sha256='0'*64, started_utc='start')
+            (directory / 'legacy.json').write_text(json.dumps(report))
+            self.assertEqual(self.run_summary(directory), 0)
+            index = json.loads((directory / 'index.json').read_text())
+            self.assertEqual(index['totals']['verdicts'], {'unscored': 1})
+            self.assertEqual(self.run_summary(directory, '--check'), 2)
+
+    @patch.object(apps.subprocess, 'check_output')
+    def test_checkout_must_be_clean_and_pinned(self, git):
+        revision = self.report['peer_revisions']['tea']
+        git.side_effect = [revision, '', revision, ' M Cargo.toml', 'a'*40]
+        self.assertEqual(apps.verify_checkout(Path('.'), revision), revision)
+        for _ in range(2):
+            with self.assertRaises(ValueError):
+                apps.verify_checkout(Path('.'), revision)
+
+
+if __name__ == '__main__':
+    unittest.main()

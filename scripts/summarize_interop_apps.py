@@ -5,9 +5,18 @@ import collections
 import csv
 import gzip
 import hashlib
+import hmac
 import json
 from pathlib import Path
+import re
 import struct
+import sys
+import zlib
+
+if __package__:
+    from . import interop_apps as apps
+else:
+    import interop_apps as apps
 
 
 def timestamp(data, offset, ptp):
@@ -15,19 +24,17 @@ def timestamp(data, offset, ptp):
     return seconds - (0 if ptp else 2208988800) + fraction / (1e9 if ptp else 2**32)
 
 
-def audit(case):
+def audit(case, decoded=None):
     notes = []
-    replies = [r for r in case['wire'] if r['direction'] == 'reply']
-    requests = [r for r in case['wire'] if r['direction'] == 'request']
+    requests, replies = decoded if decoded is not None else apps.decode_wire(case)
     auth = case.get('sender_auth', False)
     prior = None
-    for reply in replies:
-        data = bytes.fromhex(reply['hex'])
+    for data, reply in replies:
         seq = 48 if auth else 24
-        source = next((r for r in requests if bytes.fromhex(r['hex'])[:4] == data[seq:seq+4]), None)
-        if source is None or len(data) < (112 if auth else 44):
+        match = requests.get(data[seq:seq+4])
+        if match is None or len(data) < (112 if auth else 44):
             continue
-        request = bytes.fromhex(source['hex'])
+        request, source = match
         t1, t2, t3, error = (16, 32, 16, 24) if auth else (4, 16, 4, 12)
         echo_time = 64 if auth else 28
         if data[echo_time:echo_time + 10] != request[t1:t1 + 10]:
@@ -57,38 +64,196 @@ def audit(case):
     return sorted(set(notes))
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path)
-    args = parser.parse_args()
+def report_specs(report):
+    """Match the whole run to the local profile before scoring any case."""
+    cases = report['cases']
+    if not cases or len(cases) != report['expected'] or any(c['id'] != i for i, c in enumerate(cases)):
+        raise ValueError('incomplete or misnumbered case set')
+    if report.get('suite') != 'pinned':
+        return [None] * len(cases)
+    profile, configs, digest = apps.pinned_profile()
+    if report.get('expectations_sha256') != digest or len(cases) != len(configs):
+        raise ValueError('pinned expectations or case count changed')
+    if report.get('peer_revisions') != {k: v['revision'] for k, v in profile['peers'].items()}:
+        raise ValueError('unexpected peer revision')
+    binaries = report['binary_sha256']
+    if not report.get('completed_utc') or len(binaries) != 2 or not all(
+            re.fullmatch('[a-f0-9]{64}', value) for value in binaries.values()):
+        raise ValueError('incomplete run or missing binary digests')
+    for case, config in zip(cases, configs):
+        if (any(case[k] != v for k, v in config.items()) or case.get('direct') or
+                case.get('tamper') or not case.get('stateful', True) or
+                case.get('ip', '127.0.0.1') != '127.0.0.1'):
+            raise ValueError(f'case {case["id"]} differs from pinned configuration')
+    return profile['cases']
+
+
+def setup_error(case):
+    if case.get('harness_error') or case.get('provision_gap'):
+        return case.get('harness_error') or case['provision_gap']
+    if case.get('reflector_exited_early') is not False or 'reflector_exit' not in case:
+        return 'reflector did not stay alive through the exchange'
+    if case.get('sender_timeout') or case.get('sender_exit') != 0:
+        return 'sender timed out or failed'
+    if not case.get('sender_stdout') and not case.get('sender_stderr'):
+        return 'missing sender output'
+    if case['sender'] == 'stamp':
+        stats = case.get('sender_stats', {})
+        if (stats.get('type') != 'summary' or stats.get('packets_sent') != case['count'] or
+                type(stats.get('packets_received')) is not int):
+            return 'incomplete sender summary'
+        if case['sender_auth']:
+            session = json.loads(case.get('provision_response', 'null'))
+            if not session or session.get('key') != apps.KEY or session.get('ssid') != 42:
+                return 'missing authenticated reflector session'
+    if case['requests'] != case['count']:
+        return 'incomplete request capture'
+
+
+# Wire shapes for the pinned probes. BER includes Extra Padding and stamp-suite
+# automatically signs non-empty authenticated extension lists.
+FIELDS = {'time': {3: 4}, 'cos': {4: 4}, 'hmac': {8: 16}, 'dm': {5: 12}, 'ber': {1: 64, 15: 16}}
+
+
+def field_shape(spec):
+    shape = {t: n for name in spec['extensions'] for t, n in FIELDS[name].items()}
+    if spec['auth'] and shape and spec['sender'] == 'stamp':
+        shape[8] = 16
+    for kind, flags in spec.get('reply_flags', {}).items():
+        if int(kind) not in shape or flags not in (128, 32):
+            raise ValueError(f'unknown exception for TLV {kind}')
+    return shape
+
+
+def check_fields(data, record, shape, spec, request=None):
+    auth = spec['auth']
+    base = 112 if auth else 44
+    fields = apps.tlvs(data, auth) if request is None else record['tlvs']
+    if (len(data) != base + sum(4 + n for n in shape.values()) or len(fields) != len(shape)
+            or {f['type']: f['length'] for f in fields} != shape or any(f['truncated'] for f in fields)):
+        return 'missing, malformed or unexpected TLVs'
+    if 8 in shape and fields[-1]['type'] != 8:
+        return 'TLV HMAC must be last'
+    for field in fields:
+        kind, offset = field['type'], field['offset']
+        value = data[offset+4:offset+4+field['length']]
+        flags = 128 if request is None else spec.get('reply_flags', {}).get(str(kind), 0)
+        if field['flags'] != flags:
+            return f'TLV {kind} flags {field["flags"]:#04x}, expected {flags:#04x}'
+        if request is not None and (flags or kind == 1):
+            if data[offset+1:offset+4+len(value)] != request[offset+1:offset+4+len(value)]:
+                return f'TLV {kind} was not echoed intact'
+        elif kind == 8 and request is None:  # examine() already checked reflected HMACs.
+            if value != hmac.digest(apps.KEY.encode(), data[:4] + data[base:offset], 'sha256')[:16]:
+                return 'invalid TLV HMAC'
+        elif request is None:
+            if kind == 3 and any(value):
+                return 'nonzero timestamp information request'
+            if kind == 4 and (field['value'] != 'b8008000' or
+                              record['tos'] != (186 if spec['sender'] == 'stamp' else 0)):
+                return 'wrong CoS request'
+            if kind == 5 and (not any(value[:4]) or any(value[4:])):
+                return 'invalid Direct Measurement counters'
+            if kind == 1 and field['value'] != 'aa55' * 32:
+                return 'wrong BER padding'
+            if kind == 15 and field['value'] != '0000000000000000800d0004aa55aa55':
+                return 'wrong BER pattern request'
+        elif kind == 3:
+            if any(x not in range(1, 6) for x in value[::2]) or any(x not in range(1, 4) for x in value[1::2]):
+                return 'invalid timestamp information'
+        elif kind == 4:
+            # The peers encode RPE differently. Check marking and ingress
+            # metadata independently, without claiming matching RPE semantics.
+            if (record['tos'] != 186 or value[0] >> 2 != 46 or value[2] >> 6 != 2
+                    or value[1] & 3 or value[2] & 15 or value[3]):
+                return 'invalid CoS reply for requested DSCP 46 / ECT(0)'
+
+
+def evaluate(case, spec, decoded, notes):
+    """Score only the pinned behavior, including the precise negative signatures."""
+    problem = setup_error(case)
+    if problem:
+        return 'infrastructure-error', problem
+    requests, replies = decoded
+    shape = field_shape(spec)
+    auth = case['sender_auth']
+    ssid = 26 if auth else 14
+    if len(requests) != case['requests']:
+        return 'regression', 'duplicate request sequence'
+    for data, record in requests.values():
+        if len(data) < (112 if auth else 44) or int.from_bytes(data[ssid:ssid+2], 'big') != 42:
+            return 'regression', 'invalid request base or SSID'
+        if auth:
+            key = apps.WRONG_KEY if case['key_relation'] == 'wrong' else apps.KEY
+            if data[96:112] != hmac.digest(key.encode(), data[:96], 'sha256')[:16]:
+                return 'regression', 'invalid request base HMAC'
+        error = check_fields(data, record, shape, spec)
+        if error:
+            return 'regression', 'request: ' + error
+    if spec['expect'] == 'rejected':
+        if replies or case['accepted']:
+            return 'regression', 'wrong-key request received a reply or was accepted'
+        return 'rejected', 'wrong-key requests dropped'
+    if case['wire_issues'] or notes:
+        return 'regression', ', '.join(case['wire_issues'] + notes)
+    seq = 48 if auth else 24
+    if len(replies) != len(requests) or {d[seq:seq+4] for d, _ in replies} != requests.keys():
+        return 'regression', 'missing or duplicate reply'
+    if case['accepted'] != len(requests):
+        return 'regression', 'sender did not accept all replies'
+    for data, record in replies:
+        request, _ = requests[data[seq:seq+4]]
+        error = check_fields(data, record, shape, spec, request)
+        if error:
+            return 'regression', 'reply: ' + error
+    return spec['expect'], spec.get('reason', '')
+
+
+def summarize(directory, check):
     rows = []
     index = {'reports': [], 'totals': {}, 'semantic_audit': {}}
-    paths = sorted(list(args.directory.glob('*.json')) + list(args.directory.glob('*.json.gz')))
+    paths = sorted(list(directory.glob('*.json')) + list(directory.glob('*.json.gz')))
     for path in paths:
-        payload = gzip.decompress(path.read_bytes()) if path.suffix == '.gz' else path.read_bytes()
-        report = json.loads(payload)
-        if not isinstance(report, dict) or 'cases' not in report:
+        if path.name == 'index.json':
             continue
-        if 'expected' not in report:
+        raw = path.read_bytes()
+        payload = gzip.decompress(raw) if path.suffix == '.gz' else raw
+        report = json.loads(payload)
+        if not isinstance(report, dict) or 'cases' not in report or 'expected' not in report:
+            if check:
+                raise ValueError(f'{path}: expected an application report')
             continue  # Existing independent fixture runner has a different schema.
-        assert len(report['cases']) == report['expected'], f'incomplete report: {path}'
-        assert [c['id'] for c in report['cases']] == list(range(report['expected'])), path
-        counts = collections.Counter(c['outcome'] for c in report['cases'])
+        specs = report_specs(report)
+        if check and specs[0] is None:
+            raise ValueError(f'{path}: exploratory reports cannot be checked')
         entry = {'file': path.name, 'uncompressed_sha256': hashlib.sha256(payload).hexdigest(),
-                 'file_sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+                 'file_sha256': hashlib.sha256(raw).hexdigest(),
                  'expected': report['expected'], 'completed': len(report['cases']),
-                 'outcomes': dict(counts), 'runner_sha256': report['runner_sha256'],
+                 'runner_sha256': report['runner_sha256'],
                  'started_utc': report['started_utc'], 'completed_utc': report.get('completed_utc')}
         index['reports'].append(entry)
-        for case in report['cases']:
+        entry['peer_revisions'] = report.get('peer_revisions', {})
+        entry['cases'] = []
+        for case, spec in zip(report['cases'], specs):
+            if spec:
+                decoded = apps.examine(case, case)
+                notes = audit(case, decoded)
+                verdict, reason = evaluate(case, spec, decoded, notes)
+            else:
+                notes = audit(case)
+                verdict, reason = 'unscored', ''
+            result = {'id': case['id'], 'expected_result': spec['expect'] if spec else '',
+                      'verdict': verdict, 'reason': reason,
+                      'base_accepted': bool(case.get('accepted')),
+                      'validated_extensions': '+'.join(spec['extensions']) if verdict == 'extensions' else ''}
+            entry['cases'].append(result)
             flags = {letter: sorted({f['type'] for r in case['wire'] if r['direction'] == 'reply'
                                      for f in r.get('tlvs', []) if f['flags'] & mask})
                      for letter, mask in [('U', 128), ('M', 64), ('I', 32), ('C', 16)]}
-            notes = audit(case)
             if notes:
                 stem = path.name.removesuffix('.gz').removesuffix('.json')
                 index['semantic_audit'][f'{stem}:{case["id"]}'] = notes
-            rows.append({'report': path.name, 'id': case['id'], 'group': case['group'],
+            rows.append({'report': path.name, **result, 'group': case['group'],
                          'sender': case['sender'], 'reflector': case['reflector'],
                          'ip': case.get('ip', '127.0.0.1'),
                          'sender_auth': case.get('sender_auth', False),
@@ -108,7 +273,12 @@ def main():
                          'provision_gap': case.get('provision_gap', ''),
                          'tamper': case.get('tamper', ''),
                          'cos_dscp': case.get('cos_dscp', ''), 'cos_ecn': case.get('cos_ecn', '')})
-    index['totals'] = {'attempted_cases': len(rows),
+        entry['outcomes'] = dict(collections.Counter(c['outcome'] for c in report['cases']))
+    if not rows:
+        raise ValueError('no application reports to evaluate')
+    verdicts = collections.Counter(r['verdict'] for r in rows)
+    index['totals'] = {'verdicts': dict(verdicts),
+                       'attempted_cases': len(rows),
                        'direct_cases': sum(r['direct'] for r in rows),
                        'requests_captured': sum(r['requests_captured'] for r in rows),
                        'replies_captured': sum(r['replies_captured'] for r in rows),
@@ -116,13 +286,29 @@ def main():
                        'outcomes': dict(collections.Counter(r['outcome'] for r in rows)),
                        'cases_with_integrity_flags': sum(bool(r['I_types']) for r in rows),
                        'cases_with_semantic_audit_findings': len(index['semantic_audit'])}
-    with (args.directory / 'results.csv').open('w', newline='') as out:
+    with (directory / 'results.csv').open('w', newline='') as out:
         writer = csv.DictWriter(out, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-    (args.directory / 'index.json').write_text(json.dumps(index, indent=2) + '\n')
+    (directory / 'index.json').write_text(json.dumps(index, indent=2) + '\n')
     print(json.dumps(index['totals'], indent=2))
+
+    if check and verdicts['infrastructure-error']:
+        return 2
+    return int(check and verdicts['regression'] > 0)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('directory', type=Path)
+    parser.add_argument('--check', action='store_true', help='Require complete pinned runs and matching verdicts')
+    args = parser.parse_args(argv)
+    try:
+        return summarize(args.directory, args.check)
+    except (OSError, EOFError, ValueError, TypeError, KeyError, AttributeError, zlib.error) as error:
+        print(f'Invalid interop evidence: {error}', file=sys.stderr)
+        return 2
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

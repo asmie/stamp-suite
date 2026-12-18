@@ -24,7 +24,9 @@ import time
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+EXPECTATIONS = ROOT / 'scripts/interop_expectations.json'
 KEY = 'interop-test-key-2026'
+WRONG_KEY = 'incorrect-key-2026'
 ENV = {**os.environ, 'TOKIO_WORKER_THREADS': '2', 'ROCKET_WORKERS': '2',
        'PYTHONPATH': '/tmp/stamp-interop-twampy/src'}
 ENV.pop('STAMP_HMAC_KEY', None)
@@ -54,9 +56,11 @@ def tlvs(data, auth):
     pos = 112 if auth else 44
     fields = []
     while pos + 4 <= len(data):
-        if not any(data[pos:]):
-            break
+        # Light peers can send a zero-filled tail. Avoid copying and scanning
+        # the remaining packet for every ordinary TLV.
         flags, kind, length = struct.unpack_from('!BBH', data, pos)
+        if not (flags or kind or length) and not any(memoryview(data)[pos+4:]):
+            break
         fields.append({'type': kind, 'flags': flags, 'length': length,
                        'value': data[pos + 4:pos + 4 + length].hex(), 'offset': pos,
                        'truncated': pos + 4 + length > len(data)})
@@ -113,7 +117,7 @@ def sender_cmd(args, case, ip, target, source):
     app = case['sender']
     names = case.get('extensions', [])
     auth = case.get('sender_auth', False)
-    key = KEY if case.get('key_relation', 'same') != 'wrong' else 'incorrect-key-2026'
+    key = KEY if case.get('key_relation', 'same') != 'wrong' else WRONG_KEY
     if case.get('key_relation') == 'zero':
         key = '\x00' * 16  # stamp only; HMAC equivalent to Teaparty's fallback 00
     if app == 'stamp':
@@ -217,6 +221,7 @@ def reflector(args, case, ip, p, directory, result):
                 raise RuntimeError('reflector startup timeout')
             yield
         finally:
+            result['reflector_exited_early'] = proc.poll() is not None
             proc.send_signal(signal.SIGINT)
             try:
                 proc.wait(timeout=.5)
@@ -254,22 +259,37 @@ def provision(case, result, source, dest, ip):
             time.sleep(.02)
 
 
+def decode_wire(case):
+    """Decode each datagram once and index requests by their wire sequence."""
+    requests, replies = {}, []
+    for record in case['wire']:
+        data = bytes.fromhex(record['hex'])
+        if record['direction'] == 'request':
+            requests.setdefault(data[:4], (data, record))
+        elif record['direction'] == 'reply':
+            replies.append((data, record))
+        else:
+            raise ValueError('unknown packet direction')
+    return requests, replies
+
+
 def examine(result, case):
-    tx = [r for r in result['wire'] if r['direction'] == 'request']
-    rx = [r for r in result['wire'] if r['direction'] == 'reply']
-    result['requests'] = len(tx)
+    tx, rx = decode_wire(result)
+    result['requests'] = len(result['wire']) - len(rx)
     result['replies'] = len(rx)
     auth = case.get('sender_auth', False)
     issues = []
-    for rec in rx:
-        data = bytes.fromhex(rec['hex'])
+    for data, rec in rx:
         rec['tlvs'] = tlvs(data, auth)
+        if len(data) < (112 if auth else 44):
+            issues.append('truncated reflected base')
+            continue
         echo_seq = 48 if auth else 24
-        sent = next((bytes.fromhex(t['hex']) for t in tx
-                     if bytes.fromhex(t['hex'])[:4] == data[echo_seq:echo_seq + 4]), None)
-        if sent is None:
+        source = tx.get(data[echo_seq:echo_seq + 4])
+        if source is None:
             issues.append('echoed sequence does not match any request')
             continue
+        sent, _ = source
         ts, echo_ts, ssid = (16, 64, 26) if auth else (4, 28, 14)
         if data[echo_ts:echo_ts + 10] != sent[ts:ts + 10]:
             issues.append('sender timestamp/error echo mismatch')
@@ -287,8 +307,11 @@ def examine(result, case):
                     issues.append('invalid reflected TLV HMAC')
     output = result.get('sender_stdout', '') + result.get('sender_stderr', '')
     if case['sender'] == 'stamp':
+        result.pop('sender_stats', None)
         try:
             stats = json.loads(result.get('sender_stdout', ''))
+            if not isinstance(stats, dict):
+                raise ValueError('missing sender summary')
             result['sender_stats'] = stats
             result['accepted'] = stats.get('packets_received', 0)
         except (ValueError, TypeError):
@@ -301,7 +324,7 @@ def examine(result, case):
         if case['sender'] == 'stamplite':
             result['accepted'] = result.get('sender_artifacts', {}).get('json', '').count('"event":"received_')
     result['wire_issues'] = sorted(set(issues))
-    result['tlv_outcomes'] = sorted(set((f['type'], f['flags'], f['length']) for r in rx for f in r['tlvs']))
+    result['tlv_outcomes'] = sorted({(f['type'], f['flags'], f['length']) for _, r in rx for f in r['tlvs']})
     if case.get('direct'):
         result['outcome'] = 'accepted' if result['accepted'] else 'not-accepted'
     elif not tx:
@@ -314,6 +337,7 @@ def examine(result, case):
         result['outcome'] = 'sender-rejected'
     else:
         result['outcome'] = 'exchange'
+    return tx, rx
 
 
 def run_case(args, case, index):
@@ -477,20 +501,93 @@ def matrix(suite):
                                reflector_clock=clock, reflector_options=['--strict-packets'] if strict else [], group='other-sender')
 
 
+def pinned_profile():
+    raw = EXPECTATIONS.read_bytes()
+    profile = json.loads(raw)
+    if profile['schema_version'] != 1 or not profile['cases']:
+        raise ValueError('invalid interop expectations')
+    cases = []
+    for spec in profile['cases']:
+        sender, reflector = spec['sender'], spec['reflector']
+        if {sender, reflector} != {'stamp', 'tea'} or type(spec['auth']) is not bool:
+            raise ValueError(f'invalid pinned role or mode: {spec}')
+        case = dict(group='pinned', sender=sender, reflector=reflector,
+                    sender_auth=spec['auth'], reflector_auth=spec['auth'],
+                    extensions=spec['extensions'], key_relation=spec.get('key_relation', 'same'),
+                    count=spec.get('count', 2 if sender == 'stamp' else 1))
+        if type(case['count']) is not int or case['count'] < 1 or (sender == 'tea' and case['count'] != 1):
+            raise ValueError(f'invalid probe count: {case}')
+        exception = spec['expect'] in ('unsupported', 'known-incompatibility')
+        if exception != bool(spec.get('reply_flags')) or (exception and not spec.get('reason')):
+            raise ValueError(f'incomplete exception: {spec}')
+        if case['key_relation'] == 'wrong':
+            if not spec['auth'] or spec['expect'] != 'rejected':
+                raise ValueError('wrong-key probes must require authenticated rejection')
+        elif case['key_relation'] != 'same' or (not exception and
+                spec['expect'] != ('extensions' if case['extensions'] else 'base')):
+            raise ValueError(f'inconsistent expectation: {spec}')
+        if case in cases:
+            raise ValueError(f'duplicate pinned case: {case}')
+        cases.append(case)
+    return profile, cases, hashlib.sha256(raw).hexdigest()
+
+
+def verify_checkout(source, expected):
+    """Check the build source once per run, without fetching or changing it."""
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(source), *args], text=True).strip()
+
+    revision = git('rev-parse', 'HEAD')
+    if revision != expected or not re.fullmatch('[0-9a-f]{40}', revision):
+        raise ValueError(f'{source}: expected {expected}, found {revision}')
+    if git('status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none'):
+        raise ValueError(f'{source}: peer checkout has local changes')
+    return revision
+
+
+def file_digest(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--stamp', type=Path, default=ROOT / 'target/debug/stamp-suite')
-    parser.add_argument('--tea', type=Path, default=Path('/tmp/stamp-interop-teaparty-target/debug/teaparty'))
+    parser.add_argument('--tea', type=Path, help='Teaparty executable for exploratory runs')
+    parser.add_argument('--tea-source', type=Path, help='Clean Teaparty checkout for the pinned suite')
     parser.add_argument('--cujo', type=Path, default=Path('/tmp/stamp-interop-cujo/build'))
     parser.add_argument('--report', type=Path, required=True)
-    parser.add_argument('--cases', type=Path, help='Run explicit JSON case configurations')
-    parser.add_argument('--suite', choices=['smoke', 'core', 'subsets', 'pairs', 'other', 'full'], default='full')
+    suites = parser.add_mutually_exclusive_group()
+    suites.add_argument('--cases', type=Path, help='Run explicit JSON case configurations')
+    suites.add_argument('--suite', choices=['pinned', 'smoke', 'core', 'subsets', 'pairs', 'other', 'full'], default='full')
     args = parser.parse_args()
-    cases = json.loads(args.cases.read_text()) if args.cases else list(matrix(args.suite))
+    args.stamp = args.stamp.resolve()
+    metadata = {'suite': 'custom' if args.cases else args.suite}
+    if args.suite == 'pinned':
+        if not args.tea_source or args.tea:
+            parser.error('use --tea-source for the pinned suite and build target/debug/teaparty there')
+        profile, cases, metadata['expectations_sha256'] = pinned_profile()
+        source = args.tea_source.resolve()
+        args.tea = source / 'target/debug/teaparty'
+        try:
+            revision = verify_checkout(source, profile['peers']['tea']['revision'])
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            parser.error(str(error))
+        metadata['peer_revisions'] = {'tea': revision}
+        for path in (args.stamp, args.tea):
+            if not path.is_file() or not os.access(path, os.X_OK):
+                parser.error(f'missing executable: {path}')
+    else:
+        args.tea = (args.tea or Path('/tmp/stamp-interop-teaparty-target/debug/teaparty')).resolve()
+        cases = json.loads(args.cases.read_text()) if args.cases else list(matrix(args.suite))
     report = {'started_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
               'platform': platform.platform(), 'expected': len(cases), 'cases': [],
               'runner_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-              'binary_sha256': {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in (args.stamp, args.tea) if p.exists()}}
+              'binary_sha256': {str(p): file_digest(p) for p in (args.stamp, args.tea) if p.is_file()},
+              **metadata}
     args.report.parent.mkdir(parents=True, exist_ok=True)
     for index, case in enumerate(cases):
         result = run_case(args, case, index)

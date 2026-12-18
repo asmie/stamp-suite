@@ -3,10 +3,68 @@
 [`scripts/interop_apps.py`](../scripts/interop_apps.py) runs stamp-suite
 against separately built peers (Teaparty, and the TWAMP-Light tools twampy and
 cujo) in the roles and modes they share, through a loopback relay that records
-payloads and traffic class. `--suite` selects `smoke`, `core`, `subsets`,
-`pairs`, `other` or `full`. The exit status reports that the run completed, not
-that the peers interoperate. No report from it is checked in; for a new run,
-record the peer revisions, the suite and the wire reports.
+payloads and traffic class. The runner records evidence. Use the
+[summarizer](../scripts/summarize_interop_apps.py) with `--check` to enforce
+the [pinned expectations](../scripts/interop_expectations.json).
+
+## Checked Teaparty exchanges
+
+On Linux with Python 3.10 or later, build both applications from the repository
+root and keep the reports in a fresh directory. Only use the public test keys
+on loopback. Reports contain command lines, provisioning data and logs.
+
+```sh
+set -e
+work=$(mktemp -d)
+peer="$work/teaparty"
+revision=$(python3 -c 'import json; print(json.load(open("scripts/interop_expectations.json"))["peers"]["tea"]["revision"])')
+git clone --no-checkout https://github.com/cerfcast/teaparty.git "$peer"
+git -C "$peer" checkout --detach "$revision"
+git -C "$peer" submodule update --init --recursive nix third_party/insta-cmd
+(cd "$peer" && cargo build --locked --bin teaparty)
+cargo build --locked
+python3 scripts/interop_apps.py --suite pinned --tea-source "$peer" --report "$work/reports/pinned.json"
+python3 scripts/summarize_interop_apps.py "$work/reports" --check
+```
+
+The runner checks the clean peer checkout against the pinned commit and uses
+its `target/debug/teaparty`. It records the revision and SHA-256 digests of
+the binaries, runner and expectations. Build in a fresh checkout because these
+digests alone cannot establish which source produced a pre-existing binary.
+
+The 12 IPv4 loopback cases use stateful reflectors and software timestamps.
+They cover these role and feature pairs.
+
+| Sender → reflector | Mode | Probe | Expected verdict |
+|---|---|---|---|
+| Both directions | Open and authenticated | Base packet | `base` |
+| Both directions | Open | Timestamp Information and CoS | `extensions` |
+| stamp-suite → Teaparty | Authenticated | Timestamp Information, CoS and automatic TLV HMAC | `extensions` |
+| Teaparty → stamp-suite | Authenticated | TLV HMAC | `extensions` |
+| stamp-suite → Teaparty | Open | Direct Measurement | `unsupported` with U on Type 5 |
+| stamp-suite → Teaparty | Open | Combined BER | `known-incompatibility` with U on Type 15 |
+| Teaparty → stamp-suite | Authenticated | Timestamp Information and CoS without TLV HMAC | `known-incompatibility` with I on Types 3 and 4 |
+| stamp-suite → Teaparty | Authenticated | Wrong sender key | `rejected` with no replies |
+
+CoS checks cover captured ingress DSCP/ECN and the requested reply marking
+(DSCP 46 and ECT(0)). The peers report different reverse-path ECN feedback
+(RPE) values. The test makes no claim of matching RPE semantics. The BER case
+sends one probe because stamp-suite stops requesting Type 15 after receiving U.
+
+The summarizer reads `.json` and `.json.gz` reports and writes `index.json` and
+`results.csv`. It replays the wire bytes and sender output, keeping base
+acceptance separate from validated extensions. A changed exception, including
+unexpected support, requires review. With `--check`, exit 0 means every
+expectation matched, 1 means a regression, and 2 means invalid evidence or
+infrastructure failure. Exit 2 takes precedence. Run the
+[recorded replay tests](../scripts/tests/test_interop_pinned.py) offline with
+`python3 -m unittest discover -s scripts/tests -p test_interop_pinned.py`.
+
+The exploratory suites `smoke`, `core`, `subsets`, `pairs`, `other`, `full` and
+custom `--cases` runs remain unscored. Summarize them separately without
+`--check` and record their peer revisions alongside their reports.
+
+## Independent reflector fixtures
 
 The fixtures below are written separately from the Rust code. They test a
 reflector and provide STAMP payloads that other tools can reuse. Read the

@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "peers": {
+    "tea": {
+      "repository": "https://github.com/cerfcast/teaparty",
+      "revision": "7fb2bdea48d42875e3237b97718f3c2149995b40"
+    }
+  },
+  "cases": [
+    {"sender": "stamp", "reflector": "tea", "auth": false, "extensions": [], "expect": "base"},
+    {"sender": "tea", "reflector": "stamp", "auth": false, "extensions": [], "expect": "base"},
+    {"sender": "stamp", "reflector": "tea", "auth": true, "extensions": [], "expect": "base"},
+    {"sender": "tea", "reflector": "stamp", "auth": true, "extensions": [], "expect": "base"},
+    {"sender": "stamp", "reflector": "tea", "auth": false, "extensions": ["time", "cos"], "expect": "extensions"},
+    {"sender": "tea", "reflector": "stamp", "auth": false, "extensions": ["time", "cos"], "expect": "extensions"},
+    {"sender": "stamp", "reflector": "tea", "auth": true, "extensions": ["time", "cos"], "expect": "extensions"},
+    {"sender": "tea", "reflector": "stamp", "auth": true, "extensions": ["hmac"], "expect": "extensions"},
+    {"sender": "stamp", "reflector": "tea", "auth": false, "extensions": ["dm"], "expect": "unsupported",
+     "reply_flags": {"5": 128}, "reason": "Teaparty returns U for Direct Measurement."},
+    {"sender": "stamp", "reflector": "tea", "auth": false, "extensions": ["ber"], "count": 1, "expect": "known-incompatibility",
+     "reply_flags": {"15": 128}, "reason": "Teaparty uses separate BER fields and returns U for combined Type 15."},
+    {"sender": "tea", "reflector": "stamp", "auth": true, "extensions": ["time", "cos"], "expect": "known-incompatibility",
+     "reply_flags": {"3": 32, "4": 32}, "reason": "Teaparty omits the extension HMAC. stamp-suite returns I on both TLVs."},
+    {"sender": "stamp", "reflector": "tea", "auth": true, "extensions": [], "key_relation": "wrong", "expect": "rejected"}
+  ]
+}
