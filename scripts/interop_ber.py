@@ -393,15 +393,26 @@ def peer_reply(request, mode, pattern, fault='valid', expect_ber=True, explicit=
     return bytes(result)
 
 
-def verify_summary(summary, behavior, padding_size):
+def expected_samples(behavior, *, frozen=False):
+    # The frozen capture predates independent reverse admission. In the
+    # live gates case, large-count still returns usable, damaged padding.
+    if behavior == 'gates':
+        return {'forward': 2, 'reverse': 2 if frozen else 3}
+    samples = 3 if behavior == 'baseline' else 0
+    return {'forward': samples, 'reverse': samples}
+
+
+def verify_summary(summary, behavior, padding_size, *, frozen=False):
     ber = summary['ber']
     count = 12 if behavior == 'gates' else 3
     require(summary['packets_received'] == count, 'delay/loss measurements did not continue')
     disabled = behavior in ('parent-u', 'child-u')
     require(ber['disabled_by_peer'] == disabled, 'wrong BER support state')
-    samples = 0 if disabled else 2 if behavior == 'gates' else 3
+    expected = expected_samples(behavior, frozen=frozen)
     errors = 0 if disabled else 6 if behavior == 'gates' else 12
-    for direction in ('forward', 'reverse'):
+    # Every admitted reply except 'unavailable' has one reverse bit flipped.
+    reverse_errors = expected['reverse'] - int(behavior == 'gates')
+    for direction, samples in expected.items():
         stats = ber[direction]
         require(stats['packets_received'] == samples, f'wrong {direction} sample admission')
         require(stats['padding_bits'] == samples * padding_size * 8, f'wrong {direction} denominator')
@@ -411,20 +422,18 @@ def verify_summary(summary, behavior, padding_size):
             require(sum(window[direction][metric] for window in ber['intervals']) == stats[metric],
                     f'wrong {direction} interval {metric}')
     require(ber['forward']['bit_errors'] == errors, 'wrong forward error total')
-    require(ber['reverse']['bit_errors'] == (0 if disabled else 1 if behavior == 'gates' else 3),
-            'wrong reverse error total')
+    require(ber['reverse']['bit_errors'] == reverse_errors, 'wrong reverse error total')
     if not disabled:
-        require(ber['forward']['packets_with_errors'] == samples, 'wrong errored packet total')
+        require(ber['forward']['packets_with_errors'] == expected['forward'], 'wrong errored packet total')
         require(ber['forward']['burst_samples'] == (1 if behavior == 'gates' else 3), 'unavailable burst counted')
         require(ber['forward']['max_burst_bits'] == 4, 'wrong forward burst maximum')
         require(ber['forward']['average_max_burst_bits'] == 4, 'wrong forward burst average')
         require(ber['reverse']['max_burst_bits'] == 1, 'wrong reverse burst maximum')
-        reverse_errors = 1 if behavior == 'gates' else 3
         require(ber['reverse']['packets_with_errors'] == reverse_errors, 'wrong reverse errored packet total')
-        require(ber['reverse']['burst_samples'] == samples, 'wrong reverse burst samples')
-        require(ber['reverse']['average_max_burst_bits'] == reverse_errors / samples,
+        require(ber['reverse']['burst_samples'] == expected['reverse'], 'wrong reverse burst samples')
+        require(ber['reverse']['average_max_burst_bits'] == reverse_errors / expected['reverse'],
                 'wrong reverse burst average')
-        for direction in ('forward', 'reverse'):
+        for direction, samples in expected.items():
             stats = ber[direction]
             ratio = stats['bit_errors'] / (samples * padding_size * 8)
             require(stats['bit_error_ratio'] == ratio, f'wrong {direction} BER ratio')
@@ -436,13 +445,12 @@ def verify_summary(summary, behavior, padding_size):
 
 def verify_sample_accounting(ber, behavior):
     """Check draft-02 counters on live runs. Frozen draft-01 captures predate them."""
-    received, valid = {'baseline': (3, 3), 'gates': (12, 2),
-                       'parent-u': (1, 0), 'child-u': (1, 0)}[behavior]
+    received = {'baseline': 3, 'gates': 12, 'parent-u': 1, 'child-u': 1}[behavior]
     require(ber['measurement_point'] == 'session_sender', 'wrong BER measurement point')
     require(ber['replies_received'] == received, 'wrong BER reply count')
     require(sum(w['replies_received'] for w in ber['intervals']) == received,
             'wrong BER interval receipt total')
-    for direction in ('forward', 'reverse'):
+    for direction, valid in expected_samples(behavior).items():
         stats = ber[direction]
         require(stats['valid_samples'] == valid, f'wrong valid {direction} count')
         require(stats['excluded_samples'] == received - valid, f'wrong excluded {direction} count')

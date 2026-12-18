@@ -155,19 +155,21 @@ authenticated base packet must get no reply.
 The sender cases decode the emitted requests with their own code and send back
 crafted replies. The baseline case sends duplicates with the same sequence
 number. The gates case returns signed replies with M, C or I set, duplicate
-fields, wrong patterns, impossible counts and resized padding, plus a failed
-digest in the keyed modes. None of these may add a BER sample. A nonzero error
-count with a burst of zero still counts as an error-count sample, but not as a
-burst sample. Errors in the reverse direction are injected separately. The
+fields, wrong patterns and resized padding, plus a failed digest in the
+keyed modes. These replies contribute no BER samples. Another reply reports
+an impossible forward count but carries usable reverse padding with one
+bit flipped. That gives the live case two valid forward samples and three
+valid reverse samples. A nonzero error count with a burst of zero contributes
+to the error total and leaves the burst statistics unchanged. The
 summary checks cover per-direction counts, denominators, error totals, burst
 maximum and average, rates and interval sums. After a parent or child U flag,
 later requests leave out BER, and delay and loss measurement carries on.
 
 [`replies.json`](../tests/fixtures/residual-ber/replies.json) freezes all 12
 reflector observations and 48 sender request/summary records from the default
-build described here. Their provenance includes the binary, runner and vector
-hashes. These are regression observations of this application, not independent
-certification. The [`oracle tests`](../scripts/tests/test_interop_ber.py)
+build at capture time, including hashes of the binary, runner and vectors.
+The historical gates case counted only two reverse samples. Only the frozen
+fixture tests use that expectation. The [`oracle tests`](../scripts/tests/test_interop_ber.py)
 replay them, alter the signed meaning, digests, echoes, padding and summaries,
 and check how failures are recorded in the report. The HMAC primitive has an
 RFC 4231 known-answer test. Requests are regenerated only when you pass

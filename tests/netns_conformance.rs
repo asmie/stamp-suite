@@ -730,7 +730,7 @@ fn scenario_6_type12_multi_reply() {
 // ==========================================================================
 // Scenario 7: BER on the wire. The Bit Pattern fills the Extra Padding TLV,
 // and the reflector's Bit Error Count is 0 on a clean channel
-// (draft-ietf-bpm-stamp-ber-01 §§4, 5).
+// (draft-ietf-bpm-stamp-ber-02 §§4, 5).
 // ==========================================================================
 #[test]
 #[ignore = "privileged netns tier: STAMP_NETNS_TESTS=1 + root"]

@@ -191,7 +191,9 @@ pub(crate) fn observation(
             errors: value.count,
             burst: (value.count == 0 || value.max_burst != 0).then_some(value.max_burst),
         });
-    if forward.is_none() && (!asymmetric || padding.is_empty()) {
+    // A bad forward count or burst does not invalidate usable reverse
+    // padding, even for symmetric replies (BER-02 §§5.1, 6.2).
+    if forward.is_none() && padding.is_empty() {
         return None;
     }
     // A missing or empty Type 12 padding value carries no reverse sample.
@@ -750,8 +752,6 @@ mod tests {
             (0x10, 0, 0, RESIDUAL_BER_DEFAULT_PATTERN.to_vec()),
             (0x20, 0, 0, RESIDUAL_BER_DEFAULT_PATTERN.to_vec()),
             (0x40, 0, 0, RESIDUAL_BER_DEFAULT_PATTERN.to_vec()),
-            (0, 33, 1, RESIDUAL_BER_DEFAULT_PATTERN.to_vec()),
-            (0, 1, 2, RESIDUAL_BER_DEFAULT_PATTERN.to_vec()),
             (0, 0, 0, vec![0xff]),
         ] {
             assert!(observation(
@@ -785,6 +785,21 @@ mod tests {
         duplicate.push(t).unwrap();
         assert!(observation(&duplicate, true, &Pattern::Default, 4, false).is_none());
     }
+
+    #[test]
+    fn symmetric_reply_with_impossible_forward_fields_keeps_reverse_sample() {
+        for (count, burst) in [(33, 1), (1, 2), (0, 1)] {
+            let tlvs = reply(0, count, burst, vec![0xfc, 0, 0xff, 0]);
+            assert_eq!(
+                observation(&tlvs, true, &Pattern::Default, 4, false),
+                Some(Observation::Sample {
+                    forward: None,
+                    reverse: Some(Sample::measured(4, 2, 2)),
+                })
+            );
+        }
+    }
+
     #[test]
     fn unsupported_and_integrity_gate() {
         let list = reply(0x80, 0, 0, RESIDUAL_BER_DEFAULT_PATTERN.to_vec());

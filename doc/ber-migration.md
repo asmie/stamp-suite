@@ -97,8 +97,10 @@ C alone or duplicate patterns drop that reply's BER sample. A change
 in padding size also drops the sample for symmetric probes. When you set
 `--ber-pattern`, the peer must return the same pattern sub-TLV, even for
 `ff00ff00`. A missing or changed pattern makes
-both directions unavailable for that reply. The sender fits whole pattern
-repetitions to the route MTU after accounting for the BER TLV itself.
+both directions unavailable for that reply. An impossible forward count
+or burst alone leaves usable reverse padding eligible for measurement.
+The sender fits whole pattern repetitions to the route MTU after
+accounting for the BER TLV itself.
 
 With Type 12, the sender accepts a reply with resized, empty or omitted
 padding if the reflector acknowledges the control and reports no conformance
@@ -122,7 +124,7 @@ with a zero UDP checksum; see
 off by default, rejected in open mode, and keeps base and TLV HMACs and receive
 checksum validation. There is no bidirectional zero-checksum mode and no IPv6
 support: the
-[BER draft §3](https://www.ietf.org/archive/id/draft-ietf-bpm-stamp-ber-01.txt#section-3)
+[BER draft §3](https://www.ietf.org/archive/id/draft-ietf-bpm-stamp-ber-02.txt#section-3)
 excludes IPv6 under RFC 8200. The pnet capture backend rejects zero UDP
 checksums in both families.
 
@@ -225,7 +227,7 @@ other implementation the draft names, was not available for testing.
 - An independent Python peer, `scripts/interop_ber.py`, which CI runs against
   both build profiles in both roles: 60 cases each. Its first run found a
   signing defect in stateful BER error replies, since fixed.
-- The [BER conformance matrix](conformance/draft-stamp-ber.md), which lists the
-  four Partial rows: zero-checksum validation, MTU fitting on platforms without
-  route-MTU lookup, physical LAG members, and automatic padding to the link
-  MTU.
+- The [BER conformance matrix](conformance/draft-stamp-ber.md), which records
+  five Partial rows covering zero-checksum validation, platform MTU support,
+  Type 12 sizing and pacing, physical LAG members and automatic padding to
+  the link MTU.

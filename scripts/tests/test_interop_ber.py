@@ -132,7 +132,7 @@ class BerOracleChecks(unittest.TestCase):
     def test_all_sender_summaries_and_requests(self):
         self.assertEqual(len(self.observed['senders']), 48)
         for case in self.observed['senders']:
-            wire.verify_summary(case['summary'], case['behavior'], 60)
+            wire.verify_summary(case['summary'], case['behavior'], 60, frozen=True)
             pattern = bytes.fromhex('aa55cc330f') if case['explicit'] else wire.DEFAULT
             for ordinal, request in enumerate(case['requests']):
                 present = not (ordinal > 0 and case['behavior'] in ('parent-u', 'child-u'))
@@ -153,7 +153,12 @@ class BerOracleChecks(unittest.TestCase):
                 old = target[path[-1]]
                 target[path[-1]] = not old if isinstance(old, bool) else old + 1
                 with self.subTest(behavior=case['behavior'], path=path), self.assertRaises(wire.WireError):
-                    wire.verify_summary(value, case['behavior'], 60)
+                    wire.verify_summary(value, case['behavior'], 60, frozen=True)
+
+    def test_live_gates_reject_loss_of_valid_reverse_padding(self):
+        case = next(c for c in self.observed['senders'] if c['behavior'] == 'gates')
+        with self.assertRaisesRegex(wire.WireError, 'wrong reverse sample admission'):
+            wire.verify_summary(case['summary'], 'gates', 60)
 
     def test_reflector_summary_rejects_copy_counts_and_invalid_denominators(self):
         counts = dict(valid_samples=4, excluded_samples=16, padding_bits=1984,

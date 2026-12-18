@@ -693,12 +693,13 @@ async fn type12_burst(provisioned: bool) {
 #[test]
 fn successor_fixed_counters_and_nested_pattern_are_processed() {
     // Independent wire bytes: outer Type 15, eight fixed bytes, then
-    // pattern sub-TLV Type 13 with a four-byte FF00FF00 value.
+    // pattern sub-TLV Type 13 with a four-byte FF00FF00 value. Set C
+    // throughout the request to verify that the reflector ignores it.
     let mut packet = vec![0; 44];
     packet.extend_from_slice(&[
-        0x80, 15, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 13, 0, 4, 255, 0, 255, 0,
+        0x90, 15, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0x90, 13, 0, 4, 255, 0, 255, 0,
     ]);
-    packet.extend_from_slice(&[0x80, 1, 0, 4, 0xfc, 0xc0, 255, 0]);
+    packet.extend_from_slice(&[0x90, 1, 0, 4, 0xfc, 0xc0, 255, 0]);
     let reply = process_stamp_packet(
         &packet,
         "127.0.0.1:12345".parse().unwrap(),
@@ -715,6 +716,7 @@ fn successor_fixed_counters_and_nested_pattern_are_processed() {
     assert_eq!(&reply.data[at + 4..at + 12], &[0, 0, 0, 4, 0, 0, 0, 4]);
     assert_eq!(reply.data[at + 12], 0, "known pattern must be acknowledged");
     let pad = offset(&reply.data, 44, 1);
+    assert_eq!(reply.data[pad], 0);
     assert_eq!(&reply.data[pad + 4..pad + 8], &[255, 0, 255, 0]);
 }
 

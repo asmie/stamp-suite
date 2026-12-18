@@ -1,4 +1,4 @@
-//! BER wire tests (draft-ietf-bpm-stamp-ber-01) through
+//! BER wire tests (draft-ietf-bpm-stamp-ber-02) through
 //! `process_stamp_packet`: clean padding, single-bit errors, three-bit
 //! bursts, bursts across byte boundaries and sender pattern placement.
 //! Sender construction is in sender/run.rs; reflector processing is in

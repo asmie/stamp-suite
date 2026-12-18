@@ -28,6 +28,8 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Fixed
 
+- The sender keeps usable reverse BER padding on symmetric replies even
+  when the reported forward error count or burst is impossible.
 - A Type 12 reflector now preserves forward BER when a reply resizes,
   omits or empties its padding. If the requested length would split a
   pattern, the reflector sends one shorter reply with C on Type 12 and

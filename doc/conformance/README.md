@@ -18,8 +18,8 @@ It says nothing about behavior that was not tested.
 | [RFC 10052](draft-asymmetrical-pkts.md): Reflected Test Packet Control (Type 12) | RFC 10052, September 2026 | 47 | 36 | 3 | 0 | 7 | 1 |
 | [draft-ietf-bpm-stamp-cos-ecn](draft-stamp-cos-ecn.md): CoS and ECN signaling | -00, 16 November 2026 | 31 | 19 | 3 | 0 | 9 | 0 |
 | [draft-ietf-ippm-stamp-ext-hdr](draft-stamp-ext-hdr.md): reflected headers (Types 246, 247) | -26, 27 October 2026 | 75 | 63 | 9 | 0 | 3 | 0 |
-| [draft-ietf-bpm-stamp-ber](draft-stamp-ber.md): Residual BER | -01, 2 November 2026 | 54 | 49 | 4 | 0 | 1 | 0 |
-| **Total** | | **473** | **389** | **32** | **1** | **48** | **3** |
+| [draft-ietf-bpm-stamp-ber](draft-stamp-ber.md): Residual BER | -02, 8 December 2026 | 74 | 68 | 5 | 0 | 1 | 0 |
+| **Total** | | **493** | **408** | **33** | **1** | **48** | **3** |
 
 [`standards.json`](standards.json) pins the revision of each document; see
 [Checks](#checks).
@@ -88,7 +88,7 @@ compiles, is not evidence of runtime behavior.
 | Type 12 | Three rows are Partial: exact intervals on the wire, the conservative choice of the first request, and filling a clamped reply to exactly the MTU. Requests are checked against count, size, interval, rate, volume and duration caps. Identity protection is scored only for authenticated mode with extension HMAC verification. In permissive open mode the HMAC is optional, so a request may carry none. | [RFC 10052 limits](draft-asymmetrical-pkts.md#type-12-limits), [route MTU](draft-asymmetrical-pkts.md#reply-size-and-route-mtu), [identity protection](draft-asymmetrical-pkts.md#identity-protection) |
 | Return paths | IP and SRv6 return paths work only with certain backends and routes. SR-MPLS is Excluded and gets U. Tests check the flags on processed children and that processing stops at malformed data. Copies that are protected or skipped can keep the child flags they arrived with, so the inherited requirement is Partial. A fallback reply does not prove SRH transit. | [RFC 9503 scope](rfc9503.md#scope), [nested flags](rfc9503.md#nested-flags), [privileged tests](../testing-netns.md) |
 | Management | The AgentX sub-agent is read-only (SET is not supported) and is not scored in these protocol matrices. It needs a separate master agent. YANG management is not implemented, and its expired draft is only watched. | [Observability](../usage.md#observability), [AgentX](../architecture.md#snmp-agentx-sub-agent) |
-| BER | Four rows are Partial: zero-checksum validation, platform MTU, physical LAG, and filling up to the link MTU. With TLV processing on, diagnostics report local causes of C and C flags kept from the peer in the defined child layouts. Arbitrary values, and the tails copied in legacy TLV-ignore mode, are not interpreted. The independent BER peer uses ordinary UDP checksums. Separate raw fixtures cover IPv4 packets that arrive with a zero checksum and authenticated sending. None of this shows that errors are captured at the raw link or FEC level. No maintained, compatible application has been tested as a peer. | [BER matrix](draft-stamp-ber.md), [BER migration](../ber-migration.md) |
+| BER | Five rows remain Partial due to limits on zero-checksum validation, platform MTU support, Type 12 sizing and pacing, physical LAG steering and automatic filling to the link MTU. With TLV processing on, diagnostics report local causes of C and C flags kept from the peer in the defined child layouts. Arbitrary values, and the tails copied in legacy TLV-ignore mode, are not interpreted. The independent BER peer uses ordinary UDP checksums. Separate raw fixtures cover IPv4 packets that arrive with a zero checksum and authenticated sending. None of this shows that errors are captured at the raw link or FEC level. No maintained, compatible application has been tested as a peer. | [BER matrix](draft-stamp-ber.md), [BER migration](../ber-migration.md) |
 | CoS/ECN | ECN capability reporting from BPM revision 00 is implemented. RPE=01 says that marking is unavailable, including on Windows, and sender diagnostics recognize it. The DSCP fallback uses the received value only if policy admits it, and otherwise picks a third value that policy permits. An empty policy answers on DSCP 0 with RPD=01 and C. If the backend cannot enforce a restricted policy, the reflector sends no reply to the CoS request. For this profile, the frozen RFC 8972 text's unconditional fallback to DSCP2 is Partial. Consistency with RFC 3168 and RFC 9330 controllers is also Partial. Reverse feedback works on Linux and macOS. | [Successor changes](draft-stamp-cos-ecn.md#bpm-00-successor-changes), [empty policy](draft-stamp-cos-ecn.md#empty-policy) |
 | Platforms and hardware | There is no evidence yet from physical LAGs or NIC timestamps. macOS has software receive timestamps. The Windows checks run without a capture driver, so they show nothing about capture through one. A cross-build is not a native runtime test. | [Release procedures](../releasing.md), [hardware timestamps](../testing-hardware-timestamps.md) |
 
@@ -98,7 +98,7 @@ The [IANA STAMP registries](https://www.iana.org/assignments/stamp-tlv-types)
 list Type 15 for Residual BER in Padding and sub-TLV Type 13 for its pattern.
 Both allocations expire on 7 December 2027 unless renewed or made permanent.
 `src/tlv/core.rs` defines both numbers. The [BER matrix](draft-stamp-ber.md)
-tracks the remaining transition from revision 01 to 02.
+covers revision 02, including asymmetric replies and directional counters.
 
 Requests using retired outer Types 240–243 get U. Type 242 collided with
 another implementation's Heartbeat TLV. The current TLV always carries

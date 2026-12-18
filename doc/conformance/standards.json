@@ -25,7 +25,7 @@
     {
       "kind": "draft",
       "name": "draft-ietf-bpm-stamp-ber",
-      "revision": "01",
+      "revision": "02",
       "matrix": "doc/conformance/draft-stamp-ber.md"
     },
     {

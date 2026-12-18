@@ -272,6 +272,8 @@ values also need a verified HMAC TLV. Missing, invalid or unverifiable
 metadata adds no directional sample, but the authenticated base reply is
 still counted. Without a key, these measurements are not authenticated.
 
+An impossible forward count or burst excludes only the forward result.
+The sender still measures usable reverse padding on a valid reply.
 With symmetric probes, BER uses the first accepted reply to a pending probe.
 With Reflected Test Packet Control (Type 12), the sender keeps two counts
 within the [reply history](#probes-reply-copies-and-duplicates).
@@ -284,8 +286,7 @@ within the [reply history](#probes-reply-copies-and-duplicates).
   the actual number of returned padding bits.
 
 A recognized Type 12 reply can resize padding in whole pattern repetitions.
-Empty or omitted padding allows only a forward result. An impossible forward
-count or burst still permits a valid reverse result. C on Type 12 or BER
+Empty or omitted padding allows only a forward result. C on Type 12 or BER
 excludes both results. A later valid copy can supply a missing result.
 For example, one probe with 16 padding bytes and three valid replies with
 8 padding bytes and distinct reflector sequences contributes 128 forward
