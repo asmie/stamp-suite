@@ -67,9 +67,20 @@ impl Rules {
             "output",
             "{ type filter hook output priority mangle; policy accept; }",
         ]);
-        let family = if ip == "::1" { "ip6" } else { "ip" };
+        let ipv6 = ip == "::1";
+        let family = if ipv6 { "ip6" } else { "ip" };
         for (port_field, value) in [("dport", case.forward), ("sport", case.reverse)] {
             if let Some(value) = value {
+                assert!(value <= 3);
+                let rewrite = if ipv6 {
+                    // nft 1.1.6 compiles "ip6 ecn set" to a byte write at
+                    // offset 1, which some kernels silently skip. Update the
+                    // first 16 bits instead, preserving version, DSCP and the
+                    // high nibble of the flow label (Linux df07998dfd40).
+                    format!("@nh,0,16 set @nh,0,16 & 0xffcf | {:#06x}", value << 4)
+                } else {
+                    format!("ip ecn set {value}")
+                };
                 nft(&[
                     "add",
                     "rule",
@@ -85,19 +96,18 @@ impl Rules {
                     port_field,
                     &port.to_string(),
                     "counter",
-                    family,
-                    "ecn",
-                    "set",
-                    &value.to_string(),
+                    &rewrite,
                 ]);
             }
         }
         rules
     }
 
-    fn verify(&self, case: Case) -> serde_json::Value {
-        let json: serde_json::Value =
-            serde_json::from_slice(&nft(&["-j", "list", "table", "inet", TABLE])).unwrap();
+    fn snapshot(&self) -> serde_json::Value {
+        serde_json::from_slice(&nft(&["-j", "list", "table", "inet", TABLE])).unwrap()
+    }
+
+    fn verify(json: &serde_json::Value, case: Case) {
         let counters: Vec<_> = json["nftables"]
             .as_array()
             .unwrap()
@@ -111,7 +121,6 @@ impl Rules {
             counters,
             vec![COUNT; usize::from(case.forward.is_some()) + usize::from(case.reverse.is_some())]
         );
-        json
     }
 
     fn finish(self) {
@@ -236,8 +245,8 @@ fn verify_pair(request: &Packet, reply: &Packet, mode: Mode, case: Case) {
     let reverse = case
         .reverse
         .unwrap_or(if case.denied { 0 } else { case.requested });
-    assert_eq!(request.tos, (46 << 2) | forward);
-    assert_eq!(reply.tos, (46 << 2) | reverse);
+    assert_eq!(request.tos, (46 << 2) | forward, "request traffic class");
+    assert_eq!(reply.tos, (46 << 2) | reverse, "reply traffic class");
     assert_eq!(request.source, reply.target);
     assert_eq!(request.target, reply.source);
     verify_tlvs(
@@ -422,6 +431,13 @@ fn trial(ip: &str, mode: Mode, case: Case) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    // Keep counters and endpoint observations even when a wire check fails.
+    let rule_counters = rules.snapshot();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    if let Some(evidence) = evidence {
+        evidence.finish(&report, &rule_counters);
+    }
+    Rules::verify(&rule_counters, case);
     assert_eq!(packets.len(), 2 * COUNT as usize);
     for sequence in 0..COUNT as u32 {
         verify_pair(
@@ -431,8 +447,6 @@ fn trial(ip: &str, mode: Mode, case: Case) {
             case,
         );
     }
-    let rule_counters = rules.verify(case);
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["packets_sent"], COUNT);
     assert_eq!(report["packets_received"], COUNT);
     assert_eq!(report["packets_lost"], 0);
@@ -479,9 +493,6 @@ fn trial(ip: &str, mode: Mode, case: Case) {
         assert!(report.get("congestion").is_none());
     }
     rules.finish();
-    if let Some(evidence) = evidence {
-        evidence.finish(&report, &rule_counters);
-    }
     eprintln!(
         "ECN path verified: {} {ip} key_mode={mode:?}, {COUNT} packet pairs",
         case.name

@@ -209,8 +209,14 @@ a physical SRv6 fabric.
 real kernel ECN rewrites and real reflector processing. It runs in one private
 network namespace over loopback. Separate nftables output rules match the
 reflector's assigned UDP port, and each rule changes only the two ECN bits.
-That DSCP stays unchanged is checked separately. The fixture does not fabricate
-or alter either endpoint's packet payload.
+IPv4 uses `ip ecn set`. For IPv6, nftables 1.1.6 compiles `ip6 ecn set` to a
+one-byte write at offset 1. Linux kernels with [network header write
+restrictions](https://github.com/torvalds/linux/commit/df07998dfd40796a05fff7ffea2661ad65ed42a7)
+can silently skip that write, as observed on Ubuntu `7.0.0-1024-azure`.
+The fixture masks the first 16 bits of the IPv6
+header with `0xffcf` and inserts ECN in bits 5 and 4 of the second byte.
+This preserves the version, DSCP and flow label. The capture checks DSCP
+separately. The rules leave both endpoints' payloads unchanged.
 
 Build as a normal user, then enter a fresh user and network namespace. Install
 `iproute2`, `nftables` and `util-linux`. The kernel must support nftables ECN
@@ -243,8 +249,10 @@ When `STAMP_ECN_CAPTURE_DIR` is set, each case writes a raw-IP `.pcap` and a
 `.json` with the sender report and the nftables counters. CI keeps both
 profiles' captures in its privileged-test artifacts. Capture timestamps are the
 times userspace dequeued the packets, so they say nothing about latency. A
-failed case can leave partial pcaps. Only a successful test run establishes all
-assertions. Inspect a capture with `tcpdump -nn -vv -r FILE.pcap` and match it
+failed case can leave partial pcaps. The fixture saves the JSON before
+checking the packet pairs so a mismatch can be compared with the rule hit
+counts. A hit shows that a packet matched the rule. Use the capture to
+confirm the rewrite. Inspect it with `tcpdump -nn -vv -r FILE.pcap` and match it
 against its JSON report. This shows controlled Linux kernel rewriting on
 loopback. It does not locate a physical hop, and it does not cover multi-host
 routing or native Windows/macOS behavior.
