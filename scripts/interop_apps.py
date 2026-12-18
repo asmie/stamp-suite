@@ -5,9 +5,12 @@ A loopback relay records payloads and traffic class; direct cases bypass it.
 Exit status reports completion, not interoperability success.
 """
 import argparse
+from collections import Counter
+import csv
 import contextlib
 import hashlib
 import hmac
+import io
 import itertools
 import json
 import os
@@ -27,9 +30,14 @@ ROOT = Path(__file__).resolve().parents[1]
 EXPECTATIONS = ROOT / 'scripts/interop_expectations.json'
 KEY = 'interop-test-key-2026'
 WRONG_KEY = 'incorrect-key-2026'
-ENV = {**os.environ, 'TOKIO_WORKER_THREADS': '2', 'ROCKET_WORKERS': '2',
-       'PYTHONPATH': '/tmp/stamp-interop-twampy/src'}
+ENV = {**os.environ, 'TOKIO_WORKER_THREADS': '2', 'ROCKET_WORKERS': '2'}
 ENV.pop('STAMP_HMAC_KEY', None)
+
+
+def peer_env(args, app):
+    if app == 'twampy':
+        return {**ENV, 'PYTHONPATH': str(args.twampy_source / 'src'), 'PYTHONDONTWRITEBYTECODE': '1'}
+    return ENV
 
 
 def udp(ip):
@@ -152,6 +160,7 @@ def sender_cmd(args, case, ip, target, source):
     if app == 'xilong':
         return ['/tmp/stamp-interop-xilong/build/stamp-client', '-c', '2', '-P', str(target)] + (
             ['-p'] if auth else []) + [ip]
+    # This CUJO revision splits on the last colon and expects unbracketed IPv6.
     return [str(args.cujo / 'twamp-light-client'), f'{ip}:{target}', '-a', ip,
             '-P', str(source), '-n', '2', '-l', str(case.get('padding', 128)), '-t', '1',
             '--ip', '6' if ':' in ip else '4', '-i', '20', '--constant-inter-packet-delay',
@@ -192,6 +201,8 @@ def reflector(args, case, ip, p, directory, result):
         result['meta_port'] = meta
     elif app == 'twampy':
         cmd = ['python3', '-m', 'twampy', 'responder', endpoint(ip, p), '-d']
+        if case.get('group') == 'light':
+            cmd += ['--padding', '6']  # 38-byte response prefix + 6 zeroes.
     elif app == 'stamplite':
         cmd = ['/tmp/stamp-interop-stamplite/build/stamp_receiver', '-b', ip, '-p', str(p),
                '-s', str(int(stateful)), '-a', str(int(case.get('reflector_auth', False))),
@@ -203,7 +214,7 @@ def reflector(args, case, ip, p, directory, result):
                '--ip', '6' if ':' in ip else '4']
     result['reflector_command'] = cmd
     with (directory / 'reflector.log').open('w+') as log:
-        proc = subprocess.Popen(cmd, stdout=log, stderr=log, env=ENV,
+        proc = subprocess.Popen(cmd, stdout=log, stderr=log, env=peer_env(args, app),
                                 stdin=subprocess.PIPE if app == 'xilong' else subprocess.DEVNULL)
         if app == 'xilong':
             proc.stdin.write((KEY + '\n').encode()); proc.stdin.flush()
@@ -224,7 +235,10 @@ def reflector(args, case, ip, p, directory, result):
             result['reflector_exited_early'] = proc.poll() is not None
             proc.send_signal(signal.SIGINT)
             try:
-                proc.wait(timeout=.5)
+                # The pinned Teaparty receiver checks cancellation between
+                # blocking reads. Bound idle teardown after the capture ends.
+                pinned_tea = app == 'tea' and (args.peer_dir or args.tea_source)
+                proc.wait(timeout=.05 if pinned_tea else .5)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
@@ -319,6 +333,15 @@ def examine(result, case):
     elif case['sender'] == 'tea':
         result['accepted'] = int('Deserialized response:' in output and
                                  not any(x in output for x in ('InvalidSignature', 'Reflected contents are wrong', 'Could not deserialize')))
+    elif case['sender'] in ('twampy', 'cujo'):
+        # A successful process exit does not imply reception. Match distinct
+        # sequence numbers in the peer's own results against captured requests.
+        if case['sender'] == 'twampy':
+            received = set(re.findall(r'Reply from .*?\[rseq=\d+ sseq=(\d+) ', output))
+        else:
+            rows = csv.DictReader(io.StringIO(result.get('sender_stdout', '')))
+            received = {row.get('Snd#') for row in rows if row.get('LOST') == '0'}
+        result['accepted'] = sum(str(int.from_bytes(seq, 'big')) in received for seq in tx)
     else:
         result['accepted'] = None
         if case['sender'] == 'stamplite':
@@ -369,7 +392,7 @@ def run_case(args, case, index):
                     work.mkdir()
                     for folder in ('logs', 'json'):
                         (Path(tmp) / 'data' / folder).mkdir(parents=True)
-                    proc = subprocess.Popen(cmd, stdout=out, stderr=err, env=ENV, cwd=work,
+                    proc = subprocess.Popen(cmd, stdout=out, stderr=err, env=peer_env(args, case['sender']), cwd=work,
                                             stdin=subprocess.PIPE if case['sender'] == 'xilong' else subprocess.DEVNULL)
                     if case['sender'] == 'xilong' and case.get('sender_auth'):
                         proc.stdin.write((KEY + '\n').encode()); proc.stdin.flush()
@@ -501,11 +524,38 @@ def matrix(suite):
                                reflector_clock=clock, reflector_options=['--strict-packets'] if strict else [], group='other-sender')
 
 
-def pinned_profile():
-    raw = EXPECTATIONS.read_bytes()
+def light_cases(profile):
+    """Keep the TWAMP-Light intersection at 44 bytes with zero SSID."""
+    expected = {(sender, reflector, ip)
+                for peer in ('twampy', 'cujo') for ip in ('127.0.0.1', '::1')
+                for sender, reflector in (('stamp', peer), (peer, 'stamp'))}
+    cases = []
+    for spec in profile['cases']:
+        sender, reflector, ip = spec['sender'], spec['reflector'], spec['ip']
+        if (sender, reflector, ip) not in expected or spec['expect'] != 'base':
+            raise ValueError(f'invalid Light expectation: {spec}')
+        expected.remove((sender, reflector, ip))
+        case = dict(group='light', sender=sender, reflector=reflector, ip=ip, count=2,
+                    sender_auth=False, reflector_auth=False, extensions=[], ssid=0, key_relation='same')
+        if sender != 'stamp':
+            # twampy takes padding after its 14-byte prefix. CUJO takes total size.
+            case['padding'] = 30 if sender == 'twampy' else 44
+        cases.append(case)
+    if expected:
+        raise ValueError(f'missing Light cases: {expected}')
+    return cases
+
+
+def pinned_profile(suite='pinned'):
+    path = EXPECTATIONS.with_name('interop_light.json') if suite == 'light' else EXPECTATIONS
+    raw = path.read_bytes()
     profile = json.loads(raw)
     if profile['schema_version'] != 1 or not profile['cases']:
         raise ValueError('invalid interop expectations')
+    if suite == 'light':
+        cases = light_cases(profile)
+        profile['cases'] = [dict(spec, auth=False, extensions=[]) for spec in profile['cases']]
+        return profile, cases, hashlib.sha256(raw).hexdigest()
     cases = []
     for spec in profile['cases']:
         sender, reflector = spec['sender'], spec['reflector']
@@ -553,51 +603,95 @@ def file_digest(path):
     return digest.hexdigest()
 
 
+def peer_pins(suite):
+    profiles = ('pinned', 'light') if suite == 'full' else (suite,)
+    return {key: pin for name in profiles for key, pin in pinned_profile(name)[0]['peers'].items()}
+
+
+def configure_peers(args, metadata):
+    """Resolve all checked executables from the verified source directories."""
+    sources = {}
+    binaries = [args.stamp]
+    if args.suite in ('pinned', 'full'):
+        source = args.peer_dir / 'tea' if args.peer_dir else args.tea_source
+        sources['tea'] = source.resolve()
+        args.tea = sources['tea'] / 'target/debug/teaparty'
+        binaries.append(args.tea)
+    if args.suite in ('light', 'full'):
+        sources.update(twampy=args.peer_dir / 'twampy', cujo=args.peer_dir / 'cujo')
+        args.twampy_source = sources['twampy']
+        args.cujo = sources['cujo'] / 'build'
+        binaries.extend([args.cujo / 'twamp-light-client', args.cujo / 'twamp-light-server'])
+    pins = peer_pins(args.suite)
+    metadata['peer_revisions'] = {name: verify_checkout(source, pins[name]['revision'])
+                                  for name, source in sources.items()}
+    for path in binaries:
+        if not path.is_file() or not os.access(path, os.X_OK):
+            raise ValueError(f'missing executable: {path}')
+    if 'twampy' in sources:
+        entry = args.twampy_source / 'src/twampy/__main__.py'
+        if not entry.is_file():
+            raise ValueError(f'missing twampy entry point: {entry}')
+        binaries.append(entry)
+    return binaries
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--stamp', type=Path, default=ROOT / 'target/debug/stamp-suite')
     parser.add_argument('--tea', type=Path, help='Teaparty executable for exploratory runs')
     parser.add_argument('--tea-source', type=Path, help='Clean Teaparty checkout for the pinned suite')
     parser.add_argument('--cujo', type=Path, default=Path('/tmp/stamp-interop-cujo/build'))
+    parser.add_argument('--peer-dir', type=Path, help='Root of verified tea, twampy and cujo checkouts')
     parser.add_argument('--report', type=Path, required=True)
+    parser.add_argument('--case-dir', type=Path, help='Stream individual case records to a new directory')
     suites = parser.add_mutually_exclusive_group()
     suites.add_argument('--cases', type=Path, help='Run explicit JSON case configurations')
-    suites.add_argument('--suite', choices=['pinned', 'smoke', 'core', 'subsets', 'pairs', 'other', 'full'], default='full')
+    suites.add_argument('--suite', choices=['pinned', 'light', 'smoke', 'core', 'subsets', 'pairs', 'other', 'full'], default='full')
     args = parser.parse_args()
     args.stamp = args.stamp.resolve()
+    args.twampy_source = Path('/tmp/stamp-interop-twampy')
+    args.cujo = args.cujo.resolve()
     metadata = {'suite': 'custom' if args.cases else args.suite}
-    if args.suite == 'pinned':
-        if not args.tea_source or args.tea:
-            parser.error('use --tea-source for the pinned suite and build target/debug/teaparty there')
-        profile, cases, metadata['expectations_sha256'] = pinned_profile()
-        source = args.tea_source.resolve()
-        args.tea = source / 'target/debug/teaparty'
+    if args.peer_dir:
+        args.peer_dir = args.peer_dir.resolve()
+        if args.cases or args.suite not in ('pinned', 'light', 'full') or args.tea_source:
+            parser.error('--peer-dir requires --suite pinned, light or full and replaces --tea-source')
+    if args.suite in ('pinned', 'light') or args.peer_dir:
+        if args.tea or not (args.peer_dir or (args.suite == 'pinned' and args.tea_source)):
+            parser.error('use --peer-dir for verified runs or --tea-source for --suite pinned')
         try:
-            revision = verify_checkout(source, profile['peers']['tea']['revision'])
+            binaries = configure_peers(args, metadata)
+            if args.suite == 'full':
+                cases = list(matrix('full'))
+            else:
+                _, cases, metadata['expectations_sha256'] = pinned_profile(args.suite)
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             parser.error(str(error))
-        metadata['peer_revisions'] = {'tea': revision}
-        for path in (args.stamp, args.tea):
-            if not path.is_file() or not os.access(path, os.X_OK):
-                parser.error(f'missing executable: {path}')
     else:
         args.tea = (args.tea or Path('/tmp/stamp-interop-teaparty-target/debug/teaparty')).resolve()
         cases = json.loads(args.cases.read_text()) if args.cases else list(matrix(args.suite))
+        binaries = [p for p in (args.stamp, args.tea) if p.is_file()]
     report = {'started_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
               'platform': platform.platform(), 'expected': len(cases), 'cases': [],
               'runner_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-              'binary_sha256': {str(p): file_digest(p) for p in (args.stamp, args.tea) if p.is_file()},
+              'binary_sha256': {str(p): file_digest(p) for p in binaries},
               **metadata}
     args.report.parent.mkdir(parents=True, exist_ok=True)
+    if args.case_dir:
+        args.case_dir.mkdir(parents=True)
+        args.report.write_text(json.dumps(report, indent=2) + '\n')
+    counts = Counter()
     for index, case in enumerate(cases):
         result = run_case(args, case, index)
         report['cases'].append(result)
+        counts[result['outcome']] += 1
+        if args.case_dir:
+            (args.case_dir / f'{index:04}.json').write_text(json.dumps(result, indent=2) + '\n')
         if (index + 1) % 20 == 0 or index == len(cases) - 1:
-            args.report.write_text(json.dumps(report, indent=2) + '\n')
-            counts = {}
-            for r in report['cases']:
-                counts[r['outcome']] = counts.get(r['outcome'], 0) + 1
-            print(f'{index + 1}/{len(cases)} {counts}', flush=True)
+            if not args.case_dir:
+                args.report.write_text(json.dumps(report, indent=2) + '\n')
+            print(f'{index + 1}/{len(cases)} {dict(counts)}', flush=True)
     report['completed_utc'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
     args.report.write_text(json.dumps(report, indent=2) + '\n')
 

@@ -64,26 +64,44 @@ def audit(case, decoded=None):
     return sorted(set(notes))
 
 
-def report_specs(report):
+def report_specs(report, require_full=False):
     """Match the whole run to the local profile before scoring any case."""
     cases = report['cases']
     if not cases or len(cases) != report['expected'] or any(c['id'] != i for i, c in enumerate(cases)):
         raise ValueError('incomplete or misnumbered case set')
-    if report.get('suite') != 'pinned':
+    suite = report.get('suite')
+    if require_full and suite != 'full':
+        raise ValueError('expected a full matrix report')
+    if not require_full and suite not in ('pinned', 'light'):
         return [None] * len(cases)
-    profile, configs, digest = apps.pinned_profile()
-    if report.get('expectations_sha256') != digest or len(cases) != len(configs):
-        raise ValueError('pinned expectations or case count changed')
-    if report.get('peer_revisions') != {k: v['revision'] for k, v in profile['peers'].items()}:
+    if report.get('peer_revisions') != {k: v['revision'] for k, v in apps.peer_pins(suite).items()}:
         raise ValueError('unexpected peer revision')
     binaries = report['binary_sha256']
-    if not report.get('completed_utc') or len(binaries) != 2 or not all(
+    expected_binaries = {'pinned': 2, 'light': 4, 'full': 5}[suite]
+    if not report.get('completed_utc') or len(binaries) != expected_binaries or not all(
             re.fullmatch('[a-f0-9]{64}', value) for value in binaries.values()):
         raise ValueError('incomplete run or missing binary digests')
+    if require_full:
+        # Some exploratory modes intentionally cannot exchange packets. Require
+        # every configured attempt without assigning it a compatibility verdict.
+        for case, config in zip(cases, apps.matrix('full'), strict=True):
+            if any(case[k] != v for k, v in config.items()):
+                raise ValueError(f'case {case["id"]} differs from full matrix')
+            if not case.get('harness_error') and not (
+                    case.get('sender_command') and case.get('reflector_command') and
+                    type(case.get('sender_exit')) is int and type(case.get('reflector_exit')) is int and
+                    isinstance(case.get('wire'), list) and all(isinstance(case.get(k), str)
+                    for k in ('sender_stdout', 'sender_stderr', 'reflector_log'))):
+                raise ValueError(f'case {case["id"]} missing execution evidence')
+        return [None] * len(cases)
+    profile, configs, digest = apps.pinned_profile(suite)
+    if report.get('expectations_sha256') != digest or len(cases) != len(configs):
+        raise ValueError('pinned expectations or case count changed')
     for case, config in zip(cases, configs):
         if (any(case[k] != v for k, v in config.items()) or case.get('direct') or
                 case.get('tamper') or not case.get('stateful', True) or
-                case.get('ip', '127.0.0.1') != '127.0.0.1'):
+                case.get('ssid', 42) != config.get('ssid', 42) or
+                case.get('ip', '127.0.0.1') != config.get('ip', '127.0.0.1')):
             raise ValueError(f'case {case["id"]} differs from pinned configuration')
     return profile['cases']
 
@@ -181,7 +199,7 @@ def evaluate(case, spec, decoded, notes):
     if len(requests) != case['requests']:
         return 'regression', 'duplicate request sequence'
     for data, record in requests.values():
-        if len(data) < (112 if auth else 44) or int.from_bytes(data[ssid:ssid+2], 'big') != 42:
+        if len(data) < (112 if auth else 44) or int.from_bytes(data[ssid:ssid+2], 'big') != case.get('ssid', 42):
             return 'regression', 'invalid request base or SSID'
         if auth:
             key = apps.WRONG_KEY if case['key_relation'] == 'wrong' else apps.KEY
@@ -209,7 +227,7 @@ def evaluate(case, spec, decoded, notes):
     return spec['expect'], spec.get('reason', '')
 
 
-def summarize(directory, check):
+def summarize(directory, check, require=None):
     rows = []
     index = {'reports': [], 'totals': {}, 'semantic_audit': {}}
     paths = sorted(list(directory.glob('*.json')) + list(directory.glob('*.json.gz')))
@@ -223,10 +241,11 @@ def summarize(directory, check):
             if check:
                 raise ValueError(f'{path}: expected an application report')
             continue  # Existing independent fixture runner has a different schema.
-        specs = report_specs(report)
-        if check and specs[0] is None:
+        specs = report_specs(report, require_full=require == 'full')
+        if check and require != 'full' and specs[0] is None:
             raise ValueError(f'{path}: exploratory reports cannot be checked')
-        entry = {'file': path.name, 'uncompressed_sha256': hashlib.sha256(payload).hexdigest(),
+        entry = {'file': path.name, 'suite': report.get('suite'),
+                 'uncompressed_sha256': hashlib.sha256(payload).hexdigest(),
                  'file_sha256': hashlib.sha256(raw).hexdigest(),
                  'expected': report['expected'], 'completed': len(report['cases']),
                  'runner_sha256': report['runner_sha256'],
@@ -242,11 +261,16 @@ def summarize(directory, check):
             else:
                 notes = audit(case)
                 verdict, reason = 'unscored', ''
+                if require == 'full' and case.get('harness_error'):
+                    verdict, reason = 'infrastructure-error', case['harness_error']
             result = {'id': case['id'], 'expected_result': spec['expect'] if spec else '',
                       'verdict': verdict, 'reason': reason,
                       'base_accepted': bool(case.get('accepted')),
                       'validated_extensions': '+'.join(spec['extensions']) if verdict == 'extensions' else ''}
             entry['cases'].append(result)
+            if check and verdict in ('regression', 'infrastructure-error'):
+                print(f'{path.name} case {case["id"]} ({case["sender"]} -> {case["reflector"]}) '
+                      f'{verdict}: {reason!r}', file=sys.stderr)
             flags = {letter: sorted({f['type'] for r in case['wire'] if r['direction'] == 'reply'
                                      for f in r.get('tlvs', []) if f['flags'] & mask})
                      for letter, mask in [('U', 128), ('M', 64), ('I', 32), ('C', 16)]}
@@ -276,6 +300,10 @@ def summarize(directory, check):
         entry['outcomes'] = dict(collections.Counter(c['outcome'] for c in report['cases']))
     if not rows:
         raise ValueError('no application reports to evaluate')
+    if require:
+        expected = ['light', 'pinned'] if require == 'stable' else ['full']
+        if sorted(r['suite'] for r in index['reports']) != expected:
+            raise ValueError(f'require exactly one report for each of {expected}')
     verdicts = collections.Counter(r['verdict'] for r in rows)
     index['totals'] = {'verdicts': dict(verdicts),
                        'attempted_cases': len(rows),
@@ -302,10 +330,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path)
     parser.add_argument('--check', action='store_true', help='Require complete pinned runs and matching verdicts')
+    parser.add_argument('--require', choices=('stable', 'full'),
+                        help='Require both checked suites or complete exploratory matrix coverage')
     args = parser.parse_args(argv)
     try:
-        return summarize(args.directory, args.check)
-    except (OSError, EOFError, ValueError, TypeError, KeyError, AttributeError, zlib.error) as error:
+        return summarize(args.directory, args.check or bool(args.require), args.require)
+    except (OSError, EOFError, ValueError, TypeError, KeyError, AttributeError, zlib.error, csv.Error) as error:
         print(f'Invalid interop evidence: {error}', file=sys.stderr)
         return 2
 

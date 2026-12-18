@@ -164,6 +164,98 @@ class PinnedInterop(unittest.TestCase):
             self.assertEqual(index['totals']['verdicts'], {'unscored': 1})
             self.assertEqual(self.run_summary(directory, '--check'), 2)
 
+    def light_report(self):
+        profile, configs, digest = apps.pinned_profile('light')
+        report = dict(self.report, suite='light', expected=len(configs), cases=[],
+                      expectations_sha256=digest, binary_sha256={str(i): 'a'*64 for i in range(4)},
+                      peer_revisions={k: v['revision'] for k, v in profile['peers'].items()})
+        # Reuse the recorded open exchange with the Light zero session field.
+        for i, config in enumerate(configs):
+            case = copy.deepcopy(self.cases[0])
+            case.update(config, id=i)
+            for record in case['wire']:
+                record['hex'] = record['hex'][:28] + '0000' + record['hex'][32:]
+            if case['sender'] == 'twampy':
+                case['sender_stdout'] = ''.join(
+                    f'Reply from {case["ip"]} [rseq={n} sseq={n} rtt=0.1ms]\n' for n in range(2))
+            if case['sender'] == 'cujo':
+                case['sender_stdout'] = 'Snd#,Rcv#,LOST\n0,0,0\n1,1,0\n'
+            report['cases'].append(case)
+        return report
+
+    def test_stable_requires_exactly_one_of_each_suite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            options = ('--require', 'stable')
+            (directory / 'pinned.json').write_text(json.dumps(self.report))
+            self.assertEqual(self.run_summary(directory, *options), 2)
+            light = self.light_report()
+            (directory / 'light.json').write_text(json.dumps(light))
+            self.assertEqual(self.run_summary(directory, *options), 0)
+            totals = json.loads((directory / 'index.json').read_text())['totals']
+            self.assertEqual(totals['attempted_cases'], 20)
+            self.assertEqual(totals['verdicts']['base'], 12)
+            (directory / 'duplicate.json').write_text(json.dumps(light))
+            self.assertEqual(self.run_summary(directory, *options), 2)
+
+    def test_light_requires_both_roles_and_families(self):
+        profile, _, _ = apps.pinned_profile('light')
+        self.assertEqual(len(apps.light_cases(profile)), 8)
+        profile['cases'].pop()
+        with self.assertRaises(ValueError):
+            apps.light_cases(profile)
+        report = self.light_report()
+        report['cases'][0]['ip'] = '::1'
+        with self.assertRaises(ValueError):
+            summary.report_specs(report)
+
+    def test_light_sender_success_needs_each_sequence(self):
+        report = self.light_report()
+        for case, spec in zip(report['cases'], summary.report_specs(report)):
+            if case['sender'] == 'stamp':
+                continue
+            with self.subTest(peer=case['sender'], ip=case['ip']):
+                if case['sender'] == 'twampy':
+                    case['sender_stdout'] = case['sender_stdout'].replace('sseq=1', 'sseq=0')
+                else:
+                    case['sender_stdout'] = 'Snd#,Rcv#,LOST\n0,0,0\n1,1,1\n2,2,0\n'
+                decoded = apps.examine(case, case)
+                self.assertEqual(case['accepted'], 1)
+                self.assertEqual(summary.evaluate(case, spec, decoded, [])[0], 'regression')
+
+    def test_full_matrix_coverage(self):
+        configs = list(apps.matrix('full'))
+        self.assertEqual(len(configs), 2154)
+        cases = [dict(config, id=i, sender_command=['sender'], sender_exit=0, sender_stdout='',
+                      sender_stderr='', reflector_command=['reflector'], reflector_exit=-9,
+                      reflector_log='', wire=[]) for i, config in enumerate(configs)]
+        report = dict(suite='full', cases=cases, expected=len(cases), completed_utc='end',
+                      binary_sha256={str(i): 'b'*64 for i in range(5)},
+                      peer_revisions={k: v['revision'] for k, v in apps.peer_pins('full').items()})
+        self.assertEqual(summary.report_specs(report, require_full=True), [None]*len(cases))
+        cases[-1].pop('reflector_log')
+        with self.assertRaises(ValueError):
+            summary.report_specs(report, require_full=True)
+        cases.pop()
+        report['expected'] -= 1
+        with self.assertRaises(ValueError):
+            summary.report_specs(report, require_full=True)
+
+    def test_case_archive_survives_interrupted_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / 'report.json'
+            records = Path(tmp) / 'cases'
+            command = ['interop_apps.py', '--suite', 'smoke', '--report', str(report),
+                       '--case-dir', str(records), '--stamp', '/missing', '--tea', '/missing']
+            result = dict(id=0, outcome='no-reply', wire=[], sender_stdout='captured')
+            with patch.object(sys, 'argv', command), patch.object(
+                    apps, 'run_case', side_effect=[result, KeyboardInterrupt()]):
+                with self.assertRaises(KeyboardInterrupt):
+                    apps.main()
+            self.assertEqual(json.loads((records / '0000.json').read_text()), result)
+            self.assertNotIn('completed_utc', json.loads(report.read_text()))
+            self.assertEqual(self.run_summary(report.parent, '--require', 'stable'), 2)
+
     @patch.object(apps.subprocess, 'check_output')
     def test_checkout_must_be_clean_and_pinned(self, git):
         revision = self.report['peer_revisions']['tea']

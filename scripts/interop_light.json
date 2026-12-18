@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "peers": {
+    "twampy": {
+      "repository": "https://github.com/Nokia-steward/twampy",
+      "revision": "885b986d277bfcd7dac2954f96fc9f4d18779b11"
+    },
+    "cujo": {
+      "repository": "https://github.com/getCUJO/twamp-light",
+      "revision": "fcda9cb58eb9d63a229b62f2e81df54e1bc4a116"
+    }
+  },
+  "cases": [
+    {"sender": "stamp", "reflector": "twampy", "ip": "127.0.0.1", "expect": "base"},
+    {"sender": "twampy", "reflector": "stamp", "ip": "127.0.0.1", "expect": "base"},
+    {"sender": "stamp", "reflector": "twampy", "ip": "::1", "expect": "base"},
+    {"sender": "twampy", "reflector": "stamp", "ip": "::1", "expect": "base"},
+    {"sender": "stamp", "reflector": "cujo", "ip": "127.0.0.1", "expect": "base"},
+    {"sender": "cujo", "reflector": "stamp", "ip": "127.0.0.1", "expect": "base"},
+    {"sender": "stamp", "reflector": "cujo", "ip": "::1", "expect": "base"},
+    {"sender": "cujo", "reflector": "stamp", "ip": "::1", "expect": "base"}
+  ]
+}

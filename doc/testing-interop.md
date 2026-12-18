@@ -7,6 +7,66 @@ payloads and traffic class. The runner records evidence. Use the
 [summarizer](../scripts/summarize_interop_apps.py) with `--check` to enforce
 the [pinned expectations](../scripts/interop_expectations.json).
 
+## Application interoperability in CI
+
+The [interoperability workflow](../.github/workflows/interop.yml) checks 20
+exchanges on pull requests targeting `master` or `1.0-line`. The gate requires
+one complete report from each suite and every verdict must match.
+
+| Suite | Coverage |
+|---|---|
+| `pinned` | 12 Teaparty cases in both directions, including authentication and TLV checks described below |
+| `light` | 8 [TWAMP-Light cases](../scripts/interop_light.json) covering twampy and CUJO as sender and reflector on IPv4 and IPv6 |
+
+Light uses two open 44-byte probes per case with SSID zero. twampy adds 30
+padding bytes to its 14-byte sender prefix and six to its 38-byte response
+prefix. CUJO takes the total payload size. The check matches both captured
+requests to their replies and verifies that the sender reported reception of
+both sequences. This profile covers base compatibility only.
+
+Tuesday runs at 04:17 UTC and manual runs also exercise the full matrix.
+`--require full` checks the pinned revisions, all 2,154 configured attempts
+in order, and execution evidence. Setup errors fail the run. The matrix
+includes mixed authentication modes, deliberate malformations and unsupported
+combinations. Its protocol outcomes remain exploratory. A successful scheduled
+run establishes that the stable cases matched and the exploration completed.
+
+The workflow builds public peer code on an ephemeral GitHub-hosted Linux runner
+with read-only repository access, separate from privileged tests and lab
+runners. It uploads build logs, revisions, digest metadata, summaries and
+per-case JSON with sender and reflector logs and captured payloads for 14 days.
+Direct cases bypass the relay. The harness writes each case as it finishes so
+an interrupted matrix retains the completed records. Use only public test keys.
+
+To reproduce the gate, use a fresh directory on Linux with IPv4 and IPv6
+loopback, Python 3.11 or later, Git, stable Rust, CMake and a C++20 compiler.
+Run these commands from the stamp-suite checkout on an isolated test host.
+
+```sh
+set -e
+work=$(mktemp -d)
+peers="$work/peers"
+python3 scripts/fetch_interop_peers.py "$peers"
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+cargo build --locked
+(cd "$peers/tea" && cargo build --locked --bin teaparty)
+cmake -S "$peers/cujo" -B "$peers/cujo/build" -DRUN_TESTS=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+cmake --build "$peers/cujo/build" --parallel 2
+for suite in pinned light; do
+  python3 scripts/interop_apps.py --suite "$suite" --peer-dir "$peers" \
+    --report "$work/stable/$suite.json" --case-dir "$work/cases/$suite"
+done
+python3 scripts/summarize_interop_apps.py "$work/stable" --require stable
+```
+
+For the scheduled coverage check, reuse the same binaries and checkouts.
+
+```sh
+python3 scripts/interop_apps.py --suite full --peer-dir "$peers" \
+  --report "$work/full/full.json" --case-dir "$work/cases/full"
+python3 scripts/summarize_interop_apps.py "$work/full" --require full
+```
+
 ## Checked Teaparty exchanges
 
 On Linux with Python 3.10 or later, build both applications from the repository
