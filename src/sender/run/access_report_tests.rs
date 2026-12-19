@@ -279,7 +279,16 @@ fn failed_report_send(
         .due(Instant::now()));
     let seq = run.sess.generate_sequence_number();
     let packet = run.build_probe(seq, true);
-    run.finish_probe_send(seq, packet.len(), Instant::now(), 0, true, result)
+    let result = result.map(|n| {
+        (
+            n,
+            ProbeStamp {
+                at: Instant::now(),
+                t1: 0,
+            },
+        )
+    });
+    run.finish_probe_send(seq, packet.len(), true, result)
 }
 
 #[tokio::test]

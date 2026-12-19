@@ -122,6 +122,45 @@ fn bind_sender_with<T>(
     }))
 }
 
+/// Ancillary data for one `sendmsg`, built in place on the stack.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+pub(crate) struct ControlBuffer {
+    /// `usize` elements keep every header `cmsghdr`-aligned.
+    pub(crate) words: [usize; 16],
+    /// Bytes in use.
+    pub(crate) used: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl ControlBuffer {
+    pub(crate) fn append(&mut self, level: i32, kind: i32, bytes: &[u8]) {
+        use nix::libc;
+        // SAFETY: CMSG_SPACE only computes a size.
+        let space = unsafe { libc::CMSG_SPACE(bytes.len() as _) } as usize;
+        assert!(
+            self.used + space <= std::mem::size_of_val(&self.words),
+            "control buffer overflow"
+        );
+        // SAFETY: the assertion keeps the header and data inside `words`,
+        // which starts zeroed, so padding stays zero. `used` is a multiple of
+        // CMSG_ALIGN, so the header is aligned.
+        unsafe {
+            let header = self
+                .words
+                .as_mut_ptr()
+                .cast::<u8>()
+                .add(self.used)
+                .cast::<libc::cmsghdr>();
+            (*header).cmsg_level = level;
+            (*header).cmsg_type = kind;
+            (*header).cmsg_len = libc::CMSG_LEN(bytes.len() as _) as _;
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), libc::CMSG_DATA(header), bytes.len());
+        }
+        self.used += space;
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;

@@ -3654,3 +3654,52 @@ fn hmac_overlap_requires_a_reflector_file_and_honors_cli_zero() {
         assert!(conf.validate().unwrap_err().to_string().contains("overlap"));
     }
 }
+
+#[test]
+fn lag_members_requires_one_explicit_linux_sender_tuple() {
+    let conf = Configuration::parse_from([
+        "test",
+        "--lag-members",
+        "links.toml",
+        "--local-addr",
+        "192.0.2.1",
+        "--local-port",
+        "49152",
+        "--remote-addr",
+        "192.0.2.2",
+    ]);
+    assert_eq!(conf.validate().is_ok(), cfg!(target_os = "linux"));
+    for change in [
+        (|c: &mut Configuration| c.is_reflector = true) as fn(&mut Configuration),
+        |c| c.local_port = 0,
+        |c| c.remote_port = 0,
+        |c| c.remote_addr.push("192.0.2.3".parse().unwrap()),
+        |c| c.local_addr = "0.0.0.0".parse().unwrap(),
+        |c| c.micro_session_id = Some(11),
+        |c| c.reflector_member_link_id = Some(42),
+    ] {
+        let mut bad = conf.clone();
+        change(&mut bad);
+        assert!(bad.validate().is_err());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lag_members_uses_cli_precedence_over_toml() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), "lag_members = 'links.toml'\nlocal_addr = '192.0.2.1'\nlocal_port = 49152\nremote_addr = '192.0.2.2'\n").unwrap();
+    let path = file.path().to_str().unwrap();
+    for (args, expected) in [
+        (vec!["test", "--config", path], "links.toml"),
+        (
+            vec!["test", "--config", path, "--lag-members", "lab.toml"],
+            "lab.toml",
+        ),
+    ] {
+        assert_eq!(
+            load_from_args(&args).unwrap().lag_members,
+            Some(expected.into())
+        );
+    }
+}

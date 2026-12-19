@@ -10,7 +10,7 @@ it spans independent changes. Keep each intermediate revision buildable.
 | Area | Open work in the [current matrices](conformance/README.md) | Checkpoints |
 |---|---|---|
 | [RFC 9503](conformance/rfc9503.md) | 1 partial. Nested flags on skipped or failed-integrity copies | 13–15 |
-| [RFC 9534](conformance/rfc9534.md) | 9 partial, 1 gap. Inventory integration, steering and validation | 16–20 |
+| [RFC 9534](conformance/rfc9534.md) | 9 partial. Reflector steering, ingress checks and physical qualification | 16–20 |
 | [RFC 10052](conformance/draft-asymmetrical-pkts.md) | 3 partial, 1 excluded. Initial request, exact MTU sizing, pacing and congestion review | 9–12, 24–26 |
 | [IP header reflection -26](conformance/draft-stamp-ext-hdr.md) | 9 partial. Registry migration, provisioning, capture, reverse headers and selector ambiguity | 1–2, 21–23 |
 | [CoS/ECN -00](conformance/draft-stamp-cos-ecn.md) | 3 partial. Reverse feedback, Classic ECN and L4S behavior | 24–26 |
@@ -132,14 +132,15 @@ and BER. Run hardware checks as soon as the relevant code is ready.
 17. **Map identities.** Provision unique nonzero local member IDs per session
     and map them to verified bond members. Track interface replacement, link
     loss and recovery. Reject stale or ambiguous mappings. Reassess the two
-    ID-uniqueness rows previously marked N-A. Both are now Partial.
+    ID-uniqueness rows previously marked N-A. Sender uniqueness is covered by checkpoint 18. Reflector uniqueness remains Partial.
     [Scenario 10](testing-netns.md#bond-inventory-and-link-changes) exercises
     the Linux inventory independently of the measurement roles.
 18. **Multiplex and steer senders.** Run several micro-sessions over a shared
     port pair with independent sequence, replay, loss and learned-peer state.
     The [sender library](usage.md#sharing-a-udp-port-pair) now covers simultaneous
-    numeric probes and out-of-order replies over one connected socket. Next,
-    integrate the Linux inventory and verify marked egress on both members.
+    numeric probes and out-of-order replies over one connected socket.
+    [Scenario 11](testing-netns.md#sender-member-steering) verifies the CLI
+    sender on both veth members and refusal after egress rule removal.
 19. **Validate both directions.** Derive reflector identity from actual
     ingress, check supplied IDs and return via the associated member. Validate
     both IDs and receiving member at the sender before changing state. Test

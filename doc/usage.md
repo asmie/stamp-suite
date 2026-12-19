@@ -367,9 +367,9 @@ stamp-suite -r 192.0.2.1 --micro-session-id 5
 A reply whose Micro-session ID TLV has the U flag comes from a reflector that
 does not support RFC 9534; the sender logs that cause too.
 
-These options do not bind IDs to interfaces, steer packets over a specific LAG
-member or identify the physical ingress member. Per-member LAG measurement is
-not supported. See the [RFC 9534 scope and gaps](conformance/rfc9534.md).
+These numeric options leave member selection to the network. For explicit
+sender egress use [Linux bond steering](#steering-probes-on-a-linux-bond).
+Physical ingress validation remains open. See the [RFC 9534 scope and gaps](conformance/rfc9534.md).
 
 ### Sharing a UDP port pair
 
@@ -389,8 +389,8 @@ arrivals until it has capacity, so other members can keep receiving.
 Kernel receive timestamps remain available with `hwtstamp`. Shared sessions
 use userspace transmit timestamps because kernel transmit IDs are socket-wide.
 
-This library API measures numeric sessions. The CLI still runs one ID per
-target. Physical member steering and ingress validation remain open.
+This API measures numeric sessions. For inventory-based steering, use
+`stamp_suite::sender::run_senders` with `lag_members` or the CLI below.
 
 ### Checking a Linux bond inventory
 
@@ -429,8 +429,51 @@ members = [{ id = 11, interface = "enp2s0" }]
 
 A successful check describes the current interfaces. It does not validate
 address ownership, routing, physical cabling or steering rules. Interface
-indexes can be reused. The sender and reflector still use the numeric options
-above during measurements. See [bond inventory and link changes](testing-netns.md#bond-inventory-and-link-changes).
+indexes can be reused. See [bond inventory and link changes](testing-netns.md#bond-inventory-and-link-changes).
+
+### Steering probes on a Linux bond
+
+Use `--lag-members members.toml` (TOML setting `lag_members`) on a Linux
+sender in a controlled network namespace. The sender matches the local and
+remote endpoints and SSID against the [inventory](#checking-a-linux-bond-inventory).
+Specify one remote, concrete addresses and nonzero ports. Leave both numeric
+ID options unset. If supplied, `--interface` must match the inventory bond.
+
+Prepare the bond with the administrator of the measurement network. Reserve
+a distinct nonzero mark per member and keep those marks separate from
+firewall, policy routing and SR-MPLS marks. The following example assumes a
+dedicated test bond with no existing clsact rules. Run the `tc` commands
+with network administration privileges. They change how all traffic carrying
+these marks leaves the bond.
+
+```sh
+tc qdisc add dev bond0 clsact
+tc filter add dev bond0 egress protocol all pref 1 handle 101 fw action mirred egress redirect dev enp1s0
+tc filter add dev bond0 egress protocol all pref 1 handle 102 fw action mirred egress redirect dev enp2s0
+stamp-suite --lag-members members.toml --ssid 7 \
+  --local-addr 192.0.2.1 --local-port 49152 \
+  --remote-addr 192.0.2.2 --remote-port 862 --count 10 --output-format json
+```
+
+The example sends ten probes per member on one socket and reports IDs 11
+and 42 in ascending order. Each starts with reflector ID zero and learns
+independently. The sender binds to the bond and needs permission to set
+per-message `SO_MARK`. It reads the marks from the kernel by interface index.
+Use a dedicated chain 0 with priority 1, protocol `all`, exact `fw` matches
+and one egress redirect per member. Missing or ambiguous rules fail startup.
+The sender never installs rules or retries a failed send without its mark.
+
+Keep rules stable during measurement. A detected bond filter change or
+netlink event loss stops the group. Link outages use the bounded send retry
+budget. Restart after changing rules or replacing a member. A rule change
+can race the final check before transmission. Policy routing and mark
+rewrites outside the bond filters are outside the check.
+
+[Scenario 11](testing-netns.md#sender-member-steering) verifies probes on
+two veth links. Physical NICs and dynamic aggregation remain unqualified.
+Replies still undergo numeric ID validation only. The reflector cannot yet
+derive its ID or choose its return member from ingress, so these results
+cannot establish a bidirectional per-member path.
 
 ### TLV-driven sender features
 

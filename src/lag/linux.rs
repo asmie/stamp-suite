@@ -1,6 +1,8 @@
 //! Linux link inventory. Subscribe before resolving names. Query the kernel
 //! only at bind time and after relevant link changes. Deletion invalidates
 //! the original binding even if both name and ifindex are reused.
+mod steering;
+
 use nix::{
     errno::Errno,
     libc,
@@ -59,9 +61,10 @@ fn receive(fd: &OwnedFd, bytes: &mut [u8]) -> Result<usize, Errno> {
 }
 
 impl Links {
-    pub(super) fn new(name: &str) -> Result<Self, String> {
-        let events = socket(libc::RTMGRP_LINK as u32)
-            .map_err(|e| format!("subscribe to link changes: {e}"))?;
+    pub(super) fn new(name: &str, watch_tc: bool) -> Result<Self, String> {
+        let groups = libc::RTMGRP_LINK | if watch_tc { libc::RTMGRP_TC } else { 0 };
+        let events =
+            socket(groups as u32).map_err(|e| format!("subscribe to link changes: {e}"))?;
         let queries = socket(0).map_err(|e| e.to_string())?;
         let bond = index(name)?;
         let mut links = Self {
@@ -74,6 +77,10 @@ impl Links {
         };
         links.add(name, bond)?;
         Ok(links)
+    }
+
+    pub(super) fn bond_name(&self) -> &str {
+        &self.devices[&self.bond].name
     }
 
     pub(super) fn register(&mut self, name: &str) -> Result<u32, String> {
@@ -144,7 +151,22 @@ impl Links {
                         let idx = u32_at(msg, 20)?;
                         let kind = u16_at(msg, 4)?;
                         if !matches!(kind, libc::RTM_NEWLINK | libc::RTM_DELLINK) {
-                            return Err(format!("unexpected link event {kind}"));
+                            // TC actions can be shared. A standalone action
+                            // change may affect this bond without naming it.
+                            if matches!(
+                                kind,
+                                libc::RTM_NEWTFILTER
+                                    | libc::RTM_DELTFILTER
+                                    | libc::RTM_NEWQDISC
+                                    | libc::RTM_DELQDISC
+                            ) && idx != self.bond
+                                && idx != u32::MAX
+                            {
+                                continue;
+                            }
+                            return Err(format!(
+                                "traffic control changed (event {kind}), rebind inventory"
+                            ));
                         }
                         if let Some(link) = self.devices.get_mut(&idx) {
                             // Inspect each event, even when a later one restores
@@ -255,9 +277,17 @@ fn u32_at(bytes: &[u8], offset: usize) -> Result<u32, &'static str> {
 }
 
 fn message(bytes: &[u8]) -> Result<(&[u8], &[u8]), &'static str> {
+    let (msg, rest) = netlink_message(bytes)?;
+    if msg.len() < 32 {
+        return Err("short link message");
+    }
+    Ok((msg, rest))
+}
+
+fn netlink_message(bytes: &[u8]) -> Result<(&[u8], &[u8]), &'static str> {
     let len = u32_at(bytes, 0)? as usize;
-    if len < 32 || len > bytes.len() {
-        return Err("invalid link message length");
+    if len < 16 || len > bytes.len() {
+        return Err("invalid netlink message length");
     }
     Ok((
         &bytes[..len],
@@ -267,7 +297,11 @@ fn message(bytes: &[u8]) -> Result<(&[u8], &[u8]), &'static str> {
     ))
 }
 
-fn attr(mut bytes: &[u8], wanted: u16) -> Result<&[u8], &'static str> {
+fn attr(bytes: &[u8], wanted: u16) -> Result<&[u8], &'static str> {
+    optional_attr(bytes, wanted)?.ok_or("missing link attribute")
+}
+
+fn optional_attr(mut bytes: &[u8], wanted: u16) -> Result<Option<&[u8]>, &'static str> {
     let mut found = None;
     while !bytes.is_empty() {
         let len = usize::from(u16_at(bytes, 0)?);
@@ -281,14 +315,14 @@ fn attr(mut bytes: &[u8], wanted: u16) -> Result<&[u8], &'static str> {
             .get(len.next_multiple_of(4)..)
             .ok_or("short attribute padding")?;
     }
-    found.ok_or("missing link attribute")
+    Ok(found)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn push(bytes: &mut Vec<u8>, kind: u16, data: &[u8]) {
+    pub(super) fn push(bytes: &mut Vec<u8>, kind: u16, data: &[u8]) {
         bytes.extend(((data.len() + 4) as u16).to_ne_bytes());
         bytes.extend(kind.to_ne_bytes());
         bytes.extend(data);

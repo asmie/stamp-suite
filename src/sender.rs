@@ -184,7 +184,9 @@ pub async fn run_sender_with_output(
 }
 
 /// Runs one session per `--remote-addr` at the same time and returns their
-/// final snapshots in address order. With several targets each report names
+/// final snapshots in address order. With `lag_members`, runs the selected
+/// inventory session in ascending sender ID order on one Linux bond.
+/// With several targets each report names
 /// its target. Every session is opened before any probe is sent, so a
 /// startup error in one stops them all.
 pub async fn run_senders(
@@ -206,6 +208,16 @@ pub async fn run_senders_with_key_updates(
     shutdown: crate::shutdown::CancellationToken,
     updates: Option<tokio::sync::watch::Receiver<HmacKey>>,
 ) -> Result<Vec<StatsSnapshot>, crate::StartupError> {
+    if let Some(path) = conf.lag_members.as_deref() {
+        conf.validate().map_err(crate::StartupError::config)?;
+        #[cfg(target_os = "linux")]
+        return run::run_lag(conf, path, output, observers, shutdown, updates).await;
+        #[cfg(not(target_os = "linux"))]
+        return Err(crate::StartupError::config(format!(
+            "Linux required for {}",
+            path.display()
+        )));
+    }
     let targets = conf.per_target();
     let labelled = targets.len() > 1;
     let mut runs = Vec::with_capacity(targets.len());

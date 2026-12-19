@@ -207,7 +207,7 @@ a corrupted checksum gets no reply.
 `netns_conformance.rs` needs `STAMP_NETNS_TESTS=1`, effective root (host root
 or mapped root in a user namespace), `ip`, `tcpdump` and `ethtool`. Scenario 3d
 needs Linux MPLS support. Scenario 4b requires `STAMP_NETNS_PNET_BIN`, which
-also runs scenario 3d with pnet. Scenarios 9 and 10 use `tc`, Linux bonding and
+also runs scenario 3d with pnet. Scenarios 9 through 11 use `tc`, Linux bonding and
 support for sending and receiving packet marks. Commands, prerequisites and what each
 scenario proves are in [testing-netns.md](../doc/testing-netns.md).
 
@@ -337,7 +337,7 @@ number of ignored tests per target:
 | --- | --- |
 | pnet only (`ttl-pnet`) | `pnet_loopback_test` (3), `pnet_endpoint_test` (5), `pnet_nested_headers_test` (1), `header_request_wire_test` (1), `header_reflection_wire_test` (1), `sender_zero_checksum_test` (1) |
 | default | `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1) |
-| all-features (nix) | `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (1), `header_reflection_wire_test` (1), `netns_conformance` (15), `route_mtu_test` (2) |
+| all-features (nix) | `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (1), `header_reflection_wire_test` (1), `netns_conformance` (16), `route_mtu_test` (2) |
 
 The script rejects an executable whose ignored-test count is wrong or zero, so
 a build with the wrong backend cannot pass with an empty suite.

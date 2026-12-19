@@ -24,13 +24,69 @@ pub async fn run_micro_sessions(
     shutdown: CancellationToken,
 ) -> Result<Vec<StatsSnapshot>, StartupError> {
     validate_group(conf, members)?;
-    let mode = setup::send_mode(conf, None)?;
+    let members = members.iter().cloned().map(|ids| Member {
+        ids,
+        #[cfg(target_os = "linux")]
+        egress: None,
+    });
+    run_members(conf, members, output, observers, shutdown, None).await
+}
+
+struct Member {
+    ids: MicroSessionIdTlv,
+    #[cfg(target_os = "linux")]
+    egress: Option<crate::lag::Egress>,
+}
+
+#[cfg(target_os = "linux")]
+pub(in crate::sender) async fn run_lag(
+    conf: &Configuration,
+    path: &std::path::Path,
+    output: &crate::stats::StatsOutput,
+    observers: SenderObservers,
+    shutdown: CancellationToken,
+    updates: Option<tokio::sync::watch::Receiver<HmacKey>>,
+) -> Result<Vec<StatsSnapshot>, StartupError> {
+    let key = crate::session_identity::SessionKey {
+        client: conf.local_socket_addr(),
+        local: conf.remote_socket_addr(),
+        ssid: conf.ssid.unwrap_or(0),
+        sender_micro_session_id: None,
+    };
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| StartupError::io(format!("Cannot read {}", path.display()), e))?;
+    let (bond, bindings) = crate::lag::Egress::bind(&text, key)
+        .map_err(|e| StartupError::config(format!("{}: {e}", path.display())))?;
+    if conf.interface.as_ref().is_some_and(|name| *name != bond) {
+        return Err(StartupError::config(format!(
+            "--interface must match inventory bond {bond}"
+        )));
+    }
+    let mut group = conf.clone();
+    group.interface = Some(bond);
+    group.lag_members = None;
+    let members = bindings.into_iter().map(|(id, egress)| Member {
+        ids: MicroSessionIdTlv::new(id, 0),
+        egress: Some(egress),
+    });
+    run_members(&group, members, output, observers, shutdown, updates).await
+}
+
+async fn run_members(
+    conf: &Configuration,
+    members: impl ExactSizeIterator<Item = Member>,
+    output: &crate::stats::StatsOutput,
+    observers: SenderObservers,
+    shutdown: CancellationToken,
+    mut updates: Option<tokio::sync::watch::Receiver<HmacKey>>,
+) -> Result<Vec<StatsSnapshot>, StartupError> {
+    let mode = setup::send_mode(conf, updates.as_mut())?;
     let transport = Transport::open(conf, true).await?;
     let mut routes = HashMap::with_capacity(members.len());
     let mut runs = Vec::with_capacity(members.len());
     for member in members {
-        let id = member.sender_micro_session_id;
-        let peer = member.reflector_micro_session_id;
+        let id = member.ids.sender_micro_session_id;
+        let peer = member.ids.reflector_micro_session_id;
         let mut session = conf.clone();
         session.micro_session_id = Some(id);
         session.reflector_member_link_id = (peer != 0).then_some(peer);
@@ -40,12 +96,16 @@ pub async fn run_micro_sessions(
             Arc::new(session),
             observers.clone(),
             shutdown.clone(),
-            None,
+            updates.clone(),
             mode.clone(),
             transport.clone(),
             Some(rx),
         )
         .await?;
+        #[cfg(target_os = "linux")]
+        {
+            run.egress = member.egress;
+        }
         run.set_label(format!("{}#{}", conf.remote_ip(), id));
         runs.push(run);
     }
@@ -88,7 +148,10 @@ fn validate_group(conf: &Configuration, members: &[MicroSessionIdTlv]) -> Result
             "micro-sessions require a sender with one remote address and at least one member",
         ));
     }
-    if conf.micro_session_id.is_some() || conf.reflector_member_link_id.is_some() {
+    if conf.lag_members.is_some()
+        || conf.micro_session_id.is_some()
+        || conf.reflector_member_link_id.is_some()
+    {
         return Err(StartupError::config(
             "set micro-session IDs on the group members only",
         ));

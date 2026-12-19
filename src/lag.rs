@@ -9,7 +9,9 @@ use std::{
 };
 
 mod linux;
+mod sender;
 use linux::Links;
+pub(crate) use sender::Egress;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -127,8 +129,12 @@ fn base(mut key: SessionKey) -> SessionKey {
 impl Inventory {
     /// Resolve every distinct device once, sharing link state across sessions.
     pub fn bind(text: &str) -> Result<Self, String> {
+        Self::open(text, false)
+    }
+
+    fn open(text: &str, watch_tc: bool) -> Result<Self, String> {
         let file = File::parse(text)?;
-        let mut links = Links::new(&file.bond)?;
+        let mut links = Links::new(&file.bond, watch_tc)?;
         let mut sessions = HashMap::with_capacity(file.session.len());
         let mut indexes = HashMap::new();
         for session in file.session {

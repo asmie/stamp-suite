@@ -3,8 +3,8 @@
 `tests/netns_conformance.rs` starts real reflectors and senders in Linux
 network namespaces joined by veth links, and records the traffic with tcpdump.
 It covers CoS marking, TTL/Hop Limit, SRv6, SR-MPLS, header reflection, Address Groups,
-BER and Type 12 bursts. A separate transport experiment uses synthetic
-STAMP traffic to test bond member selection. Most scenarios use two namespaces. The routed tests
+BER, Type 12 bursts and bond member selection with synthetic packets and
+the real sender. Most scenarios use two namespaces. The routed tests
 add one or two transit routers. Every scenario is `#[ignore]`d, so
 ordinary Cargo runs skip them. Other tests that need namespaces or capabilities
 are listed in [tests/README.md](../tests/README.md#tests-that-need-privileges-or-namespaces).
@@ -23,12 +23,12 @@ privileges. Build the pnet reflector first (see
 
 ```sh
 cargo test --locked --test netns_conformance --no-run --message-format=json > /tmp/netns-artifacts.json
-python3 scripts/run_privileged_test.py /tmp/netns-artifacts.json netns_conformance 15 \
+python3 scripts/run_privileged_test.py /tmp/netns-artifacts.json netns_conformance 16 \
   sudo env STAMP_NETNS_TESTS=1 STAMP_NETNS_PNET_BIN="$PWD/target/pnet/debug/stamp-suite"
 ```
 
 `scripts/run_privileged_test.py` picks exactly one test executable from the
-Cargo JSON and checks that it lists the expected number of ignored tests (15
+Cargo JSON and checks that it lists the expected number of ignored tests (16
 here). It sets `STAMP_REQUIRE_PRIVILEGED=1` after the prefix command and runs
 the tests serially with their output shown. The count check stops a build with
 the wrong features from passing with an empty suite. Effective root can be
@@ -84,7 +84,7 @@ Extra prerequisites per scenario:
 | 3 and 3b, SRv6 return path | `net.ipv6.conf.all.seg6_enabled` not 0 (kernel SRv6 support) |
 | 3d, SR-MPLS return path | Linux MPLS routing and IP encapsulation. Load `mpls_router` and `mpls_iptunnel` on the host before entering a user namespace. |
 | 4b, pnet header capture | `STAMP_NETNS_PNET_BIN` set to a reflector built with `ttl-pnet` |
-| 9 and 10, bond members | `tc` (iproute2), Linux bonding, `sch_ingress`, `cls_fw`, `cls_matchall`, `act_mirred`, `act_skbedit`, per-message `SO_MARK` and `SO_RCVMARK` |
+| 9 through 11, bond members | `tc` (iproute2), Linux bonding, `sch_ingress`, `cls_fw`, `cls_matchall`, `act_mirred`, `act_skbedit`, per-message `SO_MARK` and `SO_RCVMARK` |
 
 Set `STAMP_NETNS_CAPTURE_DIR` to a directory to keep each completed pcap (see
 [Retaining successful SRv6 evidence](#retaining-successful-srv6-evidence)).
@@ -108,6 +108,7 @@ Set `STAMP_NETNS_CAPTURE_DIR` to a directory to keep each completed pcap (see
 | 8 | `scenario_8_ttl_egress_marking` | draft-ietf-ippm-stamp-ext-hdr-26 §3.1: outgoing test packets carry IP TTL 255. |
 | 9 | `scenario_9_bond_member_control` | [Bond member experiment](#bond-member-experiment) with independent selection and ingress checks on each end of two virtual links. |
 | 10 | `scenario_10_lag_member_inventory` | [Member inventory](#bond-inventory-and-link-changes) on both endpoints. Check session isolation, link recovery and stale identity rejection. |
+| 11 | `scenario_11_lag_sender_steering` | [Sender steering](#sender-member-steering) across two virtual members, including startup and live rule removal. |
 
 ### Reading the routed captures
 
@@ -212,9 +213,9 @@ This establishes a candidate for static Linux bonds. The kernel's
 is limited to round-robin and active-backup. Direct redirection bypasses
 bond transmit selection, including checks a dynamic aggregator needs.
 Keep 802.3ad, other modes and physical drivers outside the tested profile.
-These rules live only in disposable namespaces. Production use still needs
-verified member identity, link-state checks, protection against missing
-rules and a mark allocation that cannot collide with SR-MPLS routing.
+These rules live only in disposable namespaces. See the [sender
+requirements](usage.md#steering-probes-on-a-linux-bond) for mark allocation
+and verification.
 
 ### Bond inventory and link changes
 
@@ -236,6 +237,21 @@ bindings must fail. Detaching and reattaching a member between lookups also
 invalidates its binding. A new inventory verifies the replacement afresh.
 This test records the result in the namespace log and generates no STAMP
 traffic. Scenario 9 supplies the separate packet captures.
+
+### Sender member steering
+
+Run `netns::bond::sender::scenario_11_lag_sender_steering` using the
+[scenario 9 command](#bond-member-experiment). Scenario 11 runs the real
+CLI sender with two IDs and a single port pair. Two inventory sessions
+reverse the mapping on the same addresses and ports. SSID 7 selects ID 42
+on tx0 and ID 7 on tx1. Each link carries sequence numbers 0 and 1.
+The four captures per family verify the UDP endpoints, SSID, sender IDs
+and unknown reflector ID. The IPv6 case also verifies both HMACs.
+
+After the first probe on each member in another run, the test deletes one
+filter. The sender must stop and a new process must refuse startup. The
+peer checks that no extra datagrams arrived. This tests forward selection
+only. The peer does not reflect probes.
 
 ## Building the pnet reflector for scenario 4b
 

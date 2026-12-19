@@ -1045,6 +1045,17 @@ pub struct Configuration {
     #[clap(long, help_heading = "Return Path", hide_short_help = true)]
     pub return_path_allow_alternate: bool,
 
+    /// Linux sender: run all members of one session from a TOML bond inventory.
+    /// Requires explicit endpoints and verified tc fw redirects on the bond.
+    /// Selects transmit members only. Receive-member validation is unavailable.
+    #[clap(
+        long,
+        value_name = "PATH",
+        help_heading = "Sender TLVs",
+        hide_short_help = true
+    )]
+    pub lag_members: Option<PathBuf>,
+
     /// Sender Micro-session ID for RFC 9534 TLV validation; does not select a physical link.
     /// When set, includes a Micro-session ID TLV in test packets.
     /// Accepts decimal (e.g. `255`) or `0x`-prefixed hex (e.g. `0xff`).
@@ -2172,6 +2183,22 @@ impl Configuration {
 
     /// Micro-session IDs (RFC 9534).
     fn validate_micro_session(&self) -> Result<(), ConfigurationError> {
+        if self.lag_members.is_some() {
+            if !cfg!(target_os = "linux") || self.is_reflector {
+                return Err(invalid("--lag-members requires a Linux sender"));
+            }
+            if self.micro_session_id.is_some() || self.reflector_member_link_id.is_some() {
+                return Err(invalid("--lag-members conflicts with single-session IDs"));
+            }
+            if self.remote_addr.len() != 1
+                || self.local_addr.is_unspecified()
+                || self.remote_ip().is_unspecified()
+                || self.local_port == 0
+                || self.remote_port == 0
+            {
+                return Err(invalid("--lag-members requires one concrete local and remote endpoint with nonzero ports"));
+            }
+        }
         if let Some(id) = self.micro_session_id {
             if id == 0 {
                 return Err(invalid("micro_session_id must be >= 1"));
@@ -2589,6 +2616,7 @@ impl Configuration {
             srv6_return_forwarding,
             sr_mpls_route,
             return_path_allow_alternate,
+            lag_members,
             micro_session_id,
             reflector_member_link_id,
             max_pps,
@@ -2724,6 +2752,7 @@ impl Configuration {
         merge!(srv6_return_forwarding);
         merge!(sr_mpls_route);
         merge!(return_path_allow_alternate);
+        merge_opt!(lag_members);
         merge_opt!(micro_session_id);
         merge_opt!(reflector_member_link_id);
         merge!(max_pps);
@@ -2930,6 +2959,7 @@ pub struct FileConfiguration {
     pub srv6_return_forwarding: Option<bool>,
     pub sr_mpls_route: Option<Vec<String>>,
     pub return_path_allow_alternate: Option<bool>,
+    pub lag_members: Option<PathBuf>,
     pub micro_session_id: Option<u16>,
     pub reflector_member_link_id: Option<u16>,
     pub max_pps: Option<u32>,
@@ -3066,6 +3096,7 @@ pub const CONFIG_JSON_SCHEMA: &str = r##"{
     "srv6_return_forwarding": { "type": "boolean" },
     "sr_mpls_route": { "type": "array", "items": { "type": "string" } },
     "return_path_allow_alternate": { "type": "boolean" },
+    "lag_members": { "type": "string" },
     "micro_session_id": { "type": "integer", "minimum": 0, "maximum": 65535 },
     "reflector_member_link_id": { "type": "integer", "minimum": 1, "maximum": 65535 },
     "max_pps": { "type": "integer", "minimum": 0 },

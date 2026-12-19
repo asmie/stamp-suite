@@ -138,45 +138,6 @@ pub(super) fn update_socket_option(
     Ok(())
 }
 
-/// Ancillary data for one `sendmsg`, built in place on the stack.
-#[cfg(target_os = "linux")]
-#[derive(Default)]
-pub(super) struct ControlBuffer {
-    /// `usize` elements keep every header `cmsghdr`-aligned.
-    pub(super) words: [usize; 16],
-    /// Bytes in use.
-    pub(super) used: usize,
-}
-
-#[cfg(target_os = "linux")]
-impl ControlBuffer {
-    pub(super) fn append(&mut self, level: i32, kind: i32, bytes: &[u8]) {
-        use nix::libc;
-        // SAFETY: CMSG_SPACE only computes a size.
-        let space = unsafe { libc::CMSG_SPACE(bytes.len() as _) } as usize;
-        assert!(
-            self.used + space <= std::mem::size_of_val(&self.words),
-            "control buffer overflow"
-        );
-        // SAFETY: the assertion keeps the header and data inside `words`,
-        // which starts zeroed, so padding stays zero. `used` is a multiple of
-        // CMSG_ALIGN, so the header is aligned.
-        unsafe {
-            let header = self
-                .words
-                .as_mut_ptr()
-                .cast::<u8>()
-                .add(self.used)
-                .cast::<libc::cmsghdr>();
-            (*header).cmsg_level = level;
-            (*header).cmsg_type = kind;
-            (*header).cmsg_len = libc::CMSG_LEN(bytes.len() as _) as _;
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), libc::CMSG_DATA(header), bytes.len());
-        }
-        self.used += space;
-    }
-}
-
 /// CoS and source pinning accompany sendmsg; Linux SRH uses the sticky socket
 /// option because the ancillary IPV6_RTHDR parser rejects routing type 4.
 /// The exclusive send owner restores/clears SRH before a different reply.
@@ -249,7 +210,7 @@ pub(super) fn send_datagram(
     #[cfg(target_os = "linux")]
     // TOS, PKTINFO and SO_MARK fit in the 16-word buffer. usize elements
     // give cmsghdr alignment without a heap allocation per send.
-    let mut control = ControlBuffer::default();
+    let mut control = crate::net_policy::ControlBuffer::default();
     #[cfg(target_os = "linux")]
     {
         // This socket has one send owner. Restore normal PMTU policy for

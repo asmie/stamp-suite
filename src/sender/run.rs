@@ -6,6 +6,8 @@ use std::sync::Arc;
 mod multiplex;
 #[path = "run/setup.rs"]
 mod setup;
+#[cfg(target_os = "linux")]
+pub(super) use multiplex::run_lag;
 pub use multiplex::run_micro_sessions;
 
 use super::schedule::{Schedule, SendTimeline};
@@ -102,12 +104,19 @@ impl Transport {
     }
 }
 
+struct ProbeStamp {
+    at: Instant,
+    t1: u64,
+}
+
 /// State of one sender run.
 pub(super) struct SenderRun {
     conf: Arc<Configuration>,
     /// Labels reports when several targets run at once.
     label: Option<String>,
     socket: Arc<UdpSocket>,
+    #[cfg(target_os = "linux")]
+    egress: Option<crate::lag::Egress>,
     inbox: Option<tokio::sync::mpsc::Receiver<multiplex::Reply>>,
     /// The connected peer, kept to refresh the route (see `refresh_route`).
     #[cfg(target_os = "linux")]
@@ -184,6 +193,11 @@ impl SenderRun {
         mut key_updates: Option<tokio::sync::watch::Receiver<HmacKey>>,
     ) -> Result<Self, crate::StartupError> {
         let conf = &*shared_conf;
+        if conf.lag_members.is_some() {
+            return Err(crate::StartupError::config(
+                "use run_senders for a LAG inventory",
+            ));
+        }
         if conf.zero_udp_checksum {
             // Direct library callers must get the same restrictions as CLI
             // and TOML users, before key loading or network side effects.
@@ -347,6 +361,8 @@ impl SenderRun {
             conf: Arc::clone(&shared_conf),
             label: None,
             socket,
+            #[cfg(target_os = "linux")]
+            egress: None,
             inbox,
             #[cfg(target_os = "linux")]
             remote_addr: conf.remote_socket_addr(),
@@ -783,21 +799,29 @@ impl SenderRun {
         if let Err(refusal) = self.validate_probe_size(packet.len(), route_mtu)? {
             return self.refuse_probe(refusal, attach_access_report);
         }
-        // T1 and the RTT start are read after the TLVs are built, so build
-        // time is not measured as network delay. Only the base packet (and
-        // its HMAC, which covers the timestamp) is written after this point.
-        let send_time = Instant::now();
-        let send_timestamp = generate_timestamp(self.conf.clock_source);
-        self.stamp_probe(&mut packet, seq, send_timestamp);
-        let result = self.socket.send(&packet).await;
-        self.finish_probe_send(
-            seq,
-            packet.len(),
-            send_time,
-            send_timestamp,
-            attach_access_report,
-            result,
-        )
+        let result = self.transmit_probe(seq, &mut packet).await;
+        self.finish_probe_send(seq, packet.len(), attach_access_report, result)
+    }
+
+    async fn transmit_probe(
+        &self,
+        seq: u32,
+        packet: &mut [u8],
+    ) -> std::io::Result<(usize, ProbeStamp)> {
+        // Exclude TLV construction and member checks from RTT. For a marked
+        // send, refresh T1 and the base signature on each writable attempt.
+        let stamp = |bytes: &mut [u8]| {
+            let at = Instant::now();
+            let t1 = generate_timestamp(self.conf.clock_source);
+            self.stamp_probe(bytes, seq, t1);
+            ProbeStamp { at, t1 }
+        };
+        #[cfg(target_os = "linux")]
+        if let Some(member) = &self.egress {
+            return member.send(&self.socket, packet, stamp).await;
+        }
+        let time = stamp(packet);
+        self.socket.send(packet).await.map(|n| (n, time))
     }
 
     /// Commit probe accounting and report delivery state only for complete sends.
@@ -805,10 +829,8 @@ impl SenderRun {
         &mut self,
         seq: u32,
         packet_len: usize,
-        send_time: Instant,
-        send_timestamp: u64,
         attach_access_report: bool,
-        result: std::io::Result<usize>,
+        result: std::io::Result<(usize, ProbeStamp)>,
     ) -> Result<(), crate::StartupError> {
         match result {
             Err(e) => {
@@ -821,21 +843,21 @@ impl SenderRun {
                 }
                 crate::warn_throttled!("Failed to send packet {seq}: {e}");
             }
-            Ok(n) if n == packet_len => {
+            Ok((n, stamp)) if n == packet_len => {
                 self.consecutive_send_errors = 0;
                 if attach_access_report {
                     if let Some(state) = self.access_report_state.as_mut() {
                         state.record_sent(Instant::now());
                     }
                 }
-                self.record_sent(seq, send_time, send_timestamp);
+                self.record_sent(seq, stamp.at, stamp.t1);
                 if attach_access_report
                     && self
                         .access_report_state
                         .as_ref()
                         .is_some_and(|state| state.retransmissions() > 0)
                 {
-                    self.access_report_reply_deadline = Some(send_time + self.timeout);
+                    self.access_report_reply_deadline = Some(stamp.at + self.timeout);
                 }
             }
             Ok(_) => {

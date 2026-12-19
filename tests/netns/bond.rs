@@ -12,6 +12,7 @@ use std::{
 };
 
 mod inventory;
+mod sender;
 
 const BOND: &str = "lag0";
 const SENDER: [&str; 2] = ["tx0", "tx1"];
