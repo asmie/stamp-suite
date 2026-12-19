@@ -119,6 +119,7 @@ Shared helpers and data:
 | `common/context.rs` | Default `ProcessingContext` for tests that call `process_stamp_packet`; tests override only the fields they exercise. |
 | `common/hops.rs` | Independent reception of IPv4 TTL and IPv6 Hop Limit metadata on Linux and macOS. |
 | `netns/mod.rs` | Namespace fixture for `netns_conformance.rs`: namespaces, veth links, tcpdump capture and pcap parsing. |
+| `netns/return_path.rs` | Two reflector links and a transit router for RFC 9503 source, interface, alternate destination, SRH, MTU and fallback captures. |
 | `ecn_path_test/evidence.rs` | Optional pcap and report output for `ecn_path_test.rs`, written when `STAMP_ECN_CAPTURE_DIR` is set. |
 | `privileged/mod.rs` | Shared skip policy: with `STAMP_REQUIRE_PRIVILEGED=1` an unavailable prerequisite fails instead of skipping. |
 | `fixtures/interop/` | Request and reply bytes for the Python wire fixtures; see [testing-interop.md](../doc/testing-interop.md). |
@@ -330,7 +331,7 @@ number of ignored tests per target:
 | --- | --- |
 | pnet only (`ttl-pnet`) | `pnet_loopback_test` (3), `pnet_endpoint_test` (5), `pnet_nested_headers_test` (1), `header_request_wire_test` (1), `header_reflection_wire_test` (1), `sender_zero_checksum_test` (1) |
 | default | `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1) |
-| all-features (nix) | `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (1), `header_reflection_wire_test` (1), `netns_conformance` (10), `route_mtu_test` (2) |
+| all-features (nix) | `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (1), `header_reflection_wire_test` (1), `netns_conformance` (12), `route_mtu_test` (2) |
 
 The script rejects an executable whose ignored-test count is wrong or zero, so
 a build with the wrong backend cannot pass with an empty suite.

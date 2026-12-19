@@ -36,6 +36,7 @@ static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 #[path = "../privileged/mod.rs"]
 mod privileged;
+mod return_path;
 
 /// Fail in required mode, otherwise report an optional local skip.
 pub fn emit_skip(scenario: &str, reason: &str) {
@@ -775,6 +776,7 @@ pub struct CapturedPacket {
     pub ttl: u8,
     pub src_port: u16,
     pub dst_port: u16,
+    pub source: IpAddr,
     pub destination: IpAddr,
     /// IPv6 extension headers in order, each `(header_type, raw_on_wire_bytes)`
     /// where `header_type` is the IP protocol number naming the header
@@ -880,6 +882,7 @@ fn decode_ipv4(ip: &[u8], ts_ns: u128) -> Option<CapturedPacket> {
     Some(CapturedPacket {
         ts_ns,
         is_v6: false,
+        source: IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&ip[12..16]).ok()?)),
         destination: IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&ip[16..20]).ok()?)),
         tos,
         ttl,
@@ -942,6 +945,7 @@ fn decode_ipv6(ip: &[u8], ts_ns: u128) -> Option<CapturedPacket> {
     Some(CapturedPacket {
         ts_ns,
         is_v6: true,
+        source: IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&ip[8..24]).ok()?)),
         destination: IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&ip[24..40]).ok()?)),
         tos: tclass,
         ttl: hop,

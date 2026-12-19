@@ -61,6 +61,8 @@ fn keys(size: usize, ipv6: bool) -> Vec<RouteKey> {
             ),
             tos: 184,
             oif: 0,
+            #[cfg(target_os = "linux")]
+            same_link: false,
         })
         .collect()
 }
@@ -354,6 +356,7 @@ fn loopback_route_queries() -> Result<(), Box<dyn std::error::Error>> {
                 target: target.parse()?,
                 tos: 184,
                 oif: 0,
+                same_link: false,
             };
             let mut latencies = Vec::with_capacity(1000);
             let expected = route_mtu(&key)?;

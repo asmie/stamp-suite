@@ -685,7 +685,12 @@ the source. This is separate from session admission.
 
 ### Return Path TLV (RFC 9503 §4)
 
-- Control code bit 0 selects suppression or a reply; reserved bits are ignored.
+- Control Code bit 0 selects suppression or a Same Link reply. Linux IPv6
+  can choose a different device despite `IPV6_PKTINFO`. Before signing, the
+  reflector compares the route's output interface with the requested index.
+  A mismatch triggers normal routing with U. The check reuses the bounded
+  MTU cache, with separate entries for Same Link and socket device bindings.
+  An ordinary Same Link reply keeps its existing fragmentation policy.
 - A Return Address is honored only with `--return-path-allow-alternate`. When
   redirection is unsupported or fails, U is set and the reply goes to the
   original source.

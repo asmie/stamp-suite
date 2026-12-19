@@ -323,9 +323,13 @@ the NIC delivers timestamps.
 `scenario_3_srv6_return_path` passes only if the reply is actually forwarded
 through an intermediate Linux router. Packet captures check that the SRH is
 traversed, that open and authenticated replies and CoS work, and that ordinary
-replies carry no SRH. A U-flag fallback fails this gate. See
-[namespace tests](testing-netns.md). The result covers virtual Linux routing
-with the nix backend, not a physical SRv6 fabric or hardware.
+replies carry no SRH. A U-flag fallback fails this gate.
+Keep the three interface captures for each run of
+`scenario_3b_routed_return_path` and `scenario_3c_return_path_fallback`.
+The first requires delivery on the selected route. The second requires U
+on each failed path and verifies recovery after route restoration. See the
+[capture guide](testing-netns.md#reading-the-routed-captures). The result
+covers virtual Linux routing with the nix backend.
 
 ### Standards revision monitor
 

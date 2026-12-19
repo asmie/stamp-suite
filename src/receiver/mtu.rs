@@ -35,6 +35,10 @@ struct RouteKey {
     tos: u8,
     /// Pinned egress interface, 0 when the route chooses.
     oif: u32,
+    /// A device binding can name a VRF. Same Link requires the actual
+    /// output device, so the two lookups must not share cache entries.
+    #[cfg(target_os = "linux")]
+    same_link: bool,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -287,6 +291,8 @@ fn route_key(
             target,
             tos: options.tos,
             oif: options.egress_ifindex.unwrap_or(bound_oif),
+            #[cfg(target_os = "linux")]
+            same_link: options.egress_ifindex.is_some(),
         },
         overhead,
     ))
@@ -369,6 +375,11 @@ fn route_mtu(key: &RouteKey) -> io::Result<u32> {
         return Err(invalid_route());
     }
     let (index, metric, overhead) = parse_route(&reply[..len as usize])?;
+    // Linux can return a more specific IPv6 route on another device even
+    // with RTA_OIF. Report that as a routing failure before signing a reply.
+    if key.same_link && index != key.oif {
+        return Err(io::Error::from_raw_os_error(libc::ENETUNREACH));
+    }
     let mut name = [0 as libc::c_char; libc::IFNAMSIZ];
     // SAFETY: if_indextoname(3) requires a writable buffer of at least IFNAMSIZ
     // bytes, which `name` is; it writes a NUL-terminated name on success.
@@ -644,6 +655,8 @@ mod tests {
             target: SocketAddr::from(([127, 0, 0, 1], port)),
             tos: 184,
             oif: 0,
+            #[cfg(target_os = "linux")]
+            same_link: false,
         }
     }
 
@@ -773,6 +786,11 @@ mod tests {
             keys.push(other);
             let mut other = base.clone();
             other.oif = 7;
+            #[cfg(target_os = "linux")]
+            keys.push(RouteKey {
+                same_link: true,
+                ..other.clone()
+            });
             keys.push(other);
             if let SocketAddr::V6(target) = base.target {
                 let mut other = base.clone();
@@ -906,6 +924,7 @@ mod tests {
             target,
             tos: 0,
             oif,
+            same_link: false,
         };
         let request = route_request(&key(loopback));
         let attrs = attributes(&request[28..]).unwrap();
@@ -938,6 +957,7 @@ mod tests {
             target: "[fe80::3%7]:5000".parse().unwrap(),
             tos: 187,
             oif: 0,
+            same_link: false,
         };
         let request = route_request(&key);
         assert_eq!(request[16..20], [10, 128, 128, 184]);
@@ -994,6 +1014,7 @@ mod tests {
                 target: target.parse().unwrap(),
                 tos: 184,
                 oif: 0,
+                same_link: false,
             };
             assert!(route_mtu(&key).unwrap() >= 1280, "{key:?}");
         }

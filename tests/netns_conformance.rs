@@ -31,6 +31,8 @@ use stamp_suite::tlv::{
 mod netns;
 #[path = "common/wire_hmac.rs"]
 mod wire_hmac;
+#[path = "common/wire_mode.rs"]
+mod wire_mode;
 use netns::{CapturedPacket, NetnsFixture};
 
 /// 16-byte HMAC key (hex) used by the authenticated round-trip scenario.
@@ -303,16 +305,22 @@ fn scenario_3_srv6_return_path() {
             thread::sleep(Duration::from_millis(100));
             let first = first_cap.stop();
             let last = last_cap.stop();
+            let first_replies = replies(&first, port);
+            let last_replies = replies(&last, port);
+            for (outgoing, delivered) in first_replies.iter().zip(&last_replies) {
+                assert_eq!(outgoing.payload, delivered.payload, "changed across router");
+            }
             assert_eq!(
                 run.packets_received,
                 Some(3),
                 "auth={auth}, path={path:?}: {}",
                 run.stderr
             );
-            for (packets, left, hops) in [(&first, 1, 255), (&last, 0, 254)] {
-                let reflected = replies(packets, port);
+            for (reflected, left, hops) in [(first_replies, 1, 255), (last_replies, 0, 254)] {
                 assert_eq!(reflected.len(), 3, "all replies must be captured");
                 for reply in reflected {
+                    assert_eq!(reply.source, refl);
+                    assert_eq!(reply.dst_port, port + 1);
                     assert_eq!(reply.tos, (34 << 2) | 1);
                     assert_eq!(reply.ttl, hops);
                     let srh = reply.ext_headers.iter().find(|(kind, _)| *kind == 43);
@@ -361,9 +369,8 @@ fn verify_srv6_reply(payload: &[u8], auth: bool, expect_path: bool) {
         assert!(end <= payload.len());
         if header[1] == 10 {
             assert_eq!(
-                header[0] & 0xe0,
-                0,
-                "Return Path must succeed, without U/M/C fallback"
+                header[0], 0,
+                "successful Return Path must have all flags clear"
             );
             found_path = true;
         }

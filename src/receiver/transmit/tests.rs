@@ -660,6 +660,53 @@ fn send_time_refresh_updates_only_processed_replies() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn ipv6_same_link_checks_egress_without_imposing_a_size_limit() {
+    let counters = ReflectorCounters::new();
+    let limiter = RateLimiter::new(0);
+    for (action, ipv6, mismatch, queries) in [
+        (ReturnPathAction::Normal, true, false, 0),
+        (ReturnPathAction::SameLink(7), false, false, 0),
+        (ReturnPathAction::SameLink(7), true, false, 1),
+        (ReturnPathAction::SameLink(7), true, true, 1),
+    ] {
+        let expected = matches!(action, ReturnPathAction::SameLink(_)) && !mismatch;
+        let mut tx = sample(true, action);
+        tx.response.reflected_control = None;
+        tx.remaining = 1;
+        if ipv6 {
+            tx.source = "[2001:db8::1]:4000".parse().unwrap();
+            tx.response.reply_source = Some("2001:db8::2".parse().unwrap());
+        }
+        let source = tx.response.reply_source;
+        let mut lookups = 0;
+        let sent = tx.send_next_with_mtu(
+            &counters,
+            &limiter,
+            |_, options, _| {
+                lookups += 1;
+                assert_eq!(options.egress_ifindex, Some(7));
+                if mismatch {
+                    Err(io::Error::from(io::ErrorKind::NetworkUnreachable))
+                } else {
+                    Ok(1) // The reply may fragment. Only egress matters.
+                }
+            },
+            |data, _, options| {
+                assert!(!options.dont_fragment);
+                assert_eq!(options.egress_ifindex, expected.then_some(7));
+                assert_eq!(options.source, source);
+                assert_eq!(data[120], if mismatch { TlvFlags::U } else { 0 });
+                verify_signatures(data);
+                Ok(data.len())
+            },
+        );
+        assert_eq!(sent, Some(0));
+        assert_eq!(lookups, queries);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn every_copy_pins_source_on_the_actual_socket() {
     let receiver = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     receiver

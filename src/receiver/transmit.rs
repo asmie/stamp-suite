@@ -342,6 +342,13 @@ impl Transmission {
             let (target, options) = (attempt.target, &attempt.options);
             let budget = if options.dont_fragment {
                 payload_cap(target, options, attempt.mtu_refreshed)
+            } else if cfg!(target_os = "linux")
+                && target.is_ipv6()
+                && options.egress_ifindex.is_some()
+            {
+                // IPV6_PKTINFO alone can silently use another interface.
+                // Reuse the route check but preserve normal fragmentation.
+                payload_cap(target, options, false).map(|_| usize::MAX)
             } else {
                 Ok(usize::MAX)
             };
