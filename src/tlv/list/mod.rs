@@ -730,15 +730,6 @@ impl TlvList {
             }
         }
         Self::validate_known_tlv_lengths_slice(&mut self.entries);
-        let mut return_path_seen = false;
-        for tlv in &mut self.entries {
-            if tlv.tlv_type == TlvType::ReturnPath {
-                if return_path_seen || tlv.is_malformed() {
-                    tlv.set_unrecognized(); // Ignored owner, or unusable path.
-                }
-                return_path_seen = true;
-            }
-        }
         self.mark_unprocessed_after_malformed();
 
         // A misplaced HMAC sets I on every TLV (RFC 8972 §4.8), even without
@@ -769,7 +760,7 @@ impl TlvList {
         let mut return_path_seen = false;
         for tlv in self.non_hmac_tlvs_mut() {
             if tlv.tlv_type == TlvType::ReturnPath && !return_path_seen && tlv.is_malformed() {
-                if let Some(offset) = ReturnPathTlv::malformed_sub_tlv_offset(&tlv.value, false) {
+                if let Some(offset) = ReturnPathTlv::malformed_sub_tlv_offset(&tlv.value) {
                     if tlv.value.len().saturating_sub(offset) >= TLV_HEADER_SIZE {
                         tlv.value[offset] = TlvFlags::M;
                     }
@@ -797,6 +788,7 @@ impl TlvList {
     /// of the flags derived for it. The HMAC TLV is still verified.
     fn mark_unprocessed_after_malformed(&mut self) {
         let mut stopped = false;
+        let mut return_path_seen = false;
         let non_hmac_len = self.non_hmac_len;
         for position in 0..self.entries.len() {
             let index = self.wire_order.as_ref().map_or(position, |o| o[position]);
@@ -804,9 +796,23 @@ impl TlvList {
             if stopped && index < non_hmac_len {
                 tlv.clear_reflector_flags();
                 tlv.set_unrecognized();
-            } else if tlv.is_malformed() && index < non_hmac_len {
-                stopped = true;
+                continue;
             }
+            if tlv.tlv_type == TlvType::ReturnPath {
+                // Only inspect the first path before the stop boundary.
+                // Duplicates retain their values, even an empty one. The
+                // parser still reports any truncated outer frame.
+                if !return_path_seen
+                    && ReturnPathTlv::malformed_sub_tlv_offset(&tlv.value).is_some()
+                {
+                    tlv.set_malformed();
+                }
+                if return_path_seen || tlv.is_malformed() {
+                    tlv.set_unrecognized();
+                }
+                return_path_seen = true;
+            }
+            stopped |= tlv.is_malformed() && index < non_hmac_len;
         }
     }
 
@@ -832,15 +838,17 @@ impl TlvList {
         // diagnostic so sender validation also stops later extension values.
         // Location ignores nested I (§4.2.1); Return Path uses generic I.
         let mut return_path_seen = false;
+        let mut stopped = false;
         for tlv in &mut self.entries {
             if tlv.tlv_type == TlvType::ReturnPath && !return_path_seen {
                 return_path_seen = true;
-                if !tlv.is_unrecognized() && !tlv.is_integrity_failed() {
-                    if ReturnPathTlv::malformed_sub_tlv_offset(&tlv.value, true).is_some() {
+                // A first owner needs room for at least one header. U skips
+                // its children, while an earlier M makes the whole value opaque.
+                if !stopped {
+                    if tlv.value.len() < TLV_HEADER_SIZE {
                         tlv.set_malformed();
-                    }
-                    if ReturnPathTlv::child_integrity_failed(&tlv.value) {
-                        tlv.flags.integrity_failed = true;
+                    } else if !tlv.is_unrecognized() && !tlv.is_integrity_failed() {
+                        ReturnPathTlv::validate_reply(tlv);
                     }
                 }
             }
@@ -849,6 +857,7 @@ impl TlvList {
             {
                 tlv.set_malformed();
             }
+            stopped |= tlv.is_malformed();
         }
     }
 
@@ -861,7 +870,6 @@ impl TlvList {
             REFLECTED_CONTROL_TLV_MIN_VALUE_SIZE,
         };
 
-        let mut return_path_seen = false;
         for tlv in tlvs {
             let bad_length = match tlv.tlv_type {
                 TlvType::ClassOfService => tlv.value.len() != COS_TLV_VALUE_SIZE,
@@ -876,13 +884,8 @@ impl TlvList {
                     tlv.value.len() != DEST_NODE_ADDR_IPV4_SIZE
                         && tlv.value.len() != DEST_NODE_ADDR_IPV6_SIZE
                 }
-                TlvType::ReturnPath => {
-                    let first = !return_path_seen;
-                    return_path_seen = true;
-                    tlv.value.len() < TLV_HEADER_SIZE
-                        || (first
-                            && ReturnPathTlv::malformed_sub_tlv_offset(&tlv.value, false).is_some())
-                }
+                // Return Path requires role-specific first-owner and U handling.
+                TlvType::ReturnPath => false,
                 TlvType::Hmac => tlv.value.len() != HMAC_TLV_VALUE_SIZE,
                 TlvType::MicroSessionId => tlv.value.len() != MICRO_SESSION_ID_TLV_VALUE_SIZE,
                 TlvType::ReflectedControl => tlv.value.len() < REFLECTED_CONTROL_TLV_MIN_VALUE_SIZE,

@@ -1320,6 +1320,22 @@ fn test_validate_destination_node_address_wrong_size() {
 }
 
 #[test]
+fn sender_skips_nested_flags_after_m_and_in_duplicate_return_paths() {
+    let opaque = [0, 10, 0, 5, 0x60, 2, 0, 16, 1];
+    for prefix in [
+        &[0x40, 4, 0, 4, 0, 0, 0, 0][..],
+        &[0x80, 10, 0, 4, 0, 1, 0, 0][..],
+        &[0, 10, 0, 8, 0, 1, 0, 4, 0, 0, 0, 1][..],
+    ] {
+        let wire = [prefix, &opaque].concat();
+        let mut list = TlvList::parse(&wire).unwrap();
+        list.validate_known_tlv_lengths();
+        assert_eq!(list.to_bytes(), wire);
+        assert!(list.non_hmac_tlvs()[1].is_processable());
+    }
+}
+
+#[test]
 fn test_validate_return_path_correct_size() {
     let mut list = TlvList::new();
     list.push(RawTlv::new(TlvType::ReturnPath, vec![0; 4]))

@@ -905,14 +905,10 @@ fn apply_semantic_tlv_processing(
     // Resolve both destinations now; a routing fallback must not reuse the
     // alternate address's admission policy. SRv6's UDP destination also counts.
     let source = ctx.packet_addr_info.as_ref().map(|info| info.src_addr);
-    let destination = match &return_path_action {
-        ReturnPathAction::AlternateAddress(addr)
-        | ReturnPathAction::Srv6Forward {
-            destination: Some(addr),
-            ..
-        } => Some(addr.ip()),
-        _ => source,
-    };
+    let destination = return_path_action
+        .alternate_destination()
+        .map(|addr| addr.ip())
+        .or(source);
     let mut cos_reply_policy = None;
     let mut cos_request = None;
     let mut rejected = false;

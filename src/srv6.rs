@@ -22,7 +22,18 @@ pub const MAX_SEGMENTS: usize = 127;
 /// Returns `None` for an empty list or more than [`MAX_SEGMENTS`] entries.
 #[must_use]
 pub fn build_srh(segments: &[Ipv6Addr]) -> Option<Vec<u8>> {
-    let n = segments.len();
+    encode_srh(segments, None)
+}
+
+/// Linux replaces Segment List[0] with the UDP destination. Reserve
+/// that slot when necessary without cloning the requested SID vector.
+pub(crate) fn build_reply_srh(segments: &[Ipv6Addr], destination: Ipv6Addr) -> Option<Vec<u8>> {
+    let extra = (segments.last()? != &destination).then_some(destination);
+    encode_srh(segments, extra)
+}
+
+fn encode_srh(segments: &[Ipv6Addr], extra: Option<Ipv6Addr>) -> Option<Vec<u8>> {
+    let n = segments.len() + usize::from(extra.is_some());
     if n == 0 || n > MAX_SEGMENTS {
         return None;
     }
@@ -35,7 +46,7 @@ pub fn build_srh(segments: &[Ipv6Addr]) -> Option<Vec<u8>> {
     srh.push(last_index); // Last Entry: index of the last list element.
     srh.push(0); // Flags.
     srh.extend_from_slice(&0u16.to_be_bytes()); // Tag.
-    for sid in segments.iter().rev() {
+    for sid in extra.iter().chain(segments.iter().rev()) {
         // Segment List in reverse (on-wire) order: index 0 is the final destination.
         srh.extend_from_slice(&sid.octets());
     }
@@ -101,6 +112,19 @@ fn probe_srh_support() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_srh_reserves_the_destination_once_and_checks_the_final_size() {
+        let sid = Ipv6Addr::LOCALHOST;
+        let destination = "2001:db8::1".parse().unwrap();
+        let expected = build_srh(&[sid, destination]);
+        assert_eq!(build_reply_srh(&[sid], destination), expected);
+        assert_eq!(build_reply_srh(&[sid, destination], destination), expected);
+        assert!(build_reply_srh(&[], destination).is_none());
+        let full = [sid; MAX_SEGMENTS];
+        assert!(build_reply_srh(&full, destination).is_none());
+        assert_eq!(build_reply_srh(&full, sid), build_srh(&full));
+    }
 
     #[test]
     fn build_srh_single_segment() {

@@ -66,22 +66,15 @@ struct TransportPlan {
 
 impl TransportPlan {
     fn new(response: &StampResponse, source: SocketAddr, base: usize, srv6: bool) -> Self {
-        let target = match response.return_path_action {
-            ReturnPathAction::AlternateAddress(addr)
-            | ReturnPathAction::Srv6Forward {
-                destination: Some(addr),
-                ..
-            } => match (addr, source) {
-                (SocketAddr::V6(target), SocketAddr::V6(source))
-                    if target.ip().is_unicast_link_local() && target.scope_id() == 0 =>
-                {
-                    std::net::SocketAddrV6::new(*target.ip(), target.port(), 0, source.scope_id())
-                        .into()
-                }
-                _ => addr,
-            },
-            _ => source,
-        };
+        let mut target = response
+            .return_path_action
+            .alternate_destination()
+            .unwrap_or(source);
+        if let (SocketAddr::V6(peer), SocketAddr::V6(sender)) = (&mut target, source) {
+            if peer.ip().is_unicast_link_local() && peer.scope_id() == 0 {
+                peer.set_scope_id(sender.scope_id());
+            }
+        }
         let mut options = SendOptions {
             apply_tos: !cfg!(windows) || response.cos_request.is_some(),
             tos: response
@@ -101,16 +94,8 @@ impl TransportPlan {
         };
         let mut unsupported_srh = false;
         if let ReturnPathAction::Srv6Forward { sids, .. } = &response.return_path_action {
-            if srv6 && target.is_ipv6() && !sids.is_empty() {
-                // Linux replaces Segment List[0] with the UDP destination.
-                // Preserve every requested SID by reserving that final slot.
-                let mut path = sids.clone();
-                if path.last().copied().map(IpAddr::V6) != Some(target.ip()) {
-                    if let IpAddr::V6(destination) = target.ip() {
-                        path.push(destination);
-                    }
-                }
-                options.srh = crate::srv6::build_srh(&path).map(Arc::from);
+            if let (true, IpAddr::V6(destination)) = (srv6, target.ip()) {
+                options.srh = crate::srv6::build_reply_srh(sids, destination).map(Arc::from);
             }
             unsupported_srh = options.srh.is_none();
         }

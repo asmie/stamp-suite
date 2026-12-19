@@ -10,9 +10,8 @@ use crate::tlv::core::{
 use crate::tlv::{
     ClassOfServiceTlv, DestinationNodeAddressTlv, LocationDisclosure, LocationSubType,
     MicroSessionIdTlv, PacketAddressInfo, ReflectedControlTlv, ReturnPathAction, ReturnPathTlv,
-    SegmentList, SyncSource, TimestampMethod, TlvConformanceErrors, TlvConformanceReason,
-    TlvFrames, TypedTlv, RESIDUAL_BER_FIXED_VALUE_SIZE, RESIDUAL_BER_MIN_PATTERN_SIZE,
-    RESIDUAL_BER_PATTERN_SUBTLV_TYPE,
+    SyncSource, TimestampMethod, TlvConformanceErrors, TlvConformanceReason, TlvFrames, TypedTlv,
+    RESIDUAL_BER_FIXED_VALUE_SIZE, RESIDUAL_BER_MIN_PATTERN_SIZE, RESIDUAL_BER_PATTERN_SUBTLV_TYPE,
 };
 
 use super::TlvList;
@@ -486,88 +485,37 @@ impl TlvList {
         allow_alternate: bool,
         ingress_ifindex: Option<u32>,
     ) -> ReturnPathAction {
-        // Find the first Return Path TLV
-        let rp_idx = self
-            .non_hmac_tlvs()
-            .iter()
-            .position(|tlv| tlv.tlv_type == TlvType::ReturnPath);
-
-        let Some(idx) = rp_idx.filter(|&i| self.non_hmac_tlvs()[i].is_processable()) else {
+        // Find before filtering. A skipped first path cannot delegate to
+        // another occurrence, even if a duplicate looks usable.
+        let Some(raw) = self
+            .non_hmac_tlvs_mut()
+            .iter_mut()
+            .find(|tlv| tlv.tlv_type == TlvType::ReturnPath)
+            .filter(|tlv| tlv.is_processable())
+        else {
             return ReturnPathAction::Normal;
         };
-
-        if let Err(offset) =
-            ReturnPathTlv::reflect_child_flags(&mut self.non_hmac_tlvs_mut()[idx].value)
-        {
-            let raw = &mut self.non_hmac_tlvs_mut()[idx];
-            raw.set_malformed();
-            raw.set_unrecognized();
-            if raw.value.len().saturating_sub(offset) >= TLV_HEADER_SIZE {
-                raw.value[offset] = crate::tlv::TlvFlags::M;
-            }
-            return ReturnPathAction::Normal;
-        }
-
-        let Ok(rp) = ReturnPathTlv::from_raw(&self.non_hmac_tlvs()[idx]) else {
-            // A Return Path TLV that does not parse gets U.
-            self.non_hmac_tlvs_mut()[idx].set_unrecognized();
-
-            return ReturnPathAction::Normal;
-        };
-
-        // RFC 9503 §4.1.1: only Control Code bit 0 (reply request) is
-        // meaningful; the remaining bits are reserved and ignored.
-        if let Some(cc) = rp.get_control_code() {
-            if cc & 1 == 0 {
-                return ReturnPathAction::SuppressReply;
-            }
-            // Bit 0 requests a reply on the incoming link (RFC 9503 §4.1.1).
-            // The send path sets U if pinning the interface fails.
-            return match ingress_ifindex {
-                Some(index) => ReturnPathAction::SameLink(index),
-                None => {
-                    self.set_return_path_u_flag();
-                    ReturnPathAction::Normal
+        let request = match ReturnPathTlv::reflect_child_flags(&mut raw.value) {
+            Ok(request) => request,
+            Err(offset) => {
+                raw.set_malformed();
+                raw.set_unrecognized();
+                if raw.value.len().saturating_sub(offset) >= TLV_HEADER_SIZE {
+                    raw.value[offset] = TlvFlags::M;
                 }
-            };
-        }
-
-        // A Return Address and a segment list may be combined (RFC 9503 §4.1).
-        let destination = match rp.get_return_address() {
-            Some(addr) if allow_alternate => Some(std::net::SocketAddr::new(addr, sender_port)),
-            Some(_) => {
-                // Redirection not permitted (default): signal "unsupported"
-                // with U and reply to the packet source. Otherwise an
-                // unauthenticated peer could aim replies, and any Type-12
-                // amplification, at an arbitrary victim.
-                self.set_return_path_u_flag();
                 return ReturnPathAction::Normal;
             }
-            None => None,
         };
-
-        match rp.first_segment_list() {
-            // The send path attempts SRH forwarding and sets U on fallback
-            // (RFC 9503 §4, RFC 8754).
-            Some(SegmentList::Srv6(sids)) => ReturnPathAction::Srv6Forward { sids, destination },
-            // SR-MPLS cannot be sent from a userspace UDP socket.
-            Some(SegmentList::SrMpls) => {
-                self.set_return_path_u_flag();
-                ReturnPathAction::UnsupportedSr
-            }
-            Some(SegmentList::Invalid) => {
-                self.set_return_path_u_flag();
-                ReturnPathAction::Normal
-            }
-            None => match destination {
-                Some(destination) => ReturnPathAction::AlternateAddress(destination),
-                None => {
-                    // No usable sub-TLV.
-                    self.set_return_path_u_flag();
-                    ReturnPathAction::Normal
-                }
-            },
+        let action = request.decide(sender_port, allow_alternate, ingress_ifindex);
+        // An understood child can still request a path that policy denies.
+        // Later transport failures set parent U before final signing.
+        if matches!(
+            action,
+            ReturnPathAction::Normal | ReturnPathAction::UnsupportedSr
+        ) {
+            raw.set_unrecognized();
         }
+        action
     }
 
     /// Sets the U-flag on the first Return Path owner.

@@ -279,6 +279,15 @@ fn sender_validates_return_path_children_before_consuming_extension_values() {
         (0, vec![0x40, 1, 0, 4, 0, 0, 0, 1], 1, 0, 1, 0),
         (0, vec![0x20, 1, 0, 4, 0, 0, 0, 1], 0, 1, 0, 0),
         (0x80, vec![0x20, 1, 0, 4, 0, 0, 0, 1], 0, 0, 1, 1),
+        // A U parent is opaque even if its child header claims I and
+        // declares a value beyond the parent. U children still need framing.
+        (0x80, vec![0x20, 2, 0, 16, 1], 0, 0, 1, 1),
+        (0, vec![0x80, 2, 0, 1, 1], 0, 0, 1, 1),
+        (0, vec![0x80, 2, 0, 16, 1], 1, 0, 1, 0),
+        // I on a complete header is independent of malformed length.
+        (0, vec![0x20, 2, 0, 16, 1], 1, 1, 0, 0),
+        (0, vec![0x20, 2, 0], 1, 0, 1, 0),
+        (0, vec![0, 1, 0, 4, 0, 0, 0, 1, 0xa0, 1, 0, 0], 0, 1, 0, 0),
         (0, vec![0, 1, 0, 4, 0, 0, 0, 1, 0x40, 8, 0, 0], 1, 0, 1, 0),
         (0, vec![0, 1, 0, 4, 0, 0, 0, 1, 0x80, 4, 0, 0], 0, 0, 1, 1),
     ];

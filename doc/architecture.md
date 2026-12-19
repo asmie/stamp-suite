@@ -699,19 +699,19 @@ the source. This is separate from session admission.
   unreadable route-table reply is not a return-path failure. The reply is
   dropped, without U and without retargeting it to the sender.
 
-The first Return Path TLV decides routing. The reflector validates the framing
-of every child before it changes any of them. A Control Code takes precedence,
-and other well-framed parameter values are then ignored. Without one, only the
-first address and the first segment list are used. Selected child headers have
-U, M, I and the reserved bits cleared, and unknown or ignored children get U.
-A processed Control Code transmits only bit 0. Broken framing, or an invalid
-length in a selected child, sets M/U on the parent and M on the identifiable
-child, and stops processing of later extensions. When the sender receives a
-child M or I, it promotes it to local validation before it uses any extension
-value. An unrecognized parent is skipped. Copies that failed integrity or were
-already skipped keep their child bytes as received. The inherited requirement
-to set these flags unconditionally is still rated Partial. See
-[nested flag limits](conformance/rfc9503.md#nested-flags).
+Only the first Return Path TLV can decide routing. `ReturnPathTlv::inspect`
+checks all child boundaries before any child changes. The first Control Code
+takes precedence over the first address and segment list.
+`ReturnPathRequest::decide` checks redirect policy and the ingress interface
+before allocating an owned SID list. CoS admission and `TransportPlan` use
+the same destination. The SRH encoder writes the final destination directly
+when the last requested SID differs from it.
+
+An ignored child within a processed path gets U. A skipped parent keeps
+all child bytes. The sender reads nested M and I only inside a recognized
+first path before the processing stop. Failed integrity leaves the original
+child headers and digest intact. See the [nested flag rules and conformance
+limit](conformance/rfc9503.md#nested-flags).
 
 Source, alternate-address and SRH fallbacks are re-signed with the request's
 key. See [SRv6 verification](testing-netns.md#retaining-successful-srv6-evidence).

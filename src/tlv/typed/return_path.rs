@@ -4,7 +4,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use crate::tlv::core::{RawTlv, TlvError, TlvType, RETURN_PATH_CONTROL_CODE_SIZE, TLV_HEADER_SIZE};
 use crate::tlv::traits::TypedTlv;
-use crate::tlv::TlvSpan;
+use crate::tlv::{TlvFlags, TlvFrames, TlvFramingErrorKind, TlvSpan};
 
 #[derive(Default)]
 struct SelectedChildren {
@@ -22,6 +22,80 @@ impl SelectedChildren {
                 || self.segments.is_some_and(|span| span.start == offset)
         }
     }
+}
+
+#[derive(Default)]
+struct Inspection {
+    selected: SelectedChildren,
+    malformed: Option<usize>,
+    integrity_failed: bool,
+}
+
+pub(in crate::tlv) enum RequestedSegments<'a> {
+    Mpls,
+    Srv6(&'a [u8]),
+}
+
+/// Only validated parameters reach policy. Borrow the segment bytes until
+/// redirection is authorized, so denied and ignored paths need no allocation.
+pub(in crate::tlv) enum ReturnPathRequest<'a> {
+    NoReply,
+    SameLink,
+    Route {
+        address: Option<IpAddr>,
+        segments: Option<RequestedSegments<'a>>,
+    },
+}
+
+impl ReturnPathRequest<'_> {
+    pub(in crate::tlv) fn decide(
+        self,
+        sender_port: u16,
+        allow_alternate: bool,
+        ingress_ifindex: Option<u32>,
+    ) -> ReturnPathAction {
+        use ReturnPathAction as Action;
+        match self {
+            Self::NoReply => Action::SuppressReply,
+            Self::SameLink => ingress_ifindex
+                .filter(|&index| index != 0)
+                .map_or(Action::Normal, Action::SameLink),
+            Self::Route { address, segments } => {
+                if address.is_some() && !allow_alternate {
+                    return Action::Normal;
+                }
+                let destination = address.map(|ip| SocketAddr::new(ip, sender_port));
+                match segments {
+                    Some(RequestedSegments::Srv6(bytes)) => Action::Srv6Forward {
+                        sids: decode_sids(bytes),
+                        destination,
+                    },
+                    Some(RequestedSegments::Mpls) => Action::UnsupportedSr,
+                    None => destination.map_or(Action::Normal, Action::AlternateAddress),
+                }
+            }
+        }
+    }
+}
+
+fn decode_address(bytes: &[u8]) -> Option<IpAddr> {
+    match bytes.len() {
+        4 => Some(IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(bytes).ok()?))),
+        16 => Some(IpAddr::V6(Ipv6Addr::from(
+            <[u8; 16]>::try_from(bytes).ok()?,
+        ))),
+        _ => None,
+    }
+}
+
+fn decode_sids(bytes: &[u8]) -> Vec<Ipv6Addr> {
+    bytes
+        .chunks_exact(16)
+        .map(|sid| {
+            let octets: [u8; 16] = sid.try_into().expect("exact 16-byte chunk");
+            Ipv6Addr::from(octets)
+        })
+        .collect()
 }
 
 /// Return Path sub-TLV type identifiers per RFC 9503 §4.
@@ -54,6 +128,16 @@ impl ReturnPathSubType {
         }
     }
 
+    fn valid_length(self, len: usize) -> bool {
+        match self {
+            Self::ControlCode => len == RETURN_PATH_CONTROL_CODE_SIZE,
+            Self::ReturnAddress => matches!(len, 4 | 16),
+            Self::SrMplsLabelStack => len != 0 && len.is_multiple_of(4),
+            Self::Srv6SegmentList => len != 0 && len.is_multiple_of(16),
+            Self::Unknown(_) => true,
+        }
+    }
+
     /// Converts the sub-type to a byte value.
     #[must_use]
     pub fn to_byte(self) -> u8 {
@@ -78,89 +162,111 @@ pub struct ReturnPathTlv {
 }
 
 impl ReturnPathTlv {
-    // Framing is checked for the entire value before routing. A Control Code
-    // overrides the other parameters; otherwise only the first address/list
-    // owns that parameter. Ignored parameters need not have usable lengths.
-    fn inspect(value: &[u8], check_m: bool) -> Result<SelectedChildren, usize> {
-        if value.len() < TLV_HEADER_SIZE {
-            return Err(0);
+    // Validate framing even for ignored children. Parameter lengths only
+    // matter for the first owner of each field, after Control Code precedence.
+    fn inspect(value: &[u8], reply: bool) -> Inspection {
+        let mut result = Inspection::default();
+        if value.is_empty() {
+            result.malformed = Some(0);
         }
-        let mut selected = SelectedChildren::default();
-        let mut offset = 0;
-        let mut received_m = None;
-        while offset < value.len() {
-            let span = TlvSpan::at(value, offset).ok_or(offset)?;
-            if check_m && span.flags.malformed && received_m.is_none() {
-                received_m = Some(offset);
+        let selected = &mut result.selected;
+        for frame in TlvFrames::new(value, 0) {
+            let span = match frame {
+                Ok(span) => span,
+                Err(error) => {
+                    // A complete header still carries I even if its value is
+                    // truncated. Never interpret a partial header as flags.
+                    if reply && matches!(error.kind, TlvFramingErrorKind::IncompleteValue { .. }) {
+                        result.integrity_failed |= value[error.offset] & TlvFlags::I != 0;
+                    }
+                    result.malformed.get_or_insert(error.offset);
+                    break;
+                }
+            };
+            if reply {
+                result.integrity_failed |= span.flags.integrity_failed;
+                if span.flags.malformed {
+                    result.malformed.get_or_insert(span.start);
+                }
             }
-            match value[offset + 1] {
+            match value[span.start + 1] {
                 1 if selected.control.is_none() => selected.control = Some(span),
                 2 if selected.address.is_none() => selected.address = Some(span),
                 3 | 4 if selected.segments.is_none() => selected.segments = Some(span),
                 _ => {}
             }
-            offset = span.end();
         }
-        let mut malformed = received_m;
         for span in [selected.control, selected.address, selected.segments]
             .into_iter()
             .flatten()
         {
-            if !selected.selected(span.start) {
+            if !selected.selected(span.start) || (reply && span.flags.unrecognized) {
                 continue;
             }
-            let valid = match value[span.start + 1] {
-                1 => span.len == 4,
-                2 => matches!(span.len, 4 | 16),
-                3 => span.len != 0 && span.len % 4 == 0,
-                4 => span.len != 0 && span.len % 16 == 0,
-                _ => true,
+            let kind = ReturnPathSubType::from_byte(value[span.start + 1]);
+            if !kind.valid_length(span.len) {
+                result.malformed = Some(
+                    result
+                        .malformed
+                        .map_or(span.start, |old| old.min(span.start)),
+                );
+            }
+        }
+        result
+    }
+
+    pub(in crate::tlv) fn malformed_sub_tlv_offset(value: &[u8]) -> Option<usize> {
+        Self::inspect(value, false).malformed
+    }
+
+    /// Sender-side diagnostics only. Never edit the received HMAC input.
+    pub(in crate::tlv) fn validate_reply(raw: &mut RawTlv) {
+        let result = Self::inspect(&raw.value, true);
+        raw.flags.malformed |= result.malformed.is_some();
+        raw.flags.integrity_failed |= result.integrity_failed;
+    }
+
+    /// Normalize a verified first owner only after validating the whole
+    /// container. The selected fields remain distinct from policy and egress.
+    pub(in crate::tlv) fn reflect_child_flags(
+        value: &mut [u8],
+    ) -> Result<ReturnPathRequest<'_>, usize> {
+        let result = Self::inspect(value, false);
+        if let Some(offset) = result.malformed {
+            return Err(offset);
+        }
+        let selected = result.selected;
+        let mut offset = 0;
+        while let Some(span) = TlvSpan::at(value, offset) {
+            value[offset] = if selected.selected(offset) {
+                0
+            } else {
+                TlvFlags::U
             };
-            if !valid {
-                malformed = Some(malformed.map_or(span.start, |old| old.min(span.start)));
-            }
-        }
-        malformed.map_or(Ok(selected), Err)
-    }
-
-    /// First invalid child framing/selected length, or received child M on
-    /// the sender. Reflectors ignore received flag claims and derive their own.
-    pub(crate) fn malformed_sub_tlv_offset(value: &[u8], check_m: bool) -> Option<usize> {
-        Self::inspect(value, check_m).err()
-    }
-
-    /// Generic I on a Return Path child invalidates all extension values.
-    /// Location's special rule to ignore child I does not apply here.
-    pub(crate) fn child_integrity_failed(value: &[u8]) -> bool {
-        let mut offset = 0;
-        while let Some(span) = TlvSpan::at(value, offset) {
-            if span.flags.integrity_failed {
-                return true;
-            }
-            offset = span.end();
-        }
-        false
-    }
-
-    /// Normalize only a verified, processable first Return Path, in place.
-    /// Understood selected children get U/M/I clear; unknown/ignored children
-    /// get U. Payloads and framing stay intact, except used Control Code
-    /// reserved bits, which are zero on transmission (RFC 9503 §4.1.1).
-    pub(crate) fn reflect_child_flags(value: &mut [u8]) -> Result<(), usize> {
-        let selected = Self::inspect(value, false)?;
-        let mut offset = 0;
-        while let Some(span) = TlvSpan::at(value, offset) {
-            value[offset] = if selected.selected(offset) { 0 } else { 0x80 };
             offset = span.end();
         }
         if let Some(control) = selected.control {
-            let code = value[control.value()]
-                .try_into()
-                .expect("validated Control Code");
-            let code = u32::from_be_bytes(code) & 1;
-            value[control.value()].copy_from_slice(&code.to_be_bytes());
+            // RFC 9503 §4.1.1 uses only the low bit of the Control Code.
+            let reply = value[control.end() - 1] & 1;
+            value[control.value()].copy_from_slice(&[0, 0, 0, reply]);
+            return Ok(if reply == 0 {
+                ReturnPathRequest::NoReply
+            } else {
+                ReturnPathRequest::SameLink
+            });
         }
-        Ok(())
+        Ok(ReturnPathRequest::Route {
+            address: selected
+                .address
+                .and_then(|span| decode_address(&value[span.value()])),
+            segments: selected.segments.map(|span| {
+                if value[span.start + 1] == ReturnPathSubType::SrMplsLabelStack.to_byte() {
+                    RequestedSegments::Mpls
+                } else {
+                    RequestedSegments::Srv6(&value[span.value()])
+                }
+            }),
+        })
     }
 
     /// Creates an empty Return Path TLV.
@@ -254,48 +360,24 @@ impl ReturnPathTlv {
         ));
     }
 
-    /// Returns the Control Code value if a Control Code sub-TLV is present.
+    /// Return the first Control Code if valid. Never promote a later duplicate.
     #[must_use]
     pub fn get_control_code(&self) -> Option<u32> {
-        for sub in &self.sub_tlvs {
-            if sub.tlv_type.to_byte() == ReturnPathSubType::ControlCode.to_byte()
-                && sub.value.len() == RETURN_PATH_CONTROL_CODE_SIZE
-            {
-                return Some(u32::from_be_bytes([
-                    sub.value[0],
-                    sub.value[1],
-                    sub.value[2],
-                    sub.value[3],
-                ]));
-            }
-        }
-        None
+        let sub = self
+            .sub_tlvs
+            .iter()
+            .find(|sub| sub.tlv_type.to_byte() == ReturnPathSubType::ControlCode.to_byte())?;
+        Some(u32::from_be_bytes(sub.value.as_slice().try_into().ok()?))
     }
 
-    /// Returns the Return Address if a Return Address sub-TLV is present.
+    /// Return the first address if valid. Never promote a later duplicate.
     #[must_use]
     pub fn get_return_address(&self) -> Option<IpAddr> {
-        for sub in &self.sub_tlvs {
-            if sub.tlv_type.to_byte() == ReturnPathSubType::ReturnAddress.to_byte() {
-                match sub.value.len() {
-                    4 => {
-                        return Some(IpAddr::V4(Ipv4Addr::new(
-                            sub.value[0],
-                            sub.value[1],
-                            sub.value[2],
-                            sub.value[3],
-                        )));
-                    }
-                    16 => {
-                        let mut octets = [0u8; 16];
-                        octets.copy_from_slice(&sub.value);
-                        return Some(IpAddr::V6(Ipv6Addr::from(octets)));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        None
+        let sub = self
+            .sub_tlvs
+            .iter()
+            .find(|sub| sub.tlv_type.to_byte() == ReturnPathSubType::ReturnAddress.to_byte())?;
+        decode_address(&sub.value)
     }
 
     /// The first segment-list sub-TLV in wire order. RFC 9503 §4.1.3: only
@@ -307,22 +389,14 @@ impl ReturnPathTlv {
             kind == ReturnPathSubType::Srv6SegmentList.to_byte()
                 || kind == ReturnPathSubType::SrMplsLabelStack.to_byte()
         })?;
-        if sub.tlv_type.to_byte() == ReturnPathSubType::SrMplsLabelStack.to_byte() {
-            return Some(SegmentList::SrMpls);
-        }
-        if sub.value.is_empty() || sub.value.len() % 16 != 0 {
+        let kind = ReturnPathSubType::from_byte(sub.tlv_type.to_byte());
+        if !kind.valid_length(sub.value.len()) {
             return Some(SegmentList::Invalid);
         }
-        Some(SegmentList::Srv6(
-            sub.value
-                .chunks_exact(16)
-                .map(|segment| {
-                    let mut octets = [0u8; 16];
-                    octets.copy_from_slice(segment);
-                    Ipv6Addr::from(octets)
-                })
-                .collect(),
-        ))
+        if kind == ReturnPathSubType::SrMplsLabelStack {
+            return Some(SegmentList::SrMpls);
+        }
+        Some(SegmentList::Srv6(decode_sids(&sub.value)))
     }
 }
 
@@ -333,7 +407,7 @@ pub enum SegmentList {
     Srv6(Vec<Ipv6Addr>),
     /// An SR-MPLS label stack; not forwarded by this implementation.
     SrMpls,
-    /// An SRv6 list whose length is not a positive multiple of 16 octets.
+    /// An empty list or a partial SR-MPLS entry or SRv6 SID.
     Invalid,
 }
 
@@ -399,6 +473,18 @@ pub enum ReturnPathAction {
     UnsupportedSr,
 }
 
+impl ReturnPathAction {
+    /// Share the policy-selected UDP destination between CoS admission
+    /// and the transport plan. A SID is never the UDP destination by itself.
+    pub(crate) fn alternate_destination(&self) -> Option<SocketAddr> {
+        match self {
+            Self::AlternateAddress(addr) => Some(*addr),
+            Self::Srv6Forward { destination, .. } => *destination,
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,20 +508,17 @@ mod tests {
             for len in lengths {
                 let mut value = vec![0x80, kind, 0, len];
                 value.extend(std::iter::repeat_n(0, len as usize));
-                assert_eq!(
-                    ReturnPathTlv::malformed_sub_tlv_offset(&value, false),
-                    Some(0)
-                );
+                assert_eq!(ReturnPathTlv::malformed_sub_tlv_offset(&value), Some(0));
             }
         }
         let value = [0, 1, 0, 4, 0, 0, 0, 1, 0x80, 4, 0, 0];
         assert_eq!(
-            ReturnPathTlv::malformed_sub_tlv_offset(&value, false),
+            ReturnPathTlv::malformed_sub_tlv_offset(&value),
             None,
             "Control Code ignores a well-framed unusable parameter"
         );
         assert_eq!(
-            ReturnPathTlv::malformed_sub_tlv_offset(&[value.as_slice(), &[0]].concat(), false),
+            ReturnPathTlv::malformed_sub_tlv_offset(&[value.as_slice(), &[0]].concat()),
             Some(12),
             "Control Code does not exempt a broken container from framing validation"
         );
@@ -474,6 +557,18 @@ mod tests {
             let parsed = ReturnPathSubType::from_byte(byte);
             assert_eq!(*t, parsed);
         }
+    }
+
+    #[test]
+    fn invalid_first_parameters_are_never_replaced_by_duplicates() {
+        let path = ReturnPathTlv::decode_value(&[
+            0x80, 1, 0, 0, 0x80, 1, 0, 4, 0, 0, 0, 1, 0x80, 2, 0, 1, 0xaa, 0x80, 2, 0, 4, 127, 0,
+            0, 1, 0x80, 3, 0, 3, 1, 2, 3, 0x80, 3, 0, 4, 0, 0, 1, 255,
+        ])
+        .unwrap();
+        assert_eq!(path.get_control_code(), None);
+        assert_eq!(path.get_return_address(), None);
+        assert_eq!(path.first_segment_list(), Some(SegmentList::Invalid));
     }
 
     #[test]

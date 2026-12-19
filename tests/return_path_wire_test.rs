@@ -268,6 +268,25 @@ fn reflector_normalizes_return_path_children_and_preserves_failure_values() {
     short_tail.push(0xff);
     let cases = [
         (valid.clone(), expected, None),
+        // Only the first Control Code owns the decision. Normalize the
+        // ignored child's flags, preserving even its reserved value bits.
+        (
+            vec![0xff, 1, 0, 4, 0, 0, 0, 1, 0x7f, 1, 0, 4, 1, 2, 3, 0],
+            vec![0, 1, 0, 4, 0, 0, 0, 1, 0x80, 1, 0, 4, 1, 2, 3, 0],
+            None,
+        ),
+        // A later Control Code overrides earlier well-framed parameters.
+        (
+            vec![0x7f, 4, 0, 0, 0xff, 1, 0, 4, 1, 2, 3, 1],
+            vec![0x80, 4, 0, 0, 0, 1, 0, 4, 0, 0, 0, 1],
+            None,
+        ),
+        // A malformed first code cannot be replaced by a valid duplicate.
+        (
+            vec![0xff, 1, 0, 1, 0, 0xff, 1, 0, 4, 0, 0, 0, 0],
+            vec![0xff, 1, 0, 1, 0, 0xff, 1, 0, 4, 0, 0, 0, 0],
+            Some(0),
+        ),
         (malformed_tail.clone(), malformed_tail, Some(8)),
         (short_tail.clone(), short_tail, Some(8)),
         (frame(2, &[0xaa]), frame(2, &[0xaa]), Some(0)),
@@ -335,7 +354,11 @@ fn reflector_normalizes_return_path_children_and_preserves_failure_values() {
                     verify_signatures(reply, mode);
                 }
                 if mode.keyed() {
-                    for value in [&valid, &frame(1, &[0xff, 0xff, 0xff, 0xfe])] {
+                    for value in [
+                        &valid,
+                        &frame(1, &[0xff, 0xff, 0xff, 0xfe]),
+                        &vec![0xff, 2, 0, 16, 0xaa],
+                    ] {
                         let path = frame(10, value);
                         let mut request = packet(mode, 99, &path);
                         let last = request.len() - 1;
@@ -345,7 +368,8 @@ fn reflector_normalizes_return_path_children_and_preserves_failure_values() {
                         let len = peer.recv(&mut data).unwrap();
                         let reply = &data[..len];
                         assert_ne!(reply[base] & 0x20, 0);
-                        assert_eq!(&reply[base + 4..base + path.len()], value);
+                        assert_eq!(reply[len - 20], 0x20, "failed HMAC also carries I");
+                        assert_eq!(&reply[base + 1..base + path.len()], &path[1..]);
                         assert_eq!(&reply[len - 16..], &request[request.len() - 16..]);
                         mode.assert_sealed(reply);
                     }
@@ -368,6 +392,84 @@ fn reflector_normalizes_return_path_children_and_preserves_failure_values() {
                 assert_eq!(&data[..4], &101u32.to_be_bytes());
                 assert_eq!(&data[base + 4..base + 12], &[0, 1, 0, 4, 0, 0, 0, 1]);
                 verify_signatures(&data[..len], mode);
+            }
+        }
+    }
+}
+
+/// Use literal TLV bytes for both sides. The following Access Report
+/// distinguishes a skipped Return Path from an extension processing stop.
+#[cfg(all(unix, any(feature = "ttl-nix", not(feature = "ttl-pnet"))))]
+#[test]
+fn return_path_duplicate_and_skipped_values_stay_opaque_on_wire() {
+    use std::net::UdpSocket;
+    let address = [0x80, 10, 0, 8, 0xff, 2, 0, 4, 192, 0, 2, 1];
+    // Default redirection policy refuses the parent, but the selected
+    // address is understood. Neither duplicate can own routing.
+    let denied = [0x80, 10, 0, 8, 0, 2, 0, 4, 192, 0, 2, 1];
+    let suppress = [0x80, 10, 0, 8, 0xff, 1, 0, 4, 0xff, 0xff, 0xff, 0xfe];
+    let access = [0x80, 6, 0, 4, 0x1f, 1, 0xa5, 0x5a];
+    let processed = [0, 6, 0, 4, 0x10, 1, 0, 0];
+    let malformed = [0x80, 4, 0, 1, 0xaa];
+    let cases = [
+        (
+            [&address[..], &[0x80, 10, 0, 0], &suppress, &access].concat(),
+            [&denied[..], &[0x80, 10, 0, 0], &suppress, &processed].concat(),
+        ),
+        (
+            [&address[..], &[0x80, 10, 0, 5, 0xff, 2, 0, 16, 3], &access].concat(),
+            [
+                &denied[..],
+                &[0x80, 10, 0, 5, 0xff, 2, 0, 16, 3],
+                &processed,
+            ]
+            .concat(),
+        ),
+        (
+            [&malformed[..], &suppress, &access].concat(),
+            [&[0x40, 4, 0, 1, 0xaa][..], &suppress, &access].concat(),
+        ),
+    ];
+    for ip in ["127.0.0.1", "::1"] {
+        for mode in Mode::ALL {
+            let mut command = reflector::Reflector::command(ip);
+            command.args(mode.key_args());
+            if mode.keyed() {
+                command.arg("--verify-tlv-hmac");
+            }
+            let server = reflector::Reflector::spawn(command).unwrap();
+            let peer = UdpSocket::bind((ip, 0)).unwrap();
+            peer.connect(server.address).unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let base = mode.base();
+            let mut buf = [0; 512];
+            for (seq, (input, expected)) in cases.iter().enumerate() {
+                let request = packet(mode, seq as u32, input);
+                peer.send(&request).unwrap();
+                let size = peer.recv(&mut buf).unwrap();
+                assert_eq!(size, request.len());
+                assert_eq!(
+                    &buf[base..base + expected.len()],
+                    expected,
+                    "{ip} {mode:?} case {seq}"
+                );
+                verify_signatures(&buf[..size], mode);
+            }
+            if mode.keyed() {
+                // A truncated padding TLV outside the covered prefix makes
+                // the list echo-only. No suppression or digest replacement.
+                let mut request = packet(mode, 42, &suppress);
+                let digest_at = request.len() - 16;
+                request.extend([0x80, 1, 0, 8, 0xab]);
+                peer.send(&request).unwrap();
+                let size = peer.recv(&mut buf).unwrap();
+                assert_eq!(size, request.len());
+                assert_eq!(&buf[base + 4..base + suppress.len()], &suppress[4..]);
+                assert_eq!(
+                    &buf[digest_at..digest_at + 16],
+                    &request[digest_at..digest_at + 16]
+                );
+                mode.assert_sealed(&buf[..size]);
             }
         }
     }

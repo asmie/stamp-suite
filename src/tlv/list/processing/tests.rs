@@ -826,10 +826,16 @@ fn test_process_return_path_same_link_pins_ingress_interface() {
 #[test]
 fn test_process_return_path_same_link_without_interface_sets_u() {
     // RFC 9503 §4: U when the reflector cannot use the requested path.
-    let mut list = list_with_cleared(ReturnPathTlv::with_control_code(0x1).to_raw());
-    let action = list.process_return_path(1234, false, None);
-    assert_eq!(action, ReturnPathAction::Normal);
-    assert!(list.non_hmac_tlvs()[0].is_unrecognized());
+    for index in [None, Some(0)] {
+        let mut list = list_with_cleared(ReturnPathTlv::with_control_code(0x1).to_raw());
+        assert_eq!(
+            list.process_return_path(1234, false, index),
+            ReturnPathAction::Normal
+        );
+        let path = &list.non_hmac_tlvs()[0];
+        assert!(path.is_unrecognized());
+        assert_eq!(path.value[0], 0, "Control Code was understood");
+    }
 }
 
 #[test]
