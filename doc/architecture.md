@@ -595,7 +595,7 @@ reject a session or it is being retired.
 | 8 | HMAC | TLV integrity; only Extra Padding may follow |
 | 9 | Destination Node Address | Local address matching and Linux source pinning |
 | 10 | Return Path | Suppression, Same Link, opt-in alternate address, SRv6 or provisioned SR-MPLS |
-| 11 | Micro-session ID | Numeric validation and Linux bond sender steering |
+| 11 | Micro-session ID | Numeric validation, Linux sender steering and receive member checks |
 | 12 | Reflected Test Packet Control | Opt-in asymmetric replies and address group filters |
 | 13, 14 | Reflected IPv6 extension and fixed header data | pnet reflects both, nix on Linux reflects Type 13 and sets C on Type 14 |
 | 15 | Residual BER count, burst and optional nested pattern (sub-TLV 13) | Temporary IANA assignments |
@@ -737,7 +737,7 @@ the learned ID unchanged.
 The reflector validates the sender ID and fills in its own ID from
 `--reflector-member-link-id`. Without that option it sends Reflector ID 0 and
 logs a warning, and the sender rejects the reply, naming the missing option.
-Reflector member selection and physical ingress validation remain
+Reflector member selection and physical NIC qualification remain
 [open](conformance/rfc9534.md).
 
 The Linux [inventory check](usage.md#checking-a-linux-bond-inventory) uses
@@ -757,11 +757,20 @@ invalidates the entire inventory.
 
 For [Linux sender steering](usage.md#steering-probes-on-a-linux-bond),
 `lag::sender::Egress` subscribes to traffic control changes before reading
-the bond egress filters. Each run caches a control message containing the
+the bond egress filters and member ingress rules. It enumerates all lower
+interfaces through `RTM_GETLINK` to catch duplicate marks even on links
+outside the inventory. Each run caches a control message containing the
 mark for its member index. The group shares one link monitor. Each writable
 attempt drains events, checks the link and stamps the probe before calling
 `sendmsg`. This keeps rule discovery and control-buffer allocation off the
 send path. A change between the check and the system call is still possible.
+
+Each lower interface assigns a distinct local receive mark with `skbedit`.
+The shared UDP reader enables `SO_RCVMARK` and decodes the mark, timestamp
+and ECN in one pass over the same datagram. The sender ID selects a queue
+and its expected ingress mark. Missing, ambiguous or wrong marks fail
+before packet copying, peer learning or pending state changes. A matching
+mark also requires a fresh link check. Numeric sessions omit this check.
 
 ### Reflected Test Packet Control TLV (RFC 10052)
 

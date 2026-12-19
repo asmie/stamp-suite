@@ -373,7 +373,7 @@ fn process_response(
     kernel_t4: Option<u64>,
     // Reply packet's on-wire ECN codepoint (reverse-path detection,
     // draft-ietf-bpm-stamp-cos-ecn-00 §3.4), from `recv_packet`'s
-    // `extract_reply_ecn_from_cmsgs`. `None` when not requested/available.
+    // `reply_ecn_from_cmsg`. `None` when not requested/available.
     reply_ecn: Option<u8>,
     ctx: &mut SenderRecvContext,
 ) {

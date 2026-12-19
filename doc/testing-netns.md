@@ -23,12 +23,12 @@ privileges. Build the pnet reflector first (see
 
 ```sh
 cargo test --locked --test netns_conformance --no-run --message-format=json > /tmp/netns-artifacts.json
-python3 scripts/run_privileged_test.py /tmp/netns-artifacts.json netns_conformance 16 \
+python3 scripts/run_privileged_test.py /tmp/netns-artifacts.json netns_conformance 17 \
   sudo env STAMP_NETNS_TESTS=1 STAMP_NETNS_PNET_BIN="$PWD/target/pnet/debug/stamp-suite"
 ```
 
 `scripts/run_privileged_test.py` picks exactly one test executable from the
-Cargo JSON and checks that it lists the expected number of ignored tests (16
+Cargo JSON and checks that it lists the expected number of ignored tests (17
 here). It sets `STAMP_REQUIRE_PRIVILEGED=1` after the prefix command and runs
 the tests serially with their output shown. The count check stops a build with
 the wrong features from passing with an empty suite. Effective root can be
@@ -84,7 +84,7 @@ Extra prerequisites per scenario:
 | 3 and 3b, SRv6 return path | `net.ipv6.conf.all.seg6_enabled` not 0 (kernel SRv6 support) |
 | 3d, SR-MPLS return path | Linux MPLS routing and IP encapsulation. Load `mpls_router` and `mpls_iptunnel` on the host before entering a user namespace. |
 | 4b, pnet header capture | `STAMP_NETNS_PNET_BIN` set to a reflector built with `ttl-pnet` |
-| 9 through 11, bond members | `tc` (iproute2), Linux bonding, `sch_ingress`, `cls_fw`, `cls_matchall`, `act_mirred`, `act_skbedit`, per-message `SO_MARK` and `SO_RCVMARK` |
+| 9 through 12, bond members | `tc` (iproute2), Linux bonding, `sch_ingress`, `cls_fw`, `cls_matchall`, `act_mirred`, `act_skbedit`, per-message `SO_MARK` and `SO_RCVMARK` |
 
 Set `STAMP_NETNS_CAPTURE_DIR` to a directory to keep each completed pcap (see
 [Retaining successful SRv6 evidence](#retaining-successful-srv6-evidence)).
@@ -109,6 +109,7 @@ Set `STAMP_NETNS_CAPTURE_DIR` to a directory to keep each completed pcap (see
 | 9 | `scenario_9_bond_member_control` | [Bond member experiment](#bond-member-experiment) with independent selection and ingress checks on each end of two virtual links. |
 | 10 | `scenario_10_lag_member_inventory` | [Member inventory](#bond-inventory-and-link-changes) on both endpoints. Check session isolation, link recovery and stale identity rejection. |
 | 11 | `scenario_11_lag_sender_steering` | [Sender steering](#sender-member-steering) across two virtual members, including startup and live rule removal. |
+| 12 | `scenario_12_lag_sender_ingress` | [Sender ingress](#sender-member-ingress) with wrong-link replies and filter changes during the final wait. |
 
 ### Reading the routed captures
 
@@ -252,6 +253,25 @@ After the first probe on each member in another run, the test deletes one
 filter. The sender must stop and a new process must refuse startup. The
 peer checks that no extra datagrams arrived. This tests forward selection
 only. The peer does not reflect probes.
+
+### Sender member ingress
+
+Run `netns::bond::sender::scenario_12_lag_sender_ingress` with the
+[scenario 9 command](#bond-member-experiment). A controlled UDP peer
+answers both sender IDs on open IPv4 and authenticated IPv6. It first
+sends an otherwise valid reply with reflector ID 999 on the opposite
+link, then returns the correct ID on the expected link. The next probe
+must carry the correct learned ID. The peer sends the second response
+only on the wrong link with the correct ID. Each sender must report one
+received packet and one loss.
+
+A separate run deletes a member ingress filter after both final probes
+and answers on the other member. The shared reader must stop the run.
+Subsequent startups must reject missing filters, duplicate receive marks
+and a receive mark that matches a transmit mark. The test repeats the
+conflicts with one link omitted from the inventory, accepts that subset
+after restoring distinct marks and rejects an additional ingress filter
+on the bond itself.
 
 ## Building the pnet reflector for scenario 4b
 

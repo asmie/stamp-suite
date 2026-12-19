@@ -44,10 +44,6 @@ members = [{{id = 42, interface = "tx0"}}, {{id = 7, interface = "tx1"}}]
         &remote.port().to_string(),
         "--output-format",
         "json",
-        "--timeout",
-        "0",
-        "--count",
-        "2",
         "--ssid",
         "7",
         "--lag-members",
@@ -70,7 +66,10 @@ fn exercise(fx: &NetnsFixture, local: SocketAddr, remote: SocketAddr, mode: Mode
         captures.each_ref().map(|c| c.path.file_name().unwrap())
     );
     let (mut cmd, _file) = command(fx, local, remote, mode);
-    let out = cmd.args(["--send-delay", "25"]).output().unwrap();
+    let out = cmd
+        .args(["--count", "2", "--timeout", "0", "--send-delay", "25"])
+        .output()
+        .unwrap();
     assert!(out.status.success(), "{out:?}");
     let rows = serde_json::Deserializer::from_slice(&out.stdout)
         .into_iter::<Value>()
@@ -115,7 +114,7 @@ fn remove_rule(fx: &NetnsFixture, local: SocketAddr, remote: SocketAddr) {
     let peer = endpoint(&fx.ns_refl, remote, local);
     let (mut cmd, _file) = command(fx, local, remote, Mode::Open);
     let child = cmd
-        .args(["--send-delay", "1000"])
+        .args(["--count", "2", "--timeout", "0", "--send-delay", "1000"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -190,5 +189,217 @@ fn scenario_11_lag_sender_steering() {
     emit_pass(
         scen,
         "shared socket, per-member IPv4/IPv6 capture, missing and removed rules",
+    );
+}
+
+// Build the reply independently. Both members share the same sequence and
+// SSID. Only the sender ID and actual ingress can identify a valid return.
+fn reply(mode: Mode, probe: &[u8], peer_id: u16) -> Vec<u8> {
+    let mut data = vec![0; mode.base()];
+    data[..4].copy_from_slice(&probe[..4]);
+    data[mode.ssid()..mode.ssid() + 2].copy_from_slice(&[0, 7]);
+    data[mode.sender_sequence()..mode.sender_sequence() + 4].copy_from_slice(&probe[..4]);
+    data[mode.sender_timestamp()..mode.sender_timestamp() + 8]
+        .copy_from_slice(&probe[mode.timestamp()..mode.timestamp() + 8]);
+    data.extend_from_slice(&[0, 11, 0, 4]);
+    data.extend_from_slice(&probe[mode.base() + 4..mode.base() + 6]);
+    data.extend_from_slice(&peer_id.to_be_bytes());
+    if mode.keyed() {
+        let digest = mode.tlv_digest(&data);
+        data.extend_from_slice(&[0, 8, 0, 16]);
+        data.extend_from_slice(&digest);
+    }
+    mode.seal(&mut data);
+    data
+}
+
+fn check_replies(fx: &NetnsFixture, local: SocketAddr, remote: SocketAddr, mode: Mode) {
+    let peer = endpoint(&fx.ns_refl, remote, local);
+    let (mut cmd, _file) = command(fx, local, remote, mode);
+    let child = cmd
+        .args(["--count", "2", "--timeout", "1", "--send-delay", "500"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut next = [0u32; 2];
+    for _ in 0..4 {
+        let mut buf = [0; 256];
+        let len = peer.recv(&mut buf).unwrap();
+        let probe = &buf[..len];
+        mode.assert_sealed(probe);
+        let ids = &probe[mode.base() + 4..mode.base() + 8];
+        let i = match &ids[..2] {
+            [0, 42] => 0,
+            [0, 7] => 1,
+            other => panic!("unexpected sender ID {other:?}"),
+        };
+        let learned: u16 = [501, 502][i];
+        assert_eq!(&probe[..4], &next[i].to_be_bytes());
+        if next[i] == 0 {
+            assert_eq!(&ids[2..], &[0, 0]);
+            // A correctly signed response on the opposite link must leave
+            // this probe pending and the peer ID unknown.
+            send(&peer, &reply(mode, probe, 999), TX[1 - i]);
+            send(&peer, &reply(mode, probe, learned), TX[i]);
+        } else {
+            assert_eq!(&ids[2..], &learned.to_be_bytes());
+            // Even the correct learned ID cannot override a wrong link.
+            send(&peer, &reply(mode, probe, learned), TX[1 - i]);
+        }
+        next[i] += 1;
+    }
+    assert_eq!(next, [2, 2]);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let rows = serde_json::Deserializer::from_slice(&out.stdout)
+        .into_iter::<Value>()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 2, "{out:?}");
+    for row in rows {
+        assert_eq!(row["packets_received"], 1, "{row}");
+        assert_eq!(row["packets_lost"], 1, "{row}");
+    }
+}
+
+fn check_ingress_rule_changes(fx: &NetnsFixture, local: SocketAddr, remote: SocketAddr) {
+    let peer = endpoint(&fx.ns_refl, remote, local);
+    let (mut cmd, _file) = command(fx, local, remote, Mode::Open);
+    let child = cmd
+        .args(["--count", "1", "--timeout", "3"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut probe = [0; 256];
+    for _ in 0..2 {
+        peer.recv(&mut probe).unwrap();
+    }
+    // Both final sends completed. Only the receive side can detect this
+    // change before a valid-looking reply on the other member is accepted.
+    let i = if probe[49] == 42 { 0 } else { 1 };
+    let dev = SENDER[1 - i];
+    let tc = |args: &[&str]| {
+        let out = Command::new("tc")
+            .args(["-n", &fx.ns_send, "filter"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    tc(&["del", "dev", dev, "ingress"]);
+    send(&peer, &reply(Mode::Open, &probe, 501), TX[i]);
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("traffic control changed"),
+        "{out:?}"
+    );
+
+    let refused = |cmd: &mut Command, reason: &str| {
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{out:?}"
+        );
+    };
+    refused(&mut cmd, "missing matchall ingress mark");
+    // Omit the other interface entirely. It can still deliver a reply
+    // to the bond and must never be allowed to reuse a selected mark.
+    let (mut subset, file) = command(fx, local, remote, Mode::Open);
+    std::fs::write(
+        file.path(),
+        format!(
+        "bond='lag0'\n[[session]]\nkey='7,{local},{remote}'\nmembers=[{{id=11,interface='{}'}}]",
+        SENDER[i]
+    ),
+    )
+    .unwrap();
+    subset.args(["--count", "1", "--timeout", "0"]);
+    for mark in [RX[i], TX[i]] {
+        tc(&[
+            "add",
+            "dev",
+            dev,
+            "ingress",
+            "protocol",
+            "all",
+            "pref",
+            "1",
+            "matchall",
+            "skip_hw",
+            "action",
+            "skbedit",
+            "mark",
+            &mark.to_string(),
+        ]);
+        refused(&mut cmd, "conflicting ingress mark");
+        refused(&mut subset, "conflicting ingress mark");
+        tc(&["del", "dev", dev, "ingress"]);
+    }
+    tc(&[
+        "add",
+        "dev",
+        dev,
+        "ingress",
+        "protocol",
+        "all",
+        "pref",
+        "1",
+        "matchall",
+        "skip_hw",
+        "action",
+        "skbedit",
+        "mark",
+        &RX[1 - i].to_string(),
+    ]);
+    let out = subset.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    tc(&[
+        "add",
+        "dev",
+        BOND,
+        "ingress",
+        "protocol",
+        "all",
+        "pref",
+        "1",
+        "matchall",
+        "skip_hw",
+        "action",
+        "skbedit",
+        "mark",
+        &RX[i].to_string(),
+    ]);
+    refused(&mut subset, "expected empty bond ingress chain");
+}
+
+#[test]
+#[ignore = "requires Linux bonding, traffic control and STAMP_NETNS_TESTS=1"]
+fn scenario_12_lag_sender_ingress() {
+    let scen = "12_lag_sender_ingress";
+    if let Err(e) = require_env() {
+        return emit_skip(scen, &e);
+    }
+    let fx = NetnsFixture::endpoints().unwrap();
+    if let Err(e) = setup(&fx) {
+        return emit_skip(scen, &e);
+    }
+    let port = fx.port();
+    let local = (fx.send_v4, port + 1).into();
+    let remote = (fx.refl_v4, port).into();
+    check_replies(&fx, local, remote, Mode::Open);
+    check_replies(
+        &fx,
+        (fx.send_v6, port + 1).into(),
+        (fx.refl_v6, port).into(),
+        Mode::Authenticated,
+    );
+    check_ingress_rule_changes(&fx, local, remote);
+    emit_pass(
+        scen,
+        "wrong-member replies before and after learning, ingress rule changes and mark conflicts",
     );
 }

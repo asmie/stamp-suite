@@ -1254,14 +1254,7 @@ pub(super) fn apply_tx_corrections(
     applied
 }
 
-/// Receives one datagram, returning `(len, kernel_t4, reply_ecn)`.
-///
-/// `kernel_t4` is the kernel receive timestamp (T4) in wire format when
-/// kernel RX timestamping is enabled. `reply_ecn` is the reply's own IP ECN
-/// codepoint when requested, for reverse-path congestion detection
-/// (draft-ietf-bpm-stamp-cos-ecn-00 §3.4). Both come from one `recvmsg` on Linux and macOS; a
-/// plain `recv` is used otherwise. May return `WouldBlock` on a spurious
-/// wakeup; `try_io` clears the stale readiness first.
+/// Single-session sockets never request a member mark.
 pub(super) async fn recv_packet(
     socket: &UdpSocket,
     buf: &mut [u8],
@@ -1270,8 +1263,33 @@ pub(super) async fn recv_packet(
     want_reply_ecn: bool,
     cs: ClockFormat,
 ) -> std::io::Result<(usize, Option<u64>, Option<u8>)> {
+    let packet = recv_datagram(socket, buf, cmsg_buf, kernel_rx, want_reply_ecn, cs, false).await?;
+    Ok((packet.len, packet.t4, packet.ecn))
+}
+
+#[derive(Default)]
+struct Datagram {
+    len: usize,
+    t4: Option<u64>,
+    ecn: Option<u8>,
+    #[cfg(target_os = "linux")]
+    mark: crate::lag::ReceiveMark,
+}
+
+/// Read all ancillary data in one pass. In particular, nix allocates an
+/// UnknownCmsg payload each time it decodes SO_MARK. Never reuse metadata
+/// from a previous packet when the kernel truncates control messages.
+async fn recv_datagram(
+    socket: &UdpSocket,
+    buf: &mut [u8],
+    cmsg_buf: &mut Vec<u8>,
+    kernel_rx: bool,
+    want_reply_ecn: bool,
+    cs: ClockFormat,
+    want_mark: bool,
+) -> std::io::Result<Datagram> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if kernel_rx || want_reply_ecn {
+    if kernel_rx || want_reply_ecn || want_mark {
         use std::os::fd::AsRawFd;
         socket.readable().await?;
         let mut iov = [std::io::IoSliceMut::new(buf)];
@@ -1283,29 +1301,35 @@ pub(super) async fn recv_packet(
                 nix::sys::socket::MsgFlags::MSG_DONTWAIT,
             )
             .map_err(|e| std::io::Error::from_raw_os_error(e as i32))?;
-            let len = msg.bytes;
-            #[cfg(feature = "hwtstamp")]
-            let ts = if kernel_rx {
-                msg.cmsgs()
-                    .ok()
-                    .and_then(crate::hwtstamp::extract_kernel_rx_timestamp)
-                    .map(|k| crate::time::timestamp_from_parts(k.secs, k.nanos, cs))
-            } else {
-                None
+            let mut packet = Datagram {
+                len: msg.bytes,
+                ..Default::default()
             };
-            #[cfg(not(feature = "hwtstamp"))]
-            let ts: Option<u64> = None;
-            let ecn = if want_reply_ecn {
-                extract_reply_ecn_from_cmsgs(&msg)
-            } else {
-                None
-            };
-            Ok((len, ts, ecn))
+            if let Ok(cmsgs) = msg.cmsgs() {
+                for cmsg in cmsgs {
+                    if want_reply_ecn && packet.ecn.is_none() {
+                        packet.ecn = reply_ecn_from_cmsg(&cmsg);
+                    }
+                    #[cfg(target_os = "linux")]
+                    if want_mark {
+                        packet.mark.observe(&cmsg);
+                    }
+                    #[cfg(feature = "hwtstamp")]
+                    if kernel_rx && packet.t4.is_none() {
+                        packet.t4 =
+                            crate::hwtstamp::extract_kernel_rx_timestamp(std::iter::once(cmsg))
+                                .map(|k| crate::time::timestamp_from_parts(k.secs, k.nanos, cs));
+                    }
+                }
+            }
+            Ok(packet)
         });
     }
-    let _ = (cs, kernel_rx, want_reply_ecn, cmsg_buf);
-    let len = socket.recv(buf).await?;
-    Ok((len, None, None))
+    let _ = (cs, kernel_rx, want_reply_ecn, cmsg_buf, want_mark);
+    Ok(Datagram {
+        len: socket.recv(buf).await?,
+        ..Default::default()
+    })
 }
 
 fn validate_datagram_size(size: usize, limit: usize) -> Result<(), crate::StartupError> {

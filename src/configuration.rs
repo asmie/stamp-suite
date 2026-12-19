@@ -1045,9 +1045,9 @@ pub struct Configuration {
     #[clap(long, help_heading = "Return Path", hide_short_help = true)]
     pub return_path_allow_alternate: bool,
 
-    /// Linux sender: run all members of one session from a TOML bond inventory.
-    /// Requires explicit endpoints and verified tc fw redirects on the bond.
-    /// Selects transmit members only. Receive-member validation is unavailable.
+    /// Run all members of one Linux bond inventory session from a TOML file.
+    /// Requires explicit endpoints, tc fw redirects on the bond and distinct
+    /// tc skbedit ingress marks on the members. Reject replies on the wrong link.
     #[clap(
         long,
         value_name = "PATH",

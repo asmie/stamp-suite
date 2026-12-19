@@ -196,7 +196,7 @@ pub(super) fn egress_mtu(_socket: &UdpSocket) -> Option<u32> {
 /// (draft-ietf-bpm-stamp-cos-ecn-00 §3.4).
 ///
 /// Failure disables reverse-path feedback; validated CoS EC2 feedback still works.
-/// See [`extract_reply_ecn_from_cmsgs`].
+/// See [`reply_ecn_from_cmsg`].
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn enable_reply_tos_reception(
     fd: std::os::fd::RawFd,
@@ -233,53 +233,31 @@ pub(super) fn enable_reply_tos_reception(
 /// congestion (draft-ietf-bpm-stamp-cos-ecn-00 §3.4).
 /// Requires [`enable_reply_tos_reception`] on the socket.
 #[cfg(target_os = "linux")]
-pub(super) fn extract_reply_ecn_from_cmsgs(
-    msg: &nix::sys::socket::RecvMsg<nix::sys::socket::SockaddrStorage>,
-) -> Option<u8> {
+pub(super) fn reply_ecn_from_cmsg(cmsg: &nix::sys::socket::ControlMessageOwned) -> Option<u8> {
     use nix::sys::socket::ControlMessageOwned;
-
-    let cmsgs = msg.cmsgs().ok()?;
-    for cmsg in cmsgs {
-        match cmsg {
-            ControlMessageOwned::Ipv4Tos(tos) => return Some(tos & 0x03),
-            ControlMessageOwned::Ipv6TClass(tclass) => {
-                return Some((tclass.clamp(0, 255) as u8) & 0x03)
-            }
-            _ => continue,
-        }
+    match cmsg {
+        ControlMessageOwned::Ipv4Tos(tos) => Some(tos & 0x03),
+        ControlMessageOwned::Ipv6TClass(tclass) => Some(((*tclass).clamp(0, 255) as u8) & 0x03),
+        _ => None,
     }
-    None
 }
 
-/// macOS variant of [`extract_reply_ecn_from_cmsgs`]: `nix` has no typed
-/// cmsg variant for `IP_RECVTOS`/`IPV6_RECVTCLASS` on this platform, so the
-/// raw `ControlMessageOwned::Unknown` payload is decoded by level/type,
-/// mirroring `receiver::nix::darwin_tos_value`.
+/// Darwin reports TOS and TCLASS as untyped control messages.
 #[cfg(target_os = "macos")]
-pub(super) fn extract_reply_ecn_from_cmsgs(
-    msg: &nix::sys::socket::RecvMsg<nix::sys::socket::SockaddrStorage>,
-) -> Option<u8> {
+pub(super) fn reply_ecn_from_cmsg(cmsg: &nix::sys::socket::ControlMessageOwned) -> Option<u8> {
     use nix::{libc, sys::socket::ControlMessageOwned};
-
-    let cmsgs = msg.cmsgs().ok()?;
-    for cmsg in cmsgs {
-        if let ControlMessageOwned::Unknown(ref ucmsg) = cmsg {
-            let level = ucmsg.cmsg_header.cmsg_level;
-            let cmsg_type = ucmsg.cmsg_header.cmsg_type;
-            let data = &ucmsg.data_bytes;
-
-            let tos = ((level == libc::IPPROTO_IP && cmsg_type == libc::IP_RECVTOS)
-                || (level == libc::IPPROTO_IPV6 && cmsg_type == libc::IPV6_TCLASS))
-                .then_some(data);
-            if let Some(data) = tos {
-                if data.len() >= 4 {
-                    let v = i32::from_ne_bytes([data[0], data[1], data[2], data[3]]);
-                    return Some((v.clamp(0, 255) as u8) & 0x03);
-                } else if !data.is_empty() {
-                    return Some(data[0] & 0x03);
-                }
-            }
-        }
+    let ControlMessageOwned::Unknown(raw) = cmsg else {
+        return None;
+    };
+    if !matches!(
+        (raw.cmsg_header.cmsg_level, raw.cmsg_header.cmsg_type),
+        (libc::IPPROTO_IP, libc::IP_RECVTOS) | (libc::IPPROTO_IPV6, libc::IPV6_TCLASS)
+    ) {
+        return None;
     }
-    None
+    let bytes = &raw.data_bytes;
+    match bytes.get(..4) {
+        Some(v) => Some((i32::from_ne_bytes(v.try_into().unwrap()).clamp(0, 255) as u8) & 3),
+        None => bytes.first().map(|v| v & 3),
+    }
 }

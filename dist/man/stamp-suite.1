@@ -443,7 +443,7 @@ Enable Location TLV (RFC 8972 §4.2). The reflector fills in the observed source
 Enable Follow\-Up Telemetry TLV (RFC 8972 §4.7). The reflector fills in the previous reflection\*(Aqs sequence number and timestamp
 .TP
 \fB\-\-lag\-members\fR \fI<PATH>\fR
-Linux sender: run all members of one session from a TOML bond inventory. Requires explicit endpoints and verified tc fw redirects on the bond. Selects transmit members only. Receive\-member validation is unavailable
+Run all members of one Linux bond inventory session from a TOML file. Requires explicit endpoints, tc fw redirects on the bond and distinct tc skbedit ingress marks on the members. Reject replies on the wrong link
 .TP
 \fB\-\-micro\-session\-id\fR \fI<MICRO_SESSION_ID>\fR
 Sender Micro\-session ID for RFC 9534 TLV validation; does not select a physical link. When set, includes a Micro\-session ID TLV in test packets. Accepts decimal (e.g. `255`) or `0x`\-prefixed hex (e.g. `0xff`)

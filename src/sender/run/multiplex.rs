@@ -91,7 +91,14 @@ async fn run_members(
         session.micro_session_id = Some(id);
         session.reflector_member_link_id = (peer != 0).then_some(peer);
         let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
-        routes.insert(id, tx);
+        routes.insert(
+            id,
+            Route {
+                tx,
+                #[cfg(target_os = "linux")]
+                ingress: member.egress.as_ref().map(|member| member.ingress.clone()),
+            },
+        );
         let mut run = SenderRun::from_transport(
             Arc::new(session),
             observers.clone(),
@@ -110,6 +117,16 @@ async fn run_members(
         runs.push(run);
     }
 
+    #[cfg(target_os = "linux")]
+    let want_mark = routes.values().any(|route| route.ingress.is_some());
+    #[cfg(not(target_os = "linux"))]
+    let want_mark = false;
+    #[cfg(target_os = "linux")]
+    if want_mark {
+        crate::lag::enable_receive_marks(&transport.socket)
+            .map_err(|e| StartupError::io("Cannot enable SO_RCVMARK for LAG replies", e))?;
+    }
+
     // No detached reader. Finishing the last run cancels the receive,
     // and a fatal socket error drops the group's JoinSet.
     let base = if matches!(mode, SendMode::Auth { .. }) {
@@ -124,15 +141,21 @@ async fn run_members(
     loop {
         let result = tokio::select! {
             result = &mut group => return result,
-            result = recv_packet(
+            result = recv_datagram(
                 &transport.socket, &mut data, &mut control, transport.kernel_rx(),
-                conf.cos, conf.clock_source,
+                conf.cos, conf.clock_source, want_mark,
             ) => result,
         };
         match result {
-            Ok((len, t4, ecn)) => {
-                let arrival = Arrival::new(conf.clock_source, t4, ecn);
-                dispatch(&routes, &data[..len], base, arrival, &observers);
+            Ok(packet) => {
+                dispatch(
+                    &routes,
+                    &data[..packet.len],
+                    base,
+                    packet,
+                    conf.clock_source,
+                    &observers,
+                )?;
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || is_icmp_feedback(&e) => {
                 continue
@@ -176,19 +199,39 @@ pub(super) struct Reply {
     pub(super) arrival: Arrival,
 }
 
+struct Route {
+    tx: mpsc::Sender<Reply>,
+    #[cfg(target_os = "linux")]
+    ingress: Option<crate::lag::Ingress>,
+}
+
 fn dispatch(
-    routes: &HashMap<u16, mpsc::Sender<Reply>>,
+    routes: &HashMap<u16, Route>,
     data: &[u8],
     base: usize,
-    arrival: Arrival,
+    packet: Datagram,
+    clock: ClockFormat,
     observers: &SenderObservers,
-) {
-    let Some(tx) = sender_id(data, base).and_then(|id| routes.get(&id)) else {
+) -> Result<(), StartupError> {
+    let arrival = Arrival::new(clock, packet.t4, packet.ecn);
+    let Some(route) = sender_id(data, base).and_then(|id| routes.get(&id)) else {
         observers.reply_rejected();
-        return;
+        return Ok(());
     };
+    // A reply on the wrong member cannot consume queue capacity, learn a
+    // reflector ID or affect pending probes, even if its HMAC is valid.
+    #[cfg(target_os = "linux")]
+    if let Some(ingress) = &route.ingress {
+        if !ingress
+            .accepts(packet.mark.value())
+            .map_err(StartupError::config)?
+        {
+            observers.reply_rejected();
+            return Ok(());
+        }
+    }
     // Reserve before allocating. Never wait for capacity in the socket reader.
-    match tx.try_reserve() {
+    match route.tx.try_reserve() {
         Ok(slot) => {
             slot.send(Reply {
                 data: data.to_vec(),
@@ -201,6 +244,7 @@ fn dispatch(
         }
         Err(mpsc::error::TrySendError::Closed(_)) => {} // already drained
     }
+    Ok(())
 }
 
 // An untrusted routing hint only. The selected run still checks flags, HMAC,
@@ -251,11 +295,28 @@ mod tests {
     fn a_full_queue_cannot_block_a_different_member() {
         let (first, mut a) = mpsc::channel(1);
         let (second, mut b) = mpsc::channel(1);
-        let routes = HashMap::from([(1, first), (2, second)]);
+        let numeric = |tx| Route {
+            tx,
+            #[cfg(target_os = "linux")]
+            ingress: None,
+        };
+        let routes = HashMap::from([(1, numeric(first)), (2, numeric(second))]);
         let observers = SenderObservers::new();
         for (id, t4) in [(1, 1), (1, 2), (2, 3)] {
-            let arrival = Arrival::new(ClockFormat::NTP, Some(t4), Some(3));
-            dispatch(&routes, &[0, 11, 0, 4, 0, id, 0, 9], 0, arrival, &observers);
+            let packet = Datagram {
+                t4: Some(t4),
+                ecn: Some(3),
+                ..Default::default()
+            };
+            dispatch(
+                &routes,
+                &[0, 11, 0, 4, 0, id, 0, 9],
+                0,
+                packet,
+                ClockFormat::NTP,
+                &observers,
+            )
+            .unwrap();
         }
         assert_eq!(a.try_recv().unwrap().arrival.t4, 1);
         let reply = b.try_recv().unwrap();

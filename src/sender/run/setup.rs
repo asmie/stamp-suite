@@ -145,7 +145,7 @@ pub(super) async fn open_socket(
 
         // draft-ietf-bpm-stamp-cos-ecn-00 §3.4 reverse-path detection:
         // read back the reply packet's own on-wire ECN via recvmsg cmsgs
-        // (see `extract_reply_ecn_from_cmsgs`, used from `recv_packet`).
+        // (see `reply_ecn_from_cmsg`, used from `recv_packet`).
         if conf.cos {
             let is_ipv6 = socket.local_addr().is_ok_and(|a| a.is_ipv6());
             match enable_reply_tos_reception(socket.as_raw_fd(), is_ipv6) {

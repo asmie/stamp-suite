@@ -10,9 +10,49 @@ use std::{
 use tokio::net::UdpSocket;
 
 pub(crate) struct Egress {
+    pub(crate) ingress: Ingress,
+    control: ControlBuffer,
+}
+
+/// Shared between the socket reader and the run that transmits on this link.
+#[derive(Clone)]
+pub(crate) struct Ingress {
     links: Arc<Mutex<Links>>,
     index: u32,
-    control: ControlBuffer,
+    mark: u32,
+}
+
+impl Ingress {
+    pub(crate) fn accepts(&self, mark: Option<u32>) -> Result<bool, String> {
+        if mark != Some(self.mark) {
+            return Ok(false);
+        }
+        let mut links = self.links.lock().map_err(|_| "link monitor unavailable")?;
+        links.refresh()?;
+        // A temporary outage suspends admission. The send path retains its
+        // bounded retry policy, and a stale binding never becomes ready.
+        Ok(links.ready(self.index).is_ok())
+    }
+}
+
+/// SO_RCVMARK reports the locally assigned skb mark as an SO_MARK cmsg.
+pub(crate) fn enable_receive_marks(socket: &UdpSocket) -> io::Result<()> {
+    let enable: libc::c_int = 1;
+    // SAFETY: the live socket and aligned integer outlive setsockopt.
+    let rc = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_RCVMARK,
+            std::ptr::addr_of!(enable).cast(),
+            size_of_val(&enable) as _,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 impl Egress {
@@ -26,7 +66,7 @@ impl Egress {
             .remove(&key)
             .ok_or_else(|| format!("no LAG session for {key}"))?;
         let redirects = links.redirects()?;
-        links.refresh()?;
+        links.verify_ingress(&redirects)?;
         let bond = links.bond_name().to_owned();
         let mut members = Vec::with_capacity(map.by_id.len());
         let shared = Arc::new(Mutex::new(links));
@@ -34,19 +74,17 @@ impl Egress {
             let links = shared.lock().map_err(|_| "link monitor unavailable")?;
             for (id, index) in map.by_id {
                 let name = links.ready(index)?;
-                let mark = redirects
+                let tx = redirects
                     .get(&index)
                     .ok_or_else(|| format!("missing fw egress redirect on {bond} to {name}"))?;
                 let mut control = ControlBuffer::default();
-                control.append(libc::SOL_SOCKET, libc::SO_MARK, &mark.to_ne_bytes());
-                members.push((
-                    id.get(),
-                    Self {
-                        links: Arc::clone(&shared),
-                        index,
-                        control,
-                    },
-                ));
+                control.append(libc::SOL_SOCKET, libc::SO_MARK, &tx.to_ne_bytes());
+                let ingress = Ingress {
+                    links: Arc::clone(&shared),
+                    index,
+                    mark: links.ingress_mark(index)?,
+                };
+                members.push((id.get(), Self { ingress, control }));
             }
         }
         members.sort_unstable_by_key(|(id, _)| *id);
@@ -64,13 +102,14 @@ impl Egress {
                 // Recheck on every attempt, including a retry after EAGAIN.
                 // No lock spans an await. Never retry as an unmarked send.
                 let mut links = self
+                    .ingress
                     .links
                     .lock()
                     .map_err(|_| io::Error::other("link monitor unavailable"))?;
                 links
                     .refresh()
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-                links.ready(self.index).map_err(io::Error::other)?;
+                links.ready(self.ingress.index).map_err(io::Error::other)?;
                 let timestamp = stamp(data);
                 let mut iov = libc::iovec {
                     iov_base: data.as_mut_ptr().cast(),

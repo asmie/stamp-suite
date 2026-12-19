@@ -15,6 +15,41 @@ use std::{
     os::fd::{AsRawFd, OwnedFd},
 };
 
+/// Evidence for one datagram. An ambiguous mark stays invalid even when
+/// followed by another well-formed control message.
+#[derive(Default)]
+pub(crate) enum ReceiveMark {
+    #[default]
+    Missing,
+    Single(u32),
+    Invalid,
+}
+
+impl ReceiveMark {
+    pub(crate) fn observe(&mut self, cmsg: &socket::ControlMessageOwned) {
+        if let socket::ControlMessageOwned::Unknown(raw) = cmsg {
+            let header = &raw.cmsg_header;
+            if header.cmsg_level == libc::SOL_SOCKET && header.cmsg_type == libc::SO_MARK {
+                self.record(&raw.data_bytes);
+            }
+        }
+    }
+
+    fn record(&mut self, bytes: &[u8]) {
+        *self = match (&*self, bytes.try_into()) {
+            (Self::Missing, Ok(value)) => Self::Single(u32::from_ne_bytes(value)),
+            _ => Self::Invalid,
+        };
+    }
+
+    pub(crate) fn value(&self) -> Option<u32> {
+        match self {
+            Self::Single(mark) if *mark != 0 => Some(*mark),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum State {
     Up,
@@ -34,6 +69,9 @@ pub(super) struct Links {
     buf: Box<[u8]>,
     bond: u32,
     devices: HashMap<u32, Link>,
+    // Includes lower interfaces outside the selected inventory session.
+    // Empty for the inventory-only preflight.
+    ingress: HashMap<u32, u32>,
     lost: bool,
 }
 
@@ -73,6 +111,7 @@ impl Links {
             bond,
             buf: vec![0; 65536].into_boxed_slice(),
             devices: HashMap::new(),
+            ingress: HashMap::new(),
             lost: false,
         };
         links.add(name, bond)?;
@@ -159,7 +198,8 @@ impl Links {
                                     | libc::RTM_DELTFILTER
                                     | libc::RTM_NEWQDISC
                                     | libc::RTM_DELQDISC
-                            ) && idx != self.bond
+                            ) && !self.devices.contains_key(&idx)
+                                && !self.ingress.contains_key(&idx)
                                 && idx != u32::MAX
                             {
                                 continue;
@@ -168,10 +208,18 @@ impl Links {
                                 "traffic control changed (event {kind}), rebind inventory"
                             ));
                         }
+                        let attrs = &msg[32..];
+                        if !self.ingress.is_empty() {
+                            let member = kind == libc::RTM_NEWLINK
+                                && optional_attr(attrs, libc::IFLA_MASTER)?
+                                    == Some(&self.bond.to_ne_bytes()[..]);
+                            if member != self.ingress.contains_key(&idx) {
+                                return Err("bond membership changed, rebind inventory".into());
+                            }
+                        }
                         if let Some(link) = self.devices.get_mut(&idx) {
                             // Inspect each event, even when a later one restores
                             // the original name or master before the next query.
-                            let attrs = &msg[32..];
                             if kind == libc::RTM_DELLINK
                                 || attr(attrs, libc::IFLA_IFNAME)?.strip_suffix(&[0])
                                     != Some(link.name.as_bytes())
@@ -321,6 +369,24 @@ fn optional_attr(mut bytes: &[u8], wanted: u16) -> Result<Option<&[u8]>, &'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_single_nonzero_native_mark_identifies_ingress() {
+        let bytes = 0x1234_5678u32.to_ne_bytes();
+        let mut mark = ReceiveMark::default();
+        assert_eq!(mark.value(), None);
+        mark.record(&bytes);
+        assert_eq!(mark.value(), Some(0x1234_5678));
+        mark.record(&bytes);
+        assert_eq!(mark.value(), None);
+        for bad in [&bytes[..3], &[0; 4], &[1; 5]] {
+            let mut mark = ReceiveMark::default();
+            mark.record(bad);
+            assert_eq!(mark.value(), None);
+            mark.record(&bytes);
+            assert_eq!(mark.value(), None);
+        }
+    }
 
     pub(super) fn push(bytes: &mut Vec<u8>, kind: u16, data: &[u8]) {
         bytes.extend(((data.len() + 4) as u16).to_ne_bytes());

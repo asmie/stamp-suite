@@ -368,8 +368,8 @@ A reply whose Micro-session ID TLV has the U flag comes from a reflector that
 does not support RFC 9534; the sender logs that cause too.
 
 These numeric options leave member selection to the network. For explicit
-sender egress use [Linux bond steering](#steering-probes-on-a-linux-bond).
-Physical ingress validation remains open. See the [RFC 9534 scope and gaps](conformance/rfc9534.md).
+sender egress and return member validation use [Linux bond steering](#steering-probes-on-a-linux-bond).
+Physical NIC qualification remains open. See the [RFC 9534 scope and gaps](conformance/rfc9534.md).
 
 ### Sharing a UDP port pair
 
@@ -440,16 +440,21 @@ Specify one remote, concrete addresses and nonzero ports. Leave both numeric
 ID options unset. If supplied, `--interface` must match the inventory bond.
 
 Prepare the bond with the administrator of the measurement network. Reserve
-a distinct nonzero mark per member and keep those marks separate from
-firewall, policy routing and SR-MPLS marks. The following example assumes a
-dedicated test bond with no existing clsact rules. Run the `tc` commands
-with network administration privileges. They change how all traffic carrying
-these marks leaves the bond.
+two distinct nonzero marks per member, one for transmit and one for receive.
+Keep all marks unique across the bond and separate from firewall, policy
+routing and SR-MPLS marks. The example assumes dedicated test links with
+no existing clsact rules. Run the `tc` commands with network administration
+privileges. These rules redirect outgoing packets carrying marks 101 or
+102 and **overwrite the mark on every incoming frame** on the two links.
 
 ```sh
 tc qdisc add dev bond0 clsact
 tc filter add dev bond0 egress protocol all pref 1 handle 101 fw action mirred egress redirect dev enp1s0
 tc filter add dev bond0 egress protocol all pref 1 handle 102 fw action mirred egress redirect dev enp2s0
+tc qdisc add dev enp1s0 clsact
+tc qdisc add dev enp2s0 clsact
+tc filter add dev enp1s0 ingress protocol all pref 1 matchall skip_hw action skbedit mark 201
+tc filter add dev enp2s0 ingress protocol all pref 1 matchall skip_hw action skbedit mark 202
 stamp-suite --lag-members members.toml --ssid 7 \
   --local-addr 192.0.2.1 --local-port 49152 \
   --remote-addr 192.0.2.2 --remote-port 862 --count 10 --output-format json
@@ -459,21 +464,34 @@ The example sends ten probes per member on one socket and reports IDs 11
 and 42 in ascending order. Each starts with reflector ID zero and learns
 independently. The sender binds to the bond and needs permission to set
 per-message `SO_MARK`. It reads the marks from the kernel by interface index.
-Use a dedicated chain 0 with priority 1, protocol `all`, exact `fw` matches
-and one egress redirect per member. Missing or ambiguous rules fail startup.
-The sender never installs rules or retries a failed send without its mark.
+Use chain 0, priority 1 and protocol `all` for both directions. The bond
+needs exact `fw` matches with one egress redirect per selected member.
+Leave the bond ingress chain empty. Every member needs one software
+`matchall skip_hw` ingress rule setting a full-width `skbedit` mark. This
+includes links omitted from the inventory because those links can still
+deliver replies to the socket. Missing, ambiguous or conflicting marks fail
+startup. The sender never installs rules or retries a failed send without
+its mark.
 
-Keep rules stable during measurement. A detected bond filter change or
-netlink event loss stops the group. Link outages use the bounded send retry
-budget. Restart after changing rules or replacing a member. A rule change
-can race the final check before transmission. Policy routing and mark
-rewrites outside the bond filters are outside the check.
+The kernel must support `SO_RCVMARK`. A reply needs exactly one local
+receive mark matching the member assigned to its sender ID. Missing or
+wrong marks leave the probe pending and the learned reflector ID unchanged.
+For example, ID 11 requires receive mark 201 even if a reply on enp2s0
+carries both expected IDs and a valid HMAC.
 
-[Scenario 11](testing-netns.md#sender-member-steering) verifies probes on
-two veth links. Physical NICs and dynamic aggregation remain unqualified.
-Replies still undergo numeric ID validation only. The reflector cannot yet
-derive its ID or choose its return member from ingress, so these results
-cannot establish a bidirectional per-member path.
+Keep rules stable during measurement. Detected bond membership changes,
+filter changes on monitored interfaces or a lost netlink event stream stop
+the group. Link outages use
+the bounded send retry budget. Restart after changing rules or replacing
+a member. A change can race the last check before transmission. Policy
+routing and mark rewrites outside the checked chains remain the operator’s
+responsibility. Ensure no other path can assign these receive marks.
+
+[Scenario 11](testing-netns.md#sender-member-steering) checks egress on
+two veth links. [Scenario 12](testing-netns.md#sender-member-ingress)
+checks wrong-link replies. Physical NICs and dynamic aggregation remain
+unqualified. The stamp-suite reflector still uses a configured ID and
+does not yet steer replies to the receiving member.
 
 ### TLV-driven sender features
 

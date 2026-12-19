@@ -11,7 +11,8 @@ use std::{
 mod linux;
 mod sender;
 use linux::Links;
-pub(crate) use sender::Egress;
+pub(crate) use linux::ReceiveMark;
+pub(crate) use sender::{enable_receive_marks, Egress, Ingress};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

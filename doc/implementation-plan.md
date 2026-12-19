@@ -10,7 +10,7 @@ it spans independent changes. Keep each intermediate revision buildable.
 | Area | Open work in the [current matrices](conformance/README.md) | Checkpoints |
 |---|---|---|
 | [RFC 9503](conformance/rfc9503.md) | 1 partial. Nested flags on skipped or failed-integrity copies | 13–15 |
-| [RFC 9534](conformance/rfc9534.md) | 9 partial. Reflector steering, ingress checks and physical qualification | 16–20 |
+| [RFC 9534](conformance/rfc9534.md) | 9 partial. Reflector ingress and steering, physical qualification | 16–20 |
 | [RFC 10052](conformance/draft-asymmetrical-pkts.md) | 3 partial, 1 excluded. Initial request, exact MTU sizing, pacing and congestion review | 9–12, 24–26 |
 | [IP header reflection -26](conformance/draft-stamp-ext-hdr.md) | 9 partial. Registry migration, provisioning, capture, reverse headers and selector ambiguity | 1–2, 21–23 |
 | [CoS/ECN -00](conformance/draft-stamp-cos-ecn.md) | 3 partial. Reverse feedback, Classic ECN and L4S behavior | 24–26 |
@@ -146,6 +146,9 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     both IDs and receiving member at the sender before changing state. Test
     unknown peer ID zero, learning, wrong-member injection, link failure,
     conflicting return-path requests and recovery without silent rerouting.
+    [Scenario 12](testing-netns.md#sender-member-ingress) covers sender
+    validation before and after peer learning. Reflector member selection,
+    return-path conflicts and end-to-end recovery remain open.
 20. **Qualify a physical LAG.** Repeat on two physical links with independent
     captures and per-port counters. Run open and signed sessions, member
     removal and restoration. Record evidence for every [RFC 9534](https://www.rfc-editor.org/rfc/rfc9534.html)
