@@ -567,14 +567,58 @@ fn peer(auth: bool) -> UdpSocket {
         .unwrap();
     socket
 }
+// Acknowledge the first two levels without acknowledging any Access Report.
+// Echo the actual Type 12 fields and give each reply an independent sequence.
+fn warm_up_burst(peer: &UdpSocket, mode: Mode) {
+    for expected in [1u16, 2] {
+        let mut request = [0; 2048];
+        let (size, source) = peer.recv_from(&mut request).unwrap();
+        let request = &request[..size];
+        mode.assert_sealed(request);
+        let mut offset = mode.base();
+        while request[offset + 1] != 12 {
+            offset += 4 + usize::from(u16::from_be_bytes([
+                request[offset + 2],
+                request[offset + 3],
+            ]));
+        }
+        let mut control = request[offset..offset + 16].to_vec();
+        assert_eq!(&control[..6], &[0x80, 12, 0, 12, 0, 0]);
+        assert_eq!(&control[6..8], &expected.to_be_bytes());
+        let gap = if expected == 1 { 0u32 } else { 1_000_000 };
+        assert_eq!(&control[8..12], &gap.to_be_bytes());
+        control[0] = 0;
+        for copy in 0..expected {
+            let mut response = reply_with_extensions(request, mode.authenticated(), &control);
+            response.truncate(mode.base() + control.len());
+            response[..4].copy_from_slice(&u32::from(expected * 2 + copy).to_be_bytes());
+            if mode.keyed() {
+                let digest = mode.tlv_digest(&response);
+                response.extend_from_slice(&[0, 8, 0, 16]);
+                response.extend_from_slice(&digest);
+            }
+            mode.seal(&mut response);
+            peer.send_to(&response, source).unwrap();
+        }
+    }
+}
+
 fn burst(auth: bool) {
     let peer = peer(auth);
-    let sender = Sender::start(&peer, auth, 1, 3);
+    let sender = Sender::start_profile(&peer, auth, 3, 3, true, &["--send-delay", "100ms"]);
+    warm_up_burst(
+        &peer,
+        if auth {
+            Mode::Authenticated
+        } else {
+            Mode::Open
+        },
+    );
     let mut request = [0; 2048];
     let (len, source) = peer.recv_from(&mut request).unwrap();
     let mut previous = None;
     for n in 0..3 {
-        let (bytes, timestamp) = reply(&request[..len], auth, 10 + n, [1, 1, n], previous);
+        let (bytes, timestamp) = reply(&request[..len], auth, 10 + n, [3, 3, n], previous);
         peer.send_to(&bytes, source).unwrap();
         if n == 0 {
             peer.send_to(&bytes, source).unwrap();
@@ -584,17 +628,18 @@ fn burst(auth: bool) {
         std::thread::sleep(Duration::from_millis(60));
     }
     let stats = sender.finish();
-    assert_eq!(stats["packets_received"], 1, "{stats}");
+    assert_eq!(stats["packets_received"], 3, "{stats}");
     let m = &stats["measurements"];
     for (name, value) in [
-        ("unique_replies", 3),
-        ("additional_replies", 2),
+        ("requested_replies", 6),
+        ("unique_replies", 6),
+        ("additional_replies", 3),
         ("duplicate_replies", 1),
         ("unobserved_requested_replies", 0),
     ] {
         assert_eq!(m[name], value, "{stats}");
     }
-    assert_eq!(m["reply_rtt"]["samples"], 3);
+    assert_eq!(m["reply_rtt"]["samples"], 6);
     assert_eq!(m["direct_measurement"]["forward_missing"], 0);
     assert_eq!(m["direct_measurement"]["reverse_missing"], 0);
     assert_eq!(m["follow_up"]["matched"], 2, "{stats}");
@@ -831,10 +876,12 @@ fn incomplete_retry_bursts_keep_the_send_based_timeout_after_ack_or_abort() {
         let sender = Sender::start_profile(
             &peer,
             false,
-            1,
+            2,
             3,
             false,
             &[
+                "--send-delay",
+                "100ms",
                 "--timeout",
                 "3",
                 "--access-report",
@@ -845,17 +892,9 @@ fn incomplete_retry_bursts_keep_the_send_based_timeout_after_ack_or_abort() {
                 "1",
             ],
         );
+        warm_up_burst(&peer, Mode::Open);
         let mut request = [0; 2048];
         let (length, source) = peer.recv_from(&mut request).unwrap();
-        // All initial copies arrive, but report delivery remains unconfirmed.
-        for _ in 0..3 {
-            peer.send_to(
-                &reply_with_extensions(&request[..length], false, &[]),
-                source,
-            )
-            .unwrap();
-        }
-        let (length, _) = peer.recv_from(&mut request).unwrap();
         let retry_received = Instant::now();
         let tail = if acknowledge {
             // A later ACK, before the report timer expires, must not start a
@@ -883,8 +922,8 @@ fn incomplete_retry_bursts_keep_the_send_based_timeout_after_ack_or_abort() {
             elapsed < WINDOW + Duration::from_millis(900),
             "reply window was restarted: {elapsed:?}"
         );
-        assert_eq!(stats["packets_sent"], 2);
-        assert_eq!(stats["packets_received"], 2);
+        assert_eq!(stats["packets_sent"], 3);
+        assert_eq!(stats["packets_received"], 3);
         assert_eq!(stats["packets_lost"], 0);
         assert_eq!(
             stats["access_report"]["outcome"],
@@ -911,6 +950,8 @@ fn access_report_acknowledgement_keeps_later_retry_burst_copies() {
                 // original drain window ends. Two seconds leave the late copies
                 // below ample time to arrive within the retry's reply window.
                 let mut extra = vec![
+                    "--send-delay",
+                    "100ms",
                     "--timeout",
                     "2",
                     "--access-report",
@@ -926,7 +967,8 @@ fn access_report_acknowledgement_keeps_later_retry_burst_copies() {
                     extra.extend(["--hmac-key", "ABABABABABABABABABABABABABABABAB"]);
                 }
                 let auth = mode.authenticated();
-                let sender = Sender::start_profile(&peer, auth, 1, 3, false, &extra);
+                let sender = Sender::start_profile(&peer, auth, 3, 3, false, &extra);
+                warm_up_burst(&peer, mode);
                 let encode = |request: &[u8], tail: &[u8]| {
                     let mut response = reply_with_extensions(request, auth, tail);
                     if mode == Mode::Keyed && !tail.is_empty() {
@@ -941,8 +983,9 @@ fn access_report_acknowledgement_keeps_later_retry_burst_copies() {
                 let original = buffer[..length].to_vec();
                 // Complete the initial burst to enter report completion early,
                 // or hold one copy so the retry occurs near the drain deadline.
+                let control = [0, 12, 0, 12, 0, 0, 0, 3, 0, 15, 66, 64, 0, 0, 0, 0];
                 for _ in 0..if retry_during_drain { 2 } else { 3 } {
-                    peer.send_to(&encode(&original, &[]), source).unwrap();
+                    peer.send_to(&encode(&original, &control), source).unwrap();
                 }
                 let (length, _) = peer.recv_from(&mut buffer).unwrap();
                 let retry = buffer[..length].to_vec();
@@ -985,20 +1028,20 @@ fn access_report_acknowledgement_keeps_later_retry_burst_copies() {
                     peer.send_to(&encode(&retry, &[]), source).unwrap();
                 }
                 let stats = sender.finish();
-                assert_eq!(stats["packets_sent"], 2);
-                assert_eq!(stats["packets_received"], 2);
+                assert_eq!(stats["packets_sent"], 4);
+                assert_eq!(stats["packets_received"], 4);
                 assert_eq!(stats["packets_lost"], 0);
                 assert_eq!(stats["access_report"]["outcome"], "acknowledged");
                 assert_eq!(stats["access_report"]["retransmissions"], 1);
                 let measurements = &stats["measurements"];
                 assert_eq!(
-                    measurements["unique_replies"], 6,
+                    measurements["unique_replies"], 9,
                     "{ip} mode={mode:?} drain={retry_during_drain}: {stats}"
                 );
-                assert_eq!(measurements["additional_replies"], 4);
+                assert_eq!(measurements["additional_replies"], 5);
                 assert_eq!(measurements["duplicate_replies"], 1);
                 assert_eq!(measurements["unobserved_requested_replies"], 0);
-                assert_eq!(measurements["reply_rtt"]["samples"], 6);
+                assert_eq!(measurements["reply_rtt"]["samples"], 9);
             }
         }
     }
@@ -1406,4 +1449,24 @@ fn zero_ssid_continue_keeps_sending_and_accepts_the_next_matching_reply() {
             }
         }
     }
+}
+
+#[test]
+fn explicit_zero_count_never_requests_a_reply_or_records_loss() {
+    let peer = peer(false);
+    let sender = Sender::start_profile(&peer, false, 2, 0, false, &["--timeout", "10"]);
+    for _ in 0..2 {
+        let mut request = [0; 128];
+        let (size, _) = peer.recv_from(&mut request).unwrap();
+        assert_eq!(
+            &request[44..size],
+            &[0x80, 12, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+    }
+    // finish() has a five-second timeout, shorter than the reply window.
+    let stats = sender.finish();
+    assert_eq!(stats["packets_sent"], 2);
+    assert_eq!(stats["packets_lost"], 0);
+    assert_eq!(stats["measurements"]["requested_replies"], 0);
+    assert_eq!(stats["measurements"]["pending_probes"], 0);
 }

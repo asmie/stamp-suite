@@ -662,3 +662,46 @@ async fn rotation_verifies_the_probe_key_after_replacement_and_first_reply() {
         assert_eq!(sender.measurements.snapshot().additional_replies, 1);
     }
 }
+
+#[tokio::test]
+async fn type12_growth_requires_distinct_signed_copies_and_restarts_after_c_or_ce() {
+    let (mut run, peer) = open("::1", true, 16, ClockFormat::NTP).await;
+    let output = crate::stats::StatsOutput::new(crate::stats::OutputFormat::Json).unwrap();
+    let mut buffer = [0; 2048];
+    // Two copies with identical sequence and T3 count once. Missing the
+    // other copy cannot increase the next probe to three.
+    for (index, expected) in [1u16, 2, 2, 1, 2, 1, 1, 2].into_iter().enumerate() {
+        run.send_probe(false).await.unwrap();
+        let size = tokio::time::timeout(Duration::from_secs(2), peer.recv(&mut buffer))
+            .await
+            .unwrap()
+            .unwrap();
+        let request = &buffer[..size];
+        let mut offset = 112;
+        while request[offset + 1] != 12 {
+            offset += 4 + usize::from(u16::from_be_bytes([
+                request[offset + 2],
+                request[offset + 3],
+            ]));
+        }
+        let mut control = request[offset..offset + 16].to_vec();
+        assert_eq!(&control[6..8], &expected.to_be_bytes(), "step {index}");
+        control[0] = if index == 2 { 0x10 } else { 0 };
+        let mut response = reply_fields(request, true, index as u32 + 1);
+        // Keep only the validated micro-session binding before Type 12.
+        response.truncate(112 + 8);
+        response.extend_from_slice(&control);
+        let mut response = signed_reply(response, true);
+        if index == 5 {
+            *response.last_mut().unwrap() ^= 1;
+        }
+        let ecn = if index == 4 { 3 } else { 0 };
+        for _ in 0..if index == 1 { 2 } else { 1 } {
+            run.recv_buf[..response.len()].copy_from_slice(&response);
+            run.on_reply(&output, response.len(), None, Some(ecn));
+        }
+    }
+    let summary = run.measurements.snapshot();
+    assert_eq!(summary.duplicate_replies, 1);
+    assert_eq!(summary.requested_replies, 12);
+}

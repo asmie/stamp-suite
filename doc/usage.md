@@ -827,9 +827,24 @@ integrity is missing or fails, the burst is not sent. In open mode the HMAC
 stays optional even with `--verify-tlv-hmac`, so a key plus that switch does
 not force senders to sign their requests.
 
-When you configure a burst on the sender, the first request already asks for
-the full count. The sender does not first send a count-one request to estimate
-the load, so pick conservative values for the first request.
+On the sender, `--reflected-control-count` sets the maximum copies per
+probe. The default 1 omits Type 12 unless IPv6 extension header control
+is enabled. An explicit 0 asks for no replies and creates no pending
+measurements. The reflector must enable Type 12 to honor that request.
+
+For a maximum above 1, each target starts with one reply, length 0 and
+interval 0. Each complete set of distinct, valid replies echoing the
+control request allows one more copy, up to the configured maximum.
+The requested length and interval apply from two copies onward. ECN
+backoff can lengthen the interval. For example, with `--count 4` and
+`--reflected-control-count 3`, timely clean feedback yields requests for
+1, 2, 3 and 3 replies. A one-probe run requests only one reply.
+
+Missing copies at the reply timeout, C on Type 12, CE in either direction
+or unusable control feedback return the sender to one unpadded reply.
+A fresh valid exchange allows growth again. Access Report retries use
+the same rules. The sender keeps its normal probe schedule, so allow
+enough time between probes for the whole burst and the round trip.
 
 Every copy gets its own T3 and, in stateful mode, a sequence number assigned in
 transmission order. T2 and the echoed sender fields identify the original
@@ -1409,7 +1424,9 @@ nested flags, failed integrity or wrong patterns exclude the sample.
 
 With `--reflected-control-count` above 1, the sender counts forward BER once
 per probe and reverse BER once per distinct reflector sequence number. Use
-a stateful reflector for distinct sequence numbers. A valid Type 12 reply
+a stateful reflector for distinct sequence numbers. The initial unpadded
+reply provides only a forward sample and counts as a reverse exclusion.
+A valid Type 12 reply
 can resize padding in whole repetitions or omit padding for a forward-only
 result. If the requested size would split a pattern, the reflector sends
 one shorter reply with C on both Type 12 and BER. This excludes the reply

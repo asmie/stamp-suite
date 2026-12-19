@@ -166,7 +166,7 @@ async fn pacing_retries_preserve_poisson_draw_and_ce_backoff() {
         assert_eq!(state.outcome(), AccessReportOutcome::Aborted);
         assert_eq!(run.packets_sent, 1 + u64::from(retries));
         let mut buffer = [0; 2048];
-        for attempt in 0..=retries {
+        for _ in 0..=retries {
             let length = tokio::time::timeout(Duration::from_secs(1), peer.recv(&mut buffer))
                 .await
                 .unwrap()
@@ -184,15 +184,19 @@ async fn pacing_retries_preserve_poisson_draw_and_ce_backoff() {
                         reports += 1;
                         assert_eq!(&buffer[offset + 4..end], &[0x10, 1, 0, 0]);
                     }
-                    12 => intervals.push(u32::from_be_bytes(
-                        buffer[offset + 8..offset + 12].try_into().unwrap(),
-                    )),
+                    12 => {
+                        assert_eq!(&buffer[offset + 4..offset + 8], &[0, 0, 0, 1]);
+                        intervals.push(u32::from_be_bytes(
+                            buffer[offset + 8..offset + 12].try_into().unwrap(),
+                        ));
+                    }
                     _ => (),
                 }
                 offset = end;
             }
             assert_eq!(reports, 1);
-            assert_eq!(intervals, [if attempt == 0 { 100_000 } else { 200_000 }]);
+            // No feedback arrived to authorize a burst, even on a retry.
+            assert_eq!(intervals, [0]);
         }
         assert!(peer.try_recv(&mut buffer).is_err());
     }

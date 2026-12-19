@@ -64,6 +64,7 @@ or the wire format.
 | `sender/measurements.rs` | Reply-copy accounting and the optional counter and Follow-Up measurements. |
 | `sender/ecn.rs` | ECN report for `--cos`: forward and reverse transitions, bleaching, remarking and CE counts from distinct reply copies. |
 | `sender/access_report.rs` | Access Report retransmission state (RFC 8972 §4.6). |
+| `sender/burst.rs` | Per-target Type 12 requests, feedback validation and copy-count limits. |
 | `sender/congestion.rs`, `rate_control.rs` | Response to CE-marked replies (AIMD, draft-ietf-bpm-stamp-cos-ecn-00 §3.4). |
 | `sender/session_state.rs` | Session state notifications (draft-ietf-ippm-stamp-ext-hdr-26 §9.2). |
 | `sender/observer.rs` | `SenderObserver`: live sender events for metrics, SNMP and library callers. |
@@ -732,8 +733,19 @@ members. See [RFC 9534 gaps](conformance/rfc9534.md).
 
 ### Reflected Test Packet Control TLV (RFC 10052)
 
-Type 12 requests a reply count, length and interval. It is disabled by default:
-with `--reflected-control-max-count 0` the reflector treats the TLV as
+Each sender target reuses one Type 12 template. A configured burst starts
+with one unpadded reply. Complete feedback increases the count by one.
+A bounded queue indexes successful sends by ordinal and retains the exact
+control bytes for each, including the AIMD interval. Only distinct replies
+that pass session and integrity checks can advance the count. Requests
+sent at the same level can advance it only once. An incomplete exchange
+at timeout, eviction, CE or invalid control echo clears the queue and
+restores the initial request. Older replies can still contribute to
+measurements. The pending record holds the actual requested count so
+a later change cannot alter the reply totals for that probe.
+
+Type 12 reflection is disabled by default.
+With `--reflected-control-max-count 0` the reflector treats the TLV as
 unsupported and sends one reply with U set. When enabled, a request that
 exceeds the count, interval, byte rate (`--reflected-control-max-rate`), byte
 volume (`--reflected-control-max-volume`) or burst duration limit gets one

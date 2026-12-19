@@ -667,12 +667,12 @@ fn scenario_6_type12_multi_reply() {
         Err(e) => return netns::emit_skip(scen, &format!("tcpdump: {e}")),
     };
 
-    // One request asking for 4 reply copies, 20 ms apart, padded to 200 octets.
+    // Reach four copies through three complete, clean exchanges.
     let args = [
         "--count",
-        "1",
+        "4",
         "--send-delay",
-        "100",
+        "200ms",
         "--timeout",
         "2",
         "--reflected-control-count",
@@ -691,25 +691,32 @@ fn scenario_6_type12_multi_reply() {
     if reps.is_empty() {
         return netns::emit_skip(scen, "no reply packets captured (timing)");
     }
-    // Count: multiple replies emitted, but never more than requested (cap
-    // respected).
-    assert!(
-        reps.len() >= 2,
-        "Type-12 request should yield multiple replies (got {})",
-        reps.len()
-    );
-    assert!(
-        reps.len() <= 4,
-        "reflector emitted more replies ({}) than the 4 requested — amplification cap breached",
-        reps.len()
-    );
-    // Length: replies are padded well beyond the 44-octet base.
-    assert!(
-        reps.iter().all(|r| r.payload.len() > 44),
-        "reflected replies should be padded toward the requested length"
-    );
-    // Pacing: the largest inter-reply gap approaches the requested 20 ms.
-    let mut ts: Vec<u128> = reps.iter().map(|r| r.ts_ns).collect();
+    let probes = requests(&pkts, port);
+    assert_eq!(probes.len(), 4);
+    assert_eq!(reps.len(), 10);
+    for (i, request) in probes.iter().enumerate() {
+        let control = &request.payload[44..];
+        assert_eq!(&control[..4], &[0x80, 12, 0, 12]);
+        assert_eq!(u16::from_be_bytes([control[6], control[7]]), (i + 1) as u16);
+        let length = if i == 0 { 0u16 } else { 200 };
+        let gap = if i == 0 { 0u32 } else { 20_000_000 };
+        assert_eq!(&control[4..6], &length.to_be_bytes());
+        assert_eq!(&control[8..12], &gap.to_be_bytes());
+        let copies: Vec<_> = reps
+            .iter()
+            .filter(|r| r.payload[24..28] == request.payload[..4])
+            .collect();
+        assert_eq!(copies.len(), i + 1);
+        assert!(copies
+            .iter()
+            .all(|r| r.payload.len() == usize::from(length).max(60)));
+    }
+    // Measure only the final burst, excluding the gap between probes.
+    let mut ts: Vec<u128> = reps
+        .iter()
+        .filter(|r| r.payload[24..28] == probes[3].payload[..4])
+        .map(|r| r.ts_ns)
+        .collect();
     ts.sort_unstable();
     let max_gap = ts.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
     assert!(

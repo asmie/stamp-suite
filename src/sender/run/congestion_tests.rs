@@ -75,6 +75,27 @@ async fn backed_off_zero_base_bursts_keep_the_floor_on_wire() {
                     )
                     .await
                     .unwrap();
+                    // Complete the one- and two-copy levels before exercising
+                    // independent AIMD changes at the configured ceiling.
+                    let burst = sender.measurements.burst.as_mut().unwrap();
+                    for ordinal in 1..=2 {
+                        let now = Instant::now();
+                        burst.prepare(now, None);
+                        let mut echo = burst.request().clone();
+                        echo.flags = Default::default();
+                        let mut list = TlvList::new();
+                        list.push(echo).unwrap();
+                        let count = burst.sent(ordinal, now);
+                        for _ in 0..count {
+                            burst.reply(
+                                ordinal,
+                                now,
+                                Some(&list),
+                                Some(&TlvTelemetry::default()),
+                                false,
+                            );
+                        }
+                    }
                     let expected = if original_gap == "0" {
                         zero_gaps
                     } else {

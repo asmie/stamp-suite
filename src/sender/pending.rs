@@ -221,6 +221,7 @@ mod tests {
             send_timestamp: 0,
             wire_timestamp: 0,
             reply_key: None,
+            requested: 1,
             ber_padding: None,
         }
     }

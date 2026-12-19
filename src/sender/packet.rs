@@ -60,7 +60,7 @@ pub(super) fn micro_session_request_tlv(sender_id: u16, reflector_id: Option<u16
 /// Builds the Reflected Test Packet Control TLV (RFC 10052 §3) when needed.
 ///
 /// It is needed when the configuration requests asymmetric replies
-/// (count > 1) and/or attaches an IPv6 Extension Header Control sub-TLV
+/// (count != 1) and/or attaches an IPv6 Extension Header Control sub-TLV
 /// (draft-ietf-ippm-stamp-ext-hdr-26 §5.1). Returns `None` for plain
 /// symmetric measurements so trivial sessions are not amplified.
 pub(super) fn build_reflected_control_tlv(
@@ -69,15 +69,15 @@ pub(super) fn build_reflected_control_tlv(
     interval_ns: u32,
     no_ext_hdr: bool,
 ) -> Option<ReflectedControlTlv> {
-    if count <= 1 && !no_ext_hdr {
+    if count == 1 && !no_ext_hdr {
         return None;
     }
+    let (length, interval_ns) = if count <= 1 {
+        (0, 0)
+    } else {
+        (length, interval_ns)
+    };
     if no_ext_hdr {
-        let interval_ns = if count == 1 && length == 0 {
-            0
-        } else {
-            interval_ns
-        };
         // Presence-only IPv6 Extension Header Control sub-TLV:
         // flags=0, sub-TLV type 12, length=0.
         Some(ReflectedControlTlv::with_sub_tlvs(
@@ -96,32 +96,19 @@ pub(super) fn build_reflected_control_tlv(
     }
 }
 
-/// Builds the control TLV with the current AIMD-scaled interval
-/// (draft-ietf-bpm-stamp-cos-ecn-00 §3.4).
-///
-/// `SenderRun::build_probe` calls this for every probe, including Access
-/// Report retries, when `scale_reflected_control` is active, since
-/// `extra_tlvs` omits the static TLV.
-pub(super) fn scaled_reflected_control_tlv(
-    length: u16,
-    count: u16,
-    interval_ns: u32,
-    no_ext_hdr: bool,
-    scale: f64,
-    backed_off: bool,
-) -> Option<RawTlv> {
+/// AIMD applies to the gap between copies of an active burst.
+pub(super) fn scaled_interval(interval_ns: u32, scale: f64, backed_off: bool) -> u32 {
     // Multiplying an unpaced burst's zero gap would never slow its copies.
     // Reuse the controller's 1 ms floor only while backed off. Control-only
     // requests (count <= 1) retain their required zero interval.
     // A scale of one can still mean backoff when the base probe interval is
     // zero and the current interval is at or below the floor.
-    let interval = if interval_ns == 0 && count > 1 && backed_off {
+    let interval = if interval_ns == 0 && backed_off {
         crate::rate_control::MIN_BACKOFF_FLOOR.as_nanos() as f64
     } else {
         f64::from(interval_ns)
     };
-    let scaled_ns = (interval * scale).round().clamp(0.0, u32::MAX as f64) as u32;
-    build_reflected_control_tlv(length, count, scaled_ns, no_ext_hdr).map(|c| c.to_raw())
+    (interval * scale).round().clamp(0.0, u32::MAX as f64) as u32
 }
 
 /// Builds the Reflected Fixed / IPv6 Extension Header request TLVs

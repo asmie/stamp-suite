@@ -268,7 +268,8 @@ pub(super) struct ReplyObservation {
 
 pub(super) struct Measurements {
     pub(super) monitor: Option<super::session_state::Monitor>,
-    copies: u16,
+    pending_burst_copies: u64,
+    pub(super) burst: Option<super::burst::Burst>,
     satisfied: u64,
     probes: HashMap<u32, Probe>,
     probe_order: VecDeque<u32>,
@@ -305,10 +306,11 @@ impl Measurements {
         self.summary.tlv_validation.record(tlvs, info, rejected);
     }
 
-    pub(super) fn new(copies: u16) -> Self {
+    pub(super) fn new() -> Self {
         Self {
             monitor: None,
-            copies: copies.max(1),
+            pending_burst_copies: 0,
+            burst: None,
             satisfied: 0,
             probes: HashMap::new(),
             probe_order: VecDeque::new(),
@@ -329,7 +331,11 @@ impl Measurements {
         if let Some(m) = self.monitor.as_mut() {
             m.sent(seq, packet.send_time);
         }
-        self.summary.requested_replies += u64::from(self.copies);
+        let requested = u64::from(packet.requested);
+        self.summary.requested_replies += requested;
+        if requested > 1 {
+            self.pending_burst_copies += requested;
+        }
         self.remember(seq, packet, Some(ordinal));
     }
     fn remember(&mut self, seq: u32, packet: PendingPacket, ordinal: Option<u32>) {
@@ -368,7 +374,7 @@ impl Measurements {
         self.summary.mismatched_replies += 1;
     }
     pub(super) fn needs_burst_wait(&self) -> bool {
-        self.copies > 1 && self.satisfied < self.summary.requested_replies
+        self.pending_burst_copies != 0
     }
     /// Classifies only after authentication and session admission. Returns the
     /// original send context for a unique reply; duplicates/unknowns stop here.
@@ -401,8 +407,11 @@ impl Measurements {
                 self.summary.late_replies += 1;
             }
         }
-        if probe.replies < self.copies {
+        if probe.replies < probe.packet.requested {
             self.satisfied += 1;
+            if probe.packet.requested > 1 {
+                self.pending_burst_copies -= 1;
+            }
         }
         probe.replies = probe.replies.saturating_add(1);
         let result = (&probe.packet, probe.ordinal);
@@ -519,7 +528,12 @@ impl Measurements {
                 count: 1,
                 // Echoed sequence numbers cannot identify one copy of a
                 // requested stateless burst, even before other copies arrive.
-                unique: (!(self.copies > 1 && key.sender == key.reflector)).then_some(record),
+                unique: (!(key.sender == key.reflector
+                    && self
+                        .probes
+                        .get(&key.sender)
+                        .is_some_and(|p| p.packet.requested > 1)))
+                .then_some(record),
             });
     }
 
@@ -580,9 +594,10 @@ impl Measurements {
 mod tests {
     use super::*;
     use std::time::Instant;
-    fn packet() -> PendingPacket {
+    fn packet(requested: u16) -> PendingPacket {
         PendingPacket {
             reply_key: None,
+            requested,
             ber_padding: None,
             send_time: Instant::now(),
             send_timestamp: 0,
@@ -620,8 +635,8 @@ mod tests {
     }
     #[test]
     fn burst_copies_duplicates_and_late_probes_have_distinct_accounting() {
-        let mut m = Measurements::new(3);
-        let p = packet();
+        let mut m = Measurements::new();
+        let p = packet(3);
         m.sent(0, p.clone(), 1);
         m.sent(1, p.clone(), 2);
         let first = key(0, 10, 100);
@@ -656,8 +671,8 @@ mod tests {
     }
     #[test]
     fn excess_copies_do_not_satisfy_another_probes_burst() {
-        let mut m = Measurements::new(2);
-        let p = packet();
+        let mut m = Measurements::new();
+        let p = packet(2);
         m.sent(0, p.clone(), 1);
         m.sent(1, p.clone(), 2);
         for n in 0..4 {
@@ -699,8 +714,8 @@ mod tests {
     }
     #[test]
     fn follow_up_correlates_previous_sequence_and_reports_ambiguity() {
-        let mut m = Measurements::new(2);
-        let p = packet();
+        let mut m = Measurements::new();
+        let p = packet(2);
         m.sent(0, p.clone(), 1);
         m.sent(1, p.clone(), 2);
         m.sent(2, p.clone(), 3);
@@ -735,8 +750,8 @@ mod tests {
     }
     #[test]
     fn follow_up_uses_previous_packet_clock_format_and_rejects_placeholder() {
-        let mut m = Measurements::new(1);
-        let p = packet();
+        let mut m = Measurements::new();
+        let p = packet(1);
         m.sent(0, p.clone(), 1);
         m.sent(1, p.clone(), 2);
         let a = key(0, 10, 1);
@@ -803,8 +818,8 @@ mod tests {
     #[test]
     fn follow_up_counts_repeated_references_once_and_avoids_stateless_bursts() {
         for stateless in [false, true] {
-            let mut m = Measurements::new(2);
-            let p = packet();
+            let mut m = Measurements::new();
+            let p = packet(2);
             m.sent(0, p.clone(), 1);
             m.sent(1, p.clone(), 2);
             let a = key(0, if stateless { 0 } else { 10 }, 1);
@@ -832,8 +847,8 @@ mod tests {
     }
     #[test]
     fn missing_probe_history_falls_back_without_inflating_request_totals() {
-        let mut m = Measurements::new(1);
-        let p = packet();
+        let mut m = Measurements::new();
+        let p = packet(1);
         for n in 0..=HISTORY_LIMIT as u32 {
             m.sent(n, p.clone(), n + 1);
         }
@@ -853,8 +868,8 @@ mod tests {
     }
     #[test]
     fn all_reply_and_counter_histories_stay_bounded() {
-        let mut m = Measurements::new(1);
-        let p = packet();
+        let mut m = Measurements::new();
+        let p = packet(1);
         let mut d = Direct::default();
         for n in 0..(HISTORY_LIMIT as u32 + 20) {
             m.sent(n, p.clone(), n + 1);
@@ -875,8 +890,8 @@ mod tests {
     }
     #[test]
     fn reflector_sequence_wrap_is_not_reordering() {
-        let mut m = Measurements::new(2);
-        let p = packet();
+        let mut m = Measurements::new();
+        let p = packet(2);
         m.sent(0, p.clone(), 1);
         for seq in [u32::MAX, 0] {
             let k = key(0, seq, u64::from(seq));

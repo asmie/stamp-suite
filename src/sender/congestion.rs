@@ -4,8 +4,7 @@
 use super::*;
 
 /// CE-driven congestion state (draft-ietf-bpm-stamp-cos-ecn-00 §3.4).
-/// Active with `--cos` and ECT0/ECT1. The send loop separately tracks
-/// `scale_reflected_control` because TLV construction needs it before this state.
+/// Active with `--cos` and ECT0/ECT1.
 pub(super) struct CongestionState {
     pub(super) controller: AimdController,
 }

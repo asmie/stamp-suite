@@ -275,7 +275,7 @@ pub(super) fn kernel_timestamping(
 pub(super) fn congestion_controller(
     conf: &Configuration,
     ecn_response_active: bool,
-    scale_reflected_control: bool,
+    dynamic_control: bool,
 ) -> Option<CongestionState> {
     ecn_response_active.then(|| {
         let params = AimdParams {
@@ -291,7 +291,7 @@ pub(super) fn congestion_controller(
             conf.ecn_backoff_factor,
             conf.ecn_max_delay,
             conf.ecn_recovery_step,
-            if scale_reflected_control {
+            if dynamic_control {
                 " (also scaling --reflected-control-interval-ns per §3.4-3)"
             } else {
                 ""
@@ -327,7 +327,7 @@ pub(super) fn access_report_state(conf: &Configuration) -> Option<AccessReportRe
 /// pattern including whether a Bit Pattern sub-TLV is sent.
 pub(super) fn static_tlvs(
     conf: &Configuration,
-    scale_reflected_control: bool,
+    dynamic_control: bool,
 ) -> Result<(Vec<RawTlv>, crate::ber::Pattern), crate::StartupError> {
     // Build all extra TLVs (once, before loop)
     let mut extra_tlvs: Vec<RawTlv> = Vec::new();
@@ -406,31 +406,22 @@ pub(super) fn static_tlvs(
         );
     }
 
-    // Build Reflected Test Packet Control TLV (RFC 10052 §3).
-    // When `scale_reflected_control` is set, `build_probe` rebuilds it for
-    // every probe with an AIMD-scaled interval (draft-ietf-bpm-stamp-cos-ecn-00 §3.4), so it is
-    // not added to the static set here.
-    if let Some(control) = build_reflected_control_tlv(
+    // Burst requests use a reusable, per-target Type 12 template. A
+    // zero-count or extension-only request stays in the static chain.
+    if dynamic_control {
+        log::info!(
+            "Type 12 starts at one unpadded reply (maximum count={}, length={}, interval={}ns)",
+            conf.reflected_control_count,
+            conf.reflected_control_length,
+            conf.reflected_control_interval_ns
+        );
+    } else if let Some(control) = build_reflected_control_tlv(
         conf.reflected_control_length,
         conf.reflected_control_count,
         conf.reflected_control_interval_ns,
         conf.reflected_control_no_ext_hdr,
     ) {
-        log::info!(
-            "Reflected Control TLV enabled (length={}, count={}, interval={}ns, one-way-ext-hdr={}{})",
-            conf.reflected_control_length,
-            conf.reflected_control_count,
-            conf.reflected_control_interval_ns,
-            conf.reflected_control_no_ext_hdr,
-            if scale_reflected_control {
-                ", AIMD-scaled per §3.4-3"
-            } else {
-                ""
-            }
-        );
-        if !scale_reflected_control {
-            extra_tlvs.push(control.to_raw());
-        }
+        extra_tlvs.push(control.to_raw());
     }
 
     // Standalone Extra Padding TLV (RFC 8972 §4.1), independent of BER.
@@ -487,7 +478,7 @@ pub(super) fn probe_size(
     use_auth: bool,
     hmac_tlv_sent: bool,
     access_report: bool,
-    scale_reflected_control: bool,
+    dynamic_control: bool,
 ) -> Result<ProbeSize, crate::StartupError> {
     let overflow = || crate::StartupError::config("Probe headers exceed the UDP payload limit");
     let ipv6 = conf.remote_ip().to_canonical().is_ipv6();
@@ -509,17 +500,11 @@ pub(super) fn probe_size(
     // with --tlv-hmac off no HMAC TLV is sent, and reserving for one would
     // trim Type 13/14 requests that actually fit on the wire.
     let tlv = |sent: bool, value: usize| if sent { TLV_HEADER_SIZE + value } else { 0 };
-    let control = if scale_reflected_control {
-        build_reflected_control_tlv(
-            conf.reflected_control_length,
-            conf.reflected_control_count,
-            conf.reflected_control_interval_ns,
-            conf.reflected_control_no_ext_hdr,
-        )
-        .map_or(0, |tlv| tlv.to_raw().wire_size())
-    } else {
-        0
-    };
+    // Both the placeholder and the extension control child occupy four bytes.
+    let control = tlv(
+        dynamic_control,
+        crate::tlv::REFLECTED_CONTROL_TLV_MIN_VALUE_SIZE,
+    );
     let malformed = conf
         .malformed
         .map_or(0, |mode| malformed_tlv_bytes(mode).len());

@@ -536,10 +536,10 @@ Alarm threshold for packets with errors per million measured packets
 .SH "REFLECTED TEST PACKET CONTROL"
 .TP
 \fB\-\-reflected\-control\-count\fR \fI<REFLECTED_CONTROL_COUNT>\fR [default: 1]
-Request asymmetrical reply traffic (RFC 10052 §3). The sender includes a Reflected Test Packet Control TLV (Type 12) asking the reflector to emit N copies of the reply. Setting this to a value greater than 1 activates the TLV
+Request asymmetrical reply traffic (RFC 10052 §3). Maximum copies per probe. Above 1, start with one unpadded reply and increase by one after a complete, validated burst. Zero requests no reply. The default 1 omits Type 12 unless header control is enabled
 .TP
 \fB\-\-reflected\-control\-length\fR \fI<REFLECTED_CONTROL_LENGTH>\fR [default: 0]
-Requested reply packet length for the Reflected Test Packet Control TLV. 0 means "don\*(Aqt pad" (the reflector will set C flag anyway if it cannot honour). Ignored unless `\-\-reflected\-control\-count` > 1
+Requested reply packet length for the Reflected Test Packet Control TLV. Applied once more than one reply is requested. Zero requests no padding
 .TP
 \fB\-\-reflected\-control\-interval\-ns\fR \fI<REFLECTED_CONTROL_INTERVAL_NS>\fR [default: 1000000]
 Inter\-packet gap in nanoseconds for the Reflected Test Packet Control TLV. Ignored unless `\-\-reflected\-control\-count` > 1

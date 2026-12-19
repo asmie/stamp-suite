@@ -655,7 +655,9 @@ async fn type12_burst(provisioned: bool) {
             "--hwtstamp",
             "off",
             "--count",
-            "1",
+            "3",
+            "--send-delay",
+            "100ms",
             "--timeout",
             "2",
             "--ber",
@@ -677,15 +679,17 @@ async fn type12_burst(provisioned: bool) {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(stats.packets_received, 1, "{}", peer.diagnostics());
+        assert_eq!(stats.packets_received, 3, "{}", peer.diagnostics());
         let ber = stats.ber.unwrap();
-        assert_eq!(ber.replies_received, 3);
+        // The first reply has no padding. The next two probes request
+        // two and three padded replies respectively.
+        assert_eq!(ber.replies_received, 6);
         assert_eq!(ber.forward.excluded_samples, 0);
-        assert_eq!(ber.reverse.excluded_samples, 0);
-        assert_eq!(ber.forward.packets_received, 1);
-        assert_eq!(ber.forward.padding_bits, sent * 8);
-        assert_eq!(ber.reverse.packets_received, 3, "{}", peer.diagnostics());
-        assert_eq!(ber.reverse.padding_bits, 3 * returned * 8);
+        assert_eq!(ber.reverse.excluded_samples, 1);
+        assert_eq!(ber.forward.packets_received, 3);
+        assert_eq!(ber.forward.padding_bits, 3 * sent * 8);
+        assert_eq!(ber.reverse.packets_received, 5, "{}", peer.diagnostics());
+        assert_eq!(ber.reverse.padding_bits, 5 * returned * 8);
         assert_eq!(ber.forward.bit_errors + ber.reverse.bit_errors, 0);
     }
 }

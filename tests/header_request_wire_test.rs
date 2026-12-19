@@ -120,8 +120,7 @@ async fn sender_control_request_is_unique_zero_length_and_opt_in() {
                 let conf = configuration(&peer, mode, extra);
                 let expected = match profile {
                     0 => vec![],
-                    1 => vec![(12, vec![0, 0, 0, 1, 0, 0, 0, 0, 0, 12, 0, 0])],
-                    _ => vec![(12, vec![1, 0, 0, 3, 0, 15, 66, 64, 0, 12, 0, 0])],
+                    _ => vec![(12, vec![0, 0, 0, 1, 0, 0, 0, 0, 0, 12, 0, 0])],
                 };
                 let stop = CancellationToken::new();
                 let observed = async {

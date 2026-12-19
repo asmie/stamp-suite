@@ -170,7 +170,7 @@ async fn windows_mtu_ber_initial_fit_uses_the_connected_budget() {
                 let expected = 4000.min((mtu - fixed) / 5 * 5);
                 assert_eq!(len + (if ip == "::1" { 48 } else { 28 }), fixed + expected);
                 let probe = sender.pending.get(&(index as u32 + 1)).unwrap();
-                assert_eq!(probe.ber_padding, Some(expected));
+                assert_eq!(probe.ber_padding.map(usize::from), Some(expected));
                 assert_eq!(sender.ber.as_ref().unwrap().summary.padding_bytes, expected);
             }
         }

@@ -335,7 +335,7 @@ impl Drop for Sender {
 fn sender_control_defaults_and_static_or_scaled_requests_clear_c() {
     for ip in ["127.0.0.1", "::1"] {
         for mode in [Mode::Open, Mode::Authenticated] {
-            for profile in 0..3 {
+            for profile in 0..4 {
                 let _case = Case::new(format!("{ip} {mode:?} profile={profile}"));
                 let peer = UdpSocket::bind((ip, 0)).unwrap();
                 peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -363,7 +363,12 @@ fn sender_control_defaults_and_static_or_scaled_requests_clear_c() {
                     .env("TOKIO_WORKER_THREADS", "2");
                 command.args(mode.key_args());
                 if profile != 0 {
-                    command.args(["--reflected-control-count", "2"]);
+                    command.args([
+                        "--reflected-control-count",
+                        if profile == 3 { "0" } else { "2" },
+                        "--reflected-control-length",
+                        "1024",
+                    ]);
                 }
                 if profile == 2 {
                     command.args(["--cos", "--ecn", "2"]);
@@ -382,8 +387,11 @@ fn sender_control_defaults_and_static_or_scaled_requests_clear_c() {
                         controls += 1;
                         assert_eq!(bytes[pos], 0x80, "sender emits U only, with C clear");
                         assert_eq!(&bytes[pos + 4..pos + 6], &[0, 0]);
-                        assert_eq!(&bytes[pos + 6..pos + 8], &2u16.to_be_bytes());
-                        assert_eq!(&bytes[pos + 8..pos + 12], &1_000_000u32.to_be_bytes());
+                        assert_eq!(
+                            &bytes[pos + 6..pos + 8],
+                            &u16::from(profile != 3).to_be_bytes()
+                        );
+                        assert_eq!(&bytes[pos + 8..pos + 12], &[0; 4]);
                     }
                     pos += 4 + size;
                 }

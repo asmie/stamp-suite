@@ -104,7 +104,6 @@ pub(super) struct SenderRun {
     /// Ancillary data for `recvmsg`, reused across replies.
     cmsg_buf: Vec<u8>,
     timeout: Duration,
-    scale_reflected_control: bool,
     expected_ssid: Option<u16>,
     zero_ssid_seen: bool,
     congestion: Option<CongestionState>,
@@ -193,7 +192,7 @@ impl SenderRun {
         }
 
         let sess = Session::new(0);
-        let mut measurements = Measurements::new(conf.reflected_control_count);
+        let mut measurements = Measurements::new();
         if conf.cos {
             measurements.enable_ecn(conf.ecn, configured_egress_ecn);
         }
@@ -216,11 +215,10 @@ impl SenderRun {
         let recv_buf = vec![0u8; MAX_UDP_PAYLOAD];
         let timeout = Duration::from_secs(conf.timeout as u64);
 
-        // Scale the Type-12 burst interval with AIMD (draft-ietf-bpm-stamp-cos-ecn-00 §3.4).
-        // Skip the static TLV when scaling is active; rebuild it on each send.
         let reflected_control_requested =
-            conf.reflected_control_count > 1 || conf.reflected_control_no_ext_hdr;
-        let scale_reflected_control = ecn_response_active && reflected_control_requested;
+            conf.reflected_control_count != 1 || conf.reflected_control_no_ext_hdr;
+        measurements.burst = burst::Burst::new(conf, timeout);
+        let dynamic_control = measurements.burst.is_some();
 
         // Warn once about overlapping bursts (RFC 10052 §5).
         if let Some(warning) = conf.reflected_burst_pacing_warning() {
@@ -232,11 +230,10 @@ impl SenderRun {
         let expected_ssid = conf.ssid.filter(|s| *s != 0);
         let zero_ssid_seen = false;
 
-        let congestion =
-            setup::congestion_controller(conf, ecn_response_active, scale_reflected_control);
+        let congestion = setup::congestion_controller(conf, ecn_response_active, dynamic_control);
 
         let access_report_state = setup::access_report_state(conf);
-        let (mut extra_tlvs, ber_pattern) = setup::static_tlvs(conf, scale_reflected_control)?;
+        let (mut extra_tlvs, ber_pattern) = setup::static_tlvs(conf, dynamic_control)?;
 
         // Fit BER padding and Types 13/14 to the egress MTU using the
         // worst-case packet size (ext-hdr-26 §§4.2, 6.2).
@@ -248,7 +245,7 @@ impl SenderRun {
             use_auth,
             send_mode.tlv_key().is_some(),
             access_report_state.is_some(),
-            scale_reflected_control,
+            dynamic_control,
         )?;
         let (probe_template, header_trimmed) = setup::fit_to_route(
             conf,
@@ -281,7 +278,7 @@ impl SenderRun {
             || header_requests
             || conf.direct_measurement
             || access_report_state.is_some()
-            || scale_reflected_control;
+            || dynamic_control;
         if let Some(ssid) = conf.ssid {
             log::info!("SSID enabled: {}", ssid);
         }
@@ -325,7 +322,6 @@ impl SenderRun {
             recv_buf,
             cmsg_buf: vec![0; 256],
             timeout,
-            scale_reflected_control,
             expected_ssid,
             zero_ssid_seen,
             congestion,
@@ -710,6 +706,9 @@ impl SenderRun {
             }
         }
         let seq = self.sess.generate_sequence_number();
+        if let Some(burst) = self.measurements.burst.as_mut() {
+            burst.prepare(Instant::now(), self.congestion.as_ref());
+        }
         let mut packet = self.build_probe(seq, attach_access_report);
         if let Err(refusal) = self.validate_probe_size(packet.len(), route_mtu)? {
             return self.refuse_probe(refusal, attach_access_report);
@@ -835,21 +834,11 @@ impl SenderRun {
         if let Some(access_id) = conf.access_report.filter(|_| attach_access_report) {
             per_probe.push(AccessReportTlv::new(access_id, conf.access_return_code).to_raw());
         }
-        if self.scale_reflected_control {
-            let (scale, backed_off) = self.congestion.as_ref().map_or((1.0, false), |c| {
-                (c.controller.scale_factor(), c.controller.is_backed_off())
-            });
-            if let Some(control) = scaled_reflected_control_tlv(
-                conf.reflected_control_length,
-                conf.reflected_control_count,
-                conf.reflected_control_interval_ns,
-                conf.reflected_control_no_ext_hdr,
-                scale,
-                backed_off,
-            ) {
-                per_probe.push(control);
-            }
-        }
+        let control = self
+            .measurements
+            .burst
+            .as_ref()
+            .map_or(&[][..], |b| std::slice::from_ref(b.request()));
         let base_size = if self.use_auth {
             AUTH_BASE_SIZE
         } else {
@@ -859,6 +848,7 @@ impl SenderRun {
             .extra_tlvs
             .iter()
             .chain(&per_probe)
+            .chain(control)
             .map(RawTlv::wire_size)
             .sum();
         // Room for the TLV HMAC and a `--malformed` TLV as well.
@@ -868,7 +858,7 @@ impl SenderRun {
             write_probe_tlvs(
                 &mut packet,
                 seq,
-                &[&self.extra_tlvs, &per_probe],
+                &[&self.extra_tlvs, &per_probe, control],
                 self.send_mode.tlv_key(),
             );
         }
@@ -908,6 +898,10 @@ impl SenderRun {
     fn record_sent(&mut self, seq: u32, send_time: Instant, send_timestamp: u64) {
         self.packets_sent += 1;
         self.observers.probe_sent();
+        // An explicit Type 12 count of zero has no expected reply or loss timer.
+        if self.conf.reflected_control_count == 0 {
+            return;
+        }
         let ber_padding = self.ber.as_mut().and_then(|ber| {
             if self
                 .extra_tlvs
@@ -921,12 +915,20 @@ impl SenderRun {
                     .value
                     .len();
                 ber.summary.padding_bytes = size;
-                Some(size)
+                Some(u16::try_from(size).expect("sent padding fits UDP"))
             } else {
                 None
             }
         });
+        // The ordinal follows the 32-bit Direct Measurement counter.
+        let ordinal = self.packets_sent as u32;
+        let requested = self
+            .measurements
+            .burst
+            .as_mut()
+            .map_or(1, |b| b.sent(ordinal, send_time));
         let probe = PendingPacket {
+            requested,
             reply_key: self.key_updates.as_ref().and(self.send_mode.key()).cloned(),
             ber_padding,
             send_time,
@@ -938,14 +940,13 @@ impl SenderRun {
         let displaced = self
             .pending
             .insert(seq, probe.clone(), self.packets_sent, self.timeout);
+        self.measurements.sent(seq, probe, ordinal);
         if displaced.sequence_reused {
             self.retire_pending("sequence reused");
         }
         if displaced.limit_reached {
             self.retire_pending("limit reached");
         }
-        // The ordinal follows the 32-bit Direct Measurement counter.
-        self.measurements.sent(seq, probe, self.packets_sent as u32);
         // Pair this send's kernel OPT_ID with the sequence number so a later
         // TX timestamp can correct the stored T1.
         #[cfg(all(feature = "hwtstamp", target_os = "linux"))]
@@ -961,6 +962,9 @@ impl SenderRun {
     }
 
     fn retire_pending(&mut self, reason: &str) {
+        if let Some(burst) = self.measurements.burst.as_mut() {
+            burst.reset();
+        }
         self.pending_evictions += 1;
         self.packets_lost += 1;
         self.observers.probes_lost(1);
@@ -1037,6 +1041,9 @@ impl SenderRun {
     }
 
     fn expire_at(&mut self, now: Instant) {
+        if let Some(burst) = self.measurements.burst.as_mut() {
+            burst.expire(now);
+        }
         let lost = self.pending.expire(now, self.timeout);
         if lost > 0 {
             self.packets_lost += u64::from(lost);

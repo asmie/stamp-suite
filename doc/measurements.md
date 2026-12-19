@@ -48,7 +48,7 @@ reflected packets:
 
 | Field | Meaning |
 | --- | --- |
-| `requested_replies` | Probes sent successfully, multiplied by the configured reply count (at least one). |
+| `requested_replies` | Sum of the counts actually requested on successful probes, including retries. Explicit zero-count probes add nothing. |
 | `unique_replies` | Distinct accepted replies within the retained history, including late replies. |
 | `answered_probes` | Retained probes with at least one accepted reply, including late first replies. |
 | `additional_replies` | Distinct replies that arrived after a probe's first reply, including requested burst copies. |
@@ -91,6 +91,12 @@ copy for a retained probe that was already answered. A reply with Reflector
 Micro-session ID 0 (the reflector has no `--reflector-member-link-id`) or with
 U set on the Micro-session ID TLV is rejected, and the log record names that
 cause.
+
+With a [Type 12 burst](usage.md#burst-replies-type-12), the first probe
+requests one unpadded reply. If each complete burst arrives before the next
+send, four probes with a maximum of three request nine copies in total.
+A zero-count request contributes to `packets_sent` without opening a
+reply window or recording probe loss.
 
 Requested replies can go unobserved because of policy caps, unsupported
 requests, validation rejection, timeouts or network loss, so they are not a

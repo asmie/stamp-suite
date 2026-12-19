@@ -1179,9 +1179,9 @@ pub struct Configuration {
     pub ber_packet_threshold: Option<f64>,
 
     /// Request asymmetrical reply traffic (RFC 10052 §3).
-    /// The sender includes a Reflected Test Packet Control TLV (Type 12) asking
-    /// the reflector to emit N copies of the reply. Setting this to a value
-    /// greater than 1 activates the TLV.
+    /// Maximum copies per probe. Above 1, start with one unpadded reply
+    /// and increase by one after a complete, validated burst. Zero requests
+    /// no reply. The default 1 omits Type 12 unless header control is enabled.
     #[clap(
         long,
         default_value_t = 1,
@@ -1192,8 +1192,7 @@ pub struct Configuration {
     pub reflected_control_count: u16,
 
     /// Requested reply packet length for the Reflected Test Packet Control TLV.
-    /// 0 means "don't pad" (the reflector will set C flag anyway if it cannot
-    /// honour). Ignored unless `--reflected-control-count` > 1.
+    /// Applied once more than one reply is requested. Zero requests no padding.
     #[clap(
         long,
         default_value_t = 0,
@@ -2039,11 +2038,10 @@ impl Configuration {
 
         // RFC 10052 §4.3: a Session-Sender MUST NOT
         // combine a "no reply requested" Return Path control code with a
-        // non-zero Reflected Test Packet Control TLV. The TLV is emitted when
-        // reflected_control_count > 1 or when the ext-hdr-control sub-TLV is
-        // requested.
+        // non-zero Reflected Test Packet Control TLV.
         if self.return_path_cc == Some(0)
-            && (self.reflected_control_count > 1 || self.reflected_control_no_ext_hdr)
+            && (self.reflected_control_count > 1
+                || (self.reflected_control_count == 1 && self.reflected_control_no_ext_hdr))
         {
             return Err(invalid(
                 "return_path_cc 0 (no reply requested) cannot be combined with a \

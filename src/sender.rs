@@ -1,4 +1,5 @@
 mod access_report;
+mod burst;
 mod congestion;
 pub(crate) mod ecn;
 pub(crate) mod measurements;
@@ -79,8 +80,10 @@ struct PendingPacket {
     /// Immutable timestamp serialized into the probe. Kernel TX corrections
     /// update `send_timestamp` for OWD, never the echoed identity.
     wire_timestamp: u64,
-    /// Expected BER padding for this probe, retained across route MTU changes.
-    ber_padding: Option<usize>,
+    /// Actual copies on the wire, retained even after reply history eviction.
+    requested: u16,
+    /// Expected BER padding, bounded by the TLV length field.
+    ber_padding: Option<u16>,
 }
 
 /// Errors a connected UDP socket reports for ICMP feedback on an earlier
@@ -247,7 +250,7 @@ pub fn fuzz_reply(
 ) {
     let now = Instant::now();
     let mut pending = pending::PendingTable::new(0);
-    let mut measurements = Measurements::new(3);
+    let mut measurements = Measurements::new();
     // Seed a matching echo so fuzzing can reach measurement/control paths;
     // real admission (including mismatches/reuse) is covered by regressions.
     let echo = crate::packets::reflected_sender_timestamp_offset(use_auth);
@@ -258,6 +261,7 @@ pub fn fuzz_reply(
         let timestamp = generate_timestamp(ClockFormat::NTP);
         let probe = PendingPacket {
             reply_key: None,
+            requested: 3,
             ber_padding: Some(64),
             send_time: now,
             send_timestamp: timestamp,
@@ -366,7 +370,7 @@ fn process_response(
         )
     };
     let wire_timestamp;
-    let mut ber_tlvs = None;
+    let mut reply_tlvs = None;
 
     // Parse the reply and, in extension mode, validate its TLVs. Lenient
     // parsing permits missing trailing fields, but admission still requires
@@ -455,7 +459,7 @@ fn process_response(
                 None
             };
 
-            ber_tlvs = Some(ext_packet.tlvs);
+            reply_tlvs = Some(ext_packet.tlvs);
 
             (
                 seq_num,
@@ -555,7 +559,7 @@ fn process_response(
             None
         };
 
-        ber_tlvs = Some(ext_packet.tlvs);
+        reply_tlvs = Some(ext_packet.tlvs);
 
         (
             base.sess_sender_seq_number,
@@ -661,7 +665,16 @@ fn process_response(
             return; // duplicate or outside retained sent-probe history
         };
         let send_time = probe.send_time;
-        let ber_padding = probe.ber_padding;
+        let ber_padding = probe.ber_padding.map(usize::from);
+        if let (Some(burst), Some(ordinal)) = (&mut measurements.burst, ordinal) {
+            burst.reply(
+                ordinal,
+                recv_time,
+                reply_tlvs.as_ref(),
+                telemetry.as_ref(),
+                reply_ecn == Some(3),
+            );
+        }
         measurements.record_ecn(telemetry.as_ref().and_then(|t| t.cos), reply_ecn);
         let t4_ns = timestamp_to_unix_nanos(sender_recv_ts, clock_source, reference);
         measurements.observe(ReplyObservation {
@@ -682,7 +695,7 @@ fn process_response(
                 let integrity_ok = telemetry
                     .as_ref()
                     .is_some_and(|t| t.hmac.permits_measurements());
-                measurements.record_ber(key, ber, ber_tlvs.as_ref(), integrity_ok, sent_padding);
+                measurements.record_ber(key, ber, reply_tlvs.as_ref(), integrity_ok, sent_padding);
             }
         }
     }

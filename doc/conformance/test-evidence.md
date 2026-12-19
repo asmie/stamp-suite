@@ -117,7 +117,7 @@ references. It lowered three Both-role MTU claims to Partial.
 | RFC 8972 HMAC rows 4.8-1, 6, 7, 8, 11, 13, 14 | A new production Rust signer/verifier known-answer test uses RFC 4231 case 1, truncated to 128 bits. Separate wire roles check the actual HMAC type, length and coverage; a malformed-length parser test checks M. Failed extension-HMAC echoes keep all copied values and the failed digest, with I set. | Primitive/equivalence tests supplement the wire driver; they do not replace send-path checks. The copied failure digest is not regenerated into a successful one. |
 | RFC 8972 admission rows 3-6 to 3-8 | Named IPv4 open/authenticated and IPv6 identity tests run the nix receiver with exact provisioned endpoints, SSIDs and micro IDs. Authentication tests verify that invalid bases cannot allocate or refresh state. | Provisioned profile only. Shared-core tests are not pnet capture runtime or physical ingress validation. |
 | Reflected-header MTU rows 7.2-1, 3, 5 | The single-reply tests run actual transmission finalization, checking trimming, final signatures, unavailable budgets and EMSGSIZE refresh. The required namespace tests also exercise sender route budgets, trimming/restoration and refusal. | Lowered to Partial in `a70328d`; restored to Compliant in `a825b6b` after the sender regression and fixes described below. Linux kernel-route evidence, not end-to-end PMTU discovery. |
-| Type 12 C signaling | Packet-processing and separate wire tests exercise exact/fractional rate ceilings, volume, count-zero suppression, sender C clearing, ignoring incoming C, and protected admission. | Exact timing and conservative first-request selection are Partial. Identity protection holds only for the authenticated protected profile. See the Type 12 review below. |
+| Type 12 C signaling | Packet-processing and separate wire tests exercise exact/fractional rate ceilings, volume, count-zero suppression, sender C clearing, ignoring incoming C, and protected admission. | Exact timing remains Partial. The first burst request asks for one unpadded reply. Identity protection holds only for the authenticated protected profile. See the Type 12 review below. |
 
 The required route-MTU namespace test ran all eight family/auth/binding
 combinations with no prerequisite skip. Run builds and wire suites one after
@@ -282,20 +282,23 @@ separately written peers:
   confirms that an optional-HMAC open profile still accepts a missing HMAC.
 - `tests/type12_policy_test.rs::sender_control_defaults_and_static_or_scaled_requests_clear_c`
   captures real requests in both families and authentication modes, including
-  the AIMD-scaled path. Sender C stays clear. Defaults omit Type 12, and a burst
-  that is configured starts immediately with its count and interval.
+  the AIMD-scaled path. Sender C stays clear. Defaults omit Type 12,
+  explicit zero requests no replies and bursts start with one unpadded reply.
+- `tests/netns_conformance.rs::scenario_6_type12_multi_reply` captures
+  requests for one through four copies and checks each reply group.
+  The signed sender admission test covers C, CE, duplicates and integrity.
+  Deterministic timeouts cover incomplete bursts and stale feedback.
 
-Five missing references are resolved. Exact nanosecond wire timing
-(asym-3-11) and conservative selection of a first request (asym-5-05) are now
-Partial: software pacing and omitting Type 12 by default do not establish those
-general claims. Identity protection (asym-5-01) is Compliant only for the
+Conservative first-request selection (asym-5-05) is Compliant. Exact
+nanosecond wire timing (asym-3-11) remains Partial.
+Identity protection (asym-5-01) is Compliant only for the
 tested authenticated protected profile. Enabling optional verification with a
 key in open mode does not by itself require signed requests. After this review
 no normative Compliant Type 12 row lacked a reference.
 
-These results are software-loopback and packet-processing evidence. They do
-not cover exact wire timing, a multicast topology, native platforms or pnet
-capture.
+These results cover software loopback, packet processing and Linux virtual
+links. Exact wire timing, multicast topologies, native platforms and pnet
+capture remain outside this evidence.
 
 ```sh
 cargo test --locked --all-features --test tlv_flag_semantics --test type12_policy_test
