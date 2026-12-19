@@ -82,6 +82,7 @@ impl std::error::Error for LocalSendError {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 pub(in crate::receiver) fn local_send_error(error: io::Error) -> io::Error {
     io::Error::new(error.kind(), LocalSendError(error))
 }

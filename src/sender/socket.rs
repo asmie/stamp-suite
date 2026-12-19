@@ -254,7 +254,7 @@ pub(super) fn extract_reply_ecn_from_cmsgs(
 /// macOS variant of [`extract_reply_ecn_from_cmsgs`]: `nix` has no typed
 /// cmsg variant for `IP_RECVTOS`/`IPV6_RECVTCLASS` on this platform, so the
 /// raw `ControlMessageOwned::Unknown` payload is decoded by level/type,
-/// mirroring `receiver::nix::extract_tos_from_cmsgs`'s macOS variant.
+/// mirroring `receiver::nix::darwin_tos_value`.
 #[cfg(target_os = "macos")]
 pub(super) fn extract_reply_ecn_from_cmsgs(
     msg: &nix::sys::socket::RecvMsg<nix::sys::socket::SockaddrStorage>,

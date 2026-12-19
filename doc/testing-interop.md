@@ -144,6 +144,66 @@ The exploratory suites `smoke`, `core`, `subsets`, `pairs`, `other`, `full` and
 custom `--cases` runs remain unscored. Summarize them separately without
 `--check` and record their peer revisions alongside their reports.
 
+## Manual Arcana check on FreeBSD
+
+This loopback check ran on FreeBSD 16-CURRENT amd64 with
+[Arcana at 052c098](https://github.com/arcana-org/stamp/tree/052c098738611a2999e313569d2a5fd8797e364b).
+It exercises authenticated Direct Measurement in both directions. The CI
+matrix above excludes these cases.
+
+Build stamp-suite with `cargo build --locked --features ttl-nix` and run
+`make -j2 WITHOUT_TESTS=yes` in the pinned Arcana checkout. Put
+`target/debug/stamp-suite`, Arcana's `obj/usr.bin/stamp/stamp` and
+`obj/usr.sbin/stampd/stampd` together in an empty directory in an isolated
+VM. Run as an ordinary user. The reflectors listen on wildcard addresses
+and the key below is public.
+
+```sh
+set -eu
+umask 077
+key=696e7465726f702d746573742d6b65792d32303236
+echo "42 $key" > keys
+for ip in 127.0.0.1 ::1; do
+    case "$ip" in
+        127.0.0.1) bind=0.0.0.0 ;;
+        ::1) bind=:: ;;
+    esac
+    ./stamp-suite -i --local-addr "$bind" --local-port 38620 \
+        --stateful-reflector --auth-mode A --hmac-key "$key" --hwtstamp off &
+    pid=$!
+    trap 'kill -INT "$pid" 2>/dev/null || true' EXIT
+    sleep 1
+    ./stamp -p 38620 -s 42 -q 188 -m stateful -c 2 -i 0.1 -t 47 \
+        -K keys -M -T -D 18 -L "$ip"
+    kill -INT "$pid"
+    wait "$pid" || true
+    trap - EXIT
+
+    ./stampd -d -m stateful -p 38621 -K keys -A &
+    pid=$!
+    trap 'kill -TERM "$pid" 2>/dev/null || true' EXIT
+    sleep 1
+    ./stamp-suite --remote-addr "$ip" --remote-port 38621 --local-addr "$ip" \
+        --count 2 --timeout 2 --send-delay 100 --ssid 42 --auth-mode A \
+        --hmac-key "$key" --hwtstamp off --output-format json \
+        --direct-measurement --timestamp-info
+    kill -TERM "$pid"
+    wait "$pid" || true
+    trap - EXIT
+done
+```
+
+For each family, check that Arcana reports two replies, `ttl=47`,
+`cos=18/18/0/0` and the loopback destination on port 38620. The wildcard
+bind exercises destination address reception. FreeBSD's IPv4
+`IP_RECVDSTADDR` supplies the address alone, so the interface index stays
+zero. Check stamp-suite's JSON for two verified HMACs and two Direct
+Measurement observations.
+
+Both senders reported zero forward and reverse loss. The reflector
+transmit count went from 0 to 1 with stamp-suite reflecting and from 1 to 2
+with Arcana reflecting. Compare the change between probes when checking loss.
+
 ## Independent reflector fixtures
 
 The fixtures below are written separately from the Rust code. They test a

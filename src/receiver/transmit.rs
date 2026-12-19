@@ -13,6 +13,7 @@ pub(super) use datagram::DatagramSender;
 use datagram::*;
 #[cfg(any(not(target_os = "linux"), test))]
 pub(super) use errors::cos_apply_error;
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 pub(super) use errors::local_send_error;
 use errors::*;
 pub(super) use queue::{QueuedTransmission, ReplyBudget, ReplyQueue, ShutdownDrain};

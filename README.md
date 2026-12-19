@@ -163,6 +163,7 @@ for building the recipe from local release inputs.
 | --- | --- | --- |
 | Linux | nix UDP socket | No raw-socket privilege; ports below 1024 need `CAP_NET_BIND_SERVICE` |
 | macOS | nix UDP socket | No raw-socket privilege |
+| FreeBSD | nix UDP socket | Build with `--features ttl-nix`. Tested on [FreeBSD 16-CURRENT loopback](doc/testing-interop.md#manual-arcana-check-on-freebsd). |
 | Windows | pnet capture | Npcap |
 
 The backend is chosen at build time. Both backends read the received TTL or Hop
@@ -177,7 +178,7 @@ No Cargo feature is on by default.
 | Cargo feature | Effect |
 | --- | --- |
 | `ttl-pnet` | Uses the pnet capture backend on Linux and macOS. On Linux it needs `CAP_NET_RAW` or root. |
-| `ttl-nix` | Matters only together with `ttl-pnet`: it keeps the nix backend, as `--all-features` does. Linux and macOS use nix without it. |
+| `ttl-nix` | Selects the nix backend on FreeBSD and takes precedence over `ttl-pnet`. Linux and macOS use nix by default. |
 | `metrics` | Adds `--metrics`, a Prometheus endpoint at `http://127.0.0.1:9090/metrics` by default. |
 | `control` | Adds `--control`, the reflector's HTTP API for keys, sessions, limits, drain and shutdown, with optional HTTPS. |
 | `snmp` | Adds `--snmp`, a read-only AgentX sub-agent (Unix only) for `mibs/STAMP-SUITE-MIB.mib`. |

@@ -251,35 +251,28 @@ pub async fn run_receiver_with_socket(
 
     // Enable packet info reception for destination address (for Location TLV).
     // Without this, a wildcard bind (0.0.0.0/::) reports the bind address as dst_addr.
-    let pktinfo_result = if is_ipv6 {
-        // SAFETY: `fd` is the open socket owned by `std_socket`; the value
-        // pointer and length describe the live `enable` c_int.
-        unsafe {
-            libc::setsockopt(
-                fd,
-                libc::IPPROTO_IPV6,
-                libc::IPV6_RECVPKTINFO,
-                &enable as *const _ as *const libc::c_void,
-                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-            )
-        }
+    #[cfg(target_os = "freebsd")]
+    let ipv4_dst_option = libc::IP_RECVDSTADDR;
+    #[cfg(not(target_os = "freebsd"))]
+    let ipv4_dst_option = libc::IP_PKTINFO;
+    let (level, option) = if is_ipv6 {
+        (libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO)
     } else {
-        // SAFETY: `fd` is the open socket owned by `std_socket`; the value
-        // pointer and length describe the live `enable` c_int.
-        unsafe {
-            libc::setsockopt(
-                fd,
-                libc::IPPROTO_IP,
-                libc::IP_PKTINFO,
-                &enable as *const _ as *const libc::c_void,
-                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-            )
-        }
+        (libc::IPPROTO_IP, ipv4_dst_option)
     };
-
+    // SAFETY: fd belongs to std_socket and enable is a live c_int.
+    let pktinfo_result = unsafe {
+        libc::setsockopt(
+            fd,
+            level,
+            option,
+            &enable as *const _ as *const libc::c_void,
+            std::mem::size_of_val(&enable) as libc::socklen_t,
+        )
+    };
     if pktinfo_result < 0 {
         log::warn!(
-            "Failed to set IP_PKTINFO/IPV6_RECVPKTINFO: {} (Location TLV dst_addr may use bind address)",
+            "Failed to enable destination address reception: {} (Location TLV may use bind address)",
             std::io::Error::last_os_error()
         );
     }
@@ -525,7 +518,8 @@ pub async fn run_receiver_with_socket(
                     let len = msg.bytes;
                     let src_storage = msg.address;
 
-                    let ttl = match extract_ttl_from_cmsgs(&msg) {
+                    let metadata = msg.cmsgs().map(extract_ip_metadata).unwrap_or_default();
+                    let ttl = match metadata.ttl {
                         Some(t) => t,
                         None => {
                             // Count it, so a missing TTL never drops traffic
@@ -539,13 +533,14 @@ pub async fn run_receiver_with_socket(
                     };
 
                     // Extract TOS (DSCP/ECN) from control messages
-                    let (received_dscp, received_ecn) = extract_tos_from_cmsgs(&msg)
+                    let (received_dscp, received_ecn) = metadata
+                        .tos
                         .map(|tos| (crate::tos::Tos(tos).dscp(), crate::tos::Tos(tos).ecn()))
                         .unwrap_or((0, 0));
 
                     // Extract actual destination address from packet info (for Location TLV).
                     // Falls back to configured bind address if pktinfo is unavailable.
-                    let pktinfo = extract_dst_addr_from_cmsgs(&msg);
+                    let pktinfo = metadata.destination;
                     let (dst_addr, ingress_interface) =
                         pktinfo.unwrap_or((conf.local_addr, conf.local_scope_id));
                     // Only Linux can pin a reply to this interface (RFC 9503 §4.1.1).
@@ -670,50 +665,95 @@ pub async fn run_receiver_with_socket(
     }
 }
 
-/// Extract TTL from control messages received via recvmsg.
-///
-/// Returns `None` if TTL/HopLimit could not be extracted from the control messages.
-#[cfg(target_os = "linux")]
-fn extract_ttl_from_cmsgs(msg: &nix::sys::socket::RecvMsg<SockaddrStorage>) -> Option<u8> {
-    let cmsgs = msg.cmsgs().ok()?;
+/// Destination metadata includes an interface index only where the OS supplies one.
+#[derive(Default)]
+struct IpMetadata {
+    ttl: Option<u8>,
+    tos: Option<u8>,
+    destination: Option<(IpAddr, u32)>,
+}
 
+/// Decode the first value of each kind in a single pass. In particular, avoid
+/// decoding (and copying) unknown ancillary records once for each IP field.
+fn extract_ip_metadata(cmsgs: impl Iterator<Item = ControlMessageOwned>) -> IpMetadata {
+    let mut meta = IpMetadata::default();
     for cmsg in cmsgs {
         match cmsg {
-            // IPv4 TTL (from IP_RECVTTL socket option)
+            #[cfg(target_os = "linux")]
             ControlMessageOwned::Ipv4Ttl(ttl) => {
-                // TTL is i32 but valid range is 0-255
-                return Some(ttl.clamp(0, 255) as u8);
+                meta.ttl.get_or_insert(ttl.clamp(0, 255) as u8);
             }
-            // IPv6 Hop Limit (from IPV6_RECVHOPLIMIT socket option)
-            ControlMessageOwned::Ipv6HopLimit(hoplimit) => {
-                // Hop limit is i32 but valid range is 0-255
-                return Some(hoplimit.clamp(0, 255) as u8);
+            #[cfg(target_os = "freebsd")]
+            ControlMessageOwned::Ipv4Ttl(ttl) => {
+                meta.ttl.get_or_insert(ttl);
+            }
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            ControlMessageOwned::Ipv6HopLimit(hops) => {
+                meta.ttl.get_or_insert(hops.clamp(0, 255) as u8);
+            }
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            ControlMessageOwned::Ipv4Tos(tos) => {
+                meta.tos.get_or_insert(tos);
+            }
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            ControlMessageOwned::Ipv6TClass(class) => {
+                meta.tos.get_or_insert(class.clamp(0, 255) as u8);
+            }
+            #[cfg(target_os = "macos")]
+            ControlMessageOwned::Unknown(raw) => {
+                let level = raw.cmsg_header.cmsg_level;
+                let kind = raw.cmsg_header.cmsg_type;
+                let data = &raw.data_bytes;
+                if meta.ttl.is_none() {
+                    meta.ttl = darwin_hop_value(level, kind, data);
+                }
+                if meta.tos.is_none() {
+                    meta.tos = darwin_tos_value(level, kind, data);
+                }
+            }
+            #[cfg(target_os = "freebsd")]
+            ControlMessageOwned::Ipv4RecvDstAddr(addr) => {
+                // IP_RECVDSTADDR carries an in_addr without an interface index.
+                meta.destination.get_or_insert((ipv4_destination(addr), 0));
+            }
+            #[cfg(not(target_os = "freebsd"))]
+            ControlMessageOwned::Ipv4PacketInfo(info) => {
+                // ipi_ifindex is signed on Linux and unsigned on macOS.
+                #[allow(clippy::useless_conversion)]
+                let index = u32::try_from(info.ipi_ifindex).unwrap_or(0);
+                meta.destination
+                    .get_or_insert((ipv4_destination(info.ipi_addr), index));
+            }
+            ControlMessageOwned::Ipv6PacketInfo(info) => {
+                let addr = Ipv6Addr::from(info.ipi6_addr.s6_addr);
+                meta.destination
+                    .get_or_insert((IpAddr::V6(addr), info.ipi6_ifindex));
             }
             _ => continue,
         }
-    }
-
-    None
-}
-
-/// Extract TTL from control messages received via recvmsg (macOS version).
-///
-/// On macOS, nix doesn't have typed Ipv4Ttl/Ipv6HopLimit variants, so we parse Unknown cmsgs.
-/// Returns `None` if TTL/HopLimit could not be extracted from the control messages.
-#[cfg(target_os = "macos")]
-fn extract_ttl_from_cmsgs(msg: &nix::sys::socket::RecvMsg<SockaddrStorage>) -> Option<u8> {
-    for cmsg in msg.cmsgs().ok()? {
-        if let ControlMessageOwned::Unknown(ref ucmsg) = cmsg {
-            if let Some(hops) = darwin_hop_value(
-                ucmsg.cmsg_header.cmsg_level,
-                ucmsg.cmsg_header.cmsg_type,
-                &ucmsg.data_bytes,
-            ) {
-                return Some(hops);
-            }
+        if meta.ttl.is_some() && meta.tos.is_some() && meta.destination.is_some() {
+            break;
         }
     }
-    None
+    meta
+}
+
+fn ipv4_destination(addr: libc::in_addr) -> IpAddr {
+    // s_addr already contains network-order bytes.
+    IpAddr::V4(Ipv4Addr::from(addr.s_addr.to_ne_bytes()))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn darwin_tos_value(level: i32, kind: i32, data: &[u8]) -> Option<u8> {
+    match (level, kind) {
+        (libc::IPPROTO_IP, libc::IP_RECVTOS) | (libc::IPPROTO_IPV6, libc::IPV6_TCLASS) => {
+            match data {
+                [a, b, c, d, ..] => Some(i32::from_ne_bytes([*a, *b, *c, *d]).clamp(0, 255) as u8),
+                _ => data.first().copied(),
+            }
+        }
+        _ => None,
+    }
 }
 
 // Darwin sends IPv4 TTL as one byte under IP_RECVTTL and IPv6 Hop Limit as
@@ -797,106 +837,6 @@ fn extract_ipv6_ext_headers(msg: &nix::sys::socket::RecvMsg<SockaddrStorage>) ->
     headers
 }
 
-/// Extract TOS (Type of Service) from control messages received via recvmsg.
-///
-/// Returns the raw TOS byte which contains DSCP (upper 6 bits) and ECN (lower 2 bits).
-/// Returns `None` if TOS/Traffic Class could not be extracted from the control messages.
-#[cfg(target_os = "linux")]
-fn extract_tos_from_cmsgs(msg: &nix::sys::socket::RecvMsg<SockaddrStorage>) -> Option<u8> {
-    let cmsgs = msg.cmsgs().ok()?;
-
-    for cmsg in cmsgs {
-        match cmsg {
-            // IPv4 TOS (from IP_RECVTOS socket option)
-            ControlMessageOwned::Ipv4Tos(tos) => {
-                return Some(tos);
-            }
-            // IPv6 Traffic Class (from IPV6_RECVTCLASS socket option)
-            ControlMessageOwned::Ipv6TClass(tclass) => {
-                return Some(tclass.clamp(0, 255) as u8);
-            }
-            _ => continue,
-        }
-    }
-
-    None
-}
-
-/// Extract TOS (Type of Service) from control messages received via recvmsg (macOS version).
-///
-/// Returns the raw TOS byte which contains DSCP (upper 6 bits) and ECN (lower 2 bits).
-/// Returns `None` if TOS/Traffic Class could not be extracted from the control messages.
-#[cfg(target_os = "macos")]
-fn extract_tos_from_cmsgs(msg: &nix::sys::socket::RecvMsg<SockaddrStorage>) -> Option<u8> {
-    let cmsgs = msg.cmsgs().ok()?;
-
-    for cmsg in cmsgs {
-        if let ControlMessageOwned::Unknown(ref ucmsg) = cmsg {
-            let level = ucmsg.cmsg_header.cmsg_level;
-            let cmsg_type = ucmsg.cmsg_header.cmsg_type;
-            let data = &ucmsg.data_bytes;
-
-            // IPv4 TOS (IP_RECVTOS) or IPv6 Traffic Class (IPV6_TCLASS): an
-            // int on most systems, a single byte on some.
-            let is_tos = (level == libc::IPPROTO_IP && cmsg_type == libc::IP_RECVTOS)
-                || (level == libc::IPPROTO_IPV6 && cmsg_type == libc::IPV6_TCLASS);
-            if is_tos {
-                if data.len() >= 4 {
-                    let tos = i32::from_ne_bytes([data[0], data[1], data[2], data[3]]);
-                    return Some(tos.clamp(0, 255) as u8);
-                } else if !data.is_empty() {
-                    return Some(data[0]);
-                }
-            }
-        }
-    }
-
-    None
-}
-
-/// Extract destination IP address and ingress interface index from recvmsg metadata.
-///
-/// Uses IP_PKTINFO (IPv4) or IPV6_PKTINFO (IPv6) to determine the actual
-/// destination address of the received packet. This is needed when the reflector
-/// is bound to a wildcard address (0.0.0.0 / ::) so the Location TLV reports
-/// the real destination rather than the bind address.
-///
-/// Returns `None` if packet info could not be extracted from the control messages.
-fn extract_dst_addr_from_cmsgs(
-    msg: &nix::sys::socket::RecvMsg<SockaddrStorage>,
-) -> Option<(IpAddr, u32)> {
-    let cmsgs = msg.cmsgs().ok()?;
-
-    for cmsg in cmsgs {
-        match cmsg {
-            ControlMessageOwned::Ipv4PacketInfo(pktinfo) => {
-                return Some((
-                    IpAddr::V4(ipv4_addr_from_pktinfo(&pktinfo)),
-                    // `ipi_ifindex` is an i32 on Linux and a u32 on macOS.
-                    #[allow(clippy::useless_conversion)]
-                    u32::try_from(pktinfo.ipi_ifindex).unwrap_or(0),
-                ));
-            }
-            ControlMessageOwned::Ipv6PacketInfo(pktinfo) => {
-                return Some((
-                    IpAddr::V6(Ipv6Addr::from(pktinfo.ipi6_addr.s6_addr)),
-                    pktinfo.ipi6_ifindex,
-                ));
-            }
-            _ => continue,
-        }
-    }
-
-    None
-}
-
-/// Extracts IPv4 octets from `IP_PKTINFO` without changing byte order.
-/// `s_addr` already stores network-order bytes. `to_ne_bytes()` preserves them;
-/// `to_be_bytes()` would reverse the address on little-endian hosts.
-fn ipv4_addr_from_pktinfo(pktinfo: &libc::in_pktinfo) -> Ipv4Addr {
-    Ipv4Addr::from(pktinfo.ipi_addr.s_addr.to_ne_bytes())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -965,39 +905,71 @@ mod tests {
         }
     }
 
-    /// Model kernel `in_pktinfo` bytes for 127.0.0.1 and verify extraction
-    /// preserves the address instead of reversing it to 1.0.0.127.
     #[test]
     fn ipv4_pktinfo_extraction_preserves_octet_order() {
-        let s_addr = u32::from(Ipv4Addr::new(127, 0, 0, 1)).to_be();
-        let pktinfo = libc::in_pktinfo {
-            ipi_ifindex: 0,
-            ipi_spec_dst: libc::in_addr { s_addr: 0 },
-            ipi_addr: libc::in_addr { s_addr },
-        };
-
-        let addr = ipv4_addr_from_pktinfo(&pktinfo);
-
-        assert_eq!(
-            addr,
-            Ipv4Addr::new(127, 0, 0, 1),
-            "extraction must not byte-reverse the destination address"
-        );
+        for ip in [Ipv4Addr::LOCALHOST, Ipv4Addr::new(192, 0, 2, 55)] {
+            let addr = libc::in_addr {
+                s_addr: u32::from_ne_bytes(ip.octets()),
+            };
+            #[cfg(target_os = "freebsd")]
+            let (cmsg, index) = (ControlMessageOwned::Ipv4RecvDstAddr(addr), 0);
+            #[cfg(not(target_os = "freebsd"))]
+            let (cmsg, index) = (
+                ControlMessageOwned::Ipv4PacketInfo(libc::in_pktinfo {
+                    ipi_ifindex: 7,
+                    ipi_spec_dst: libc::in_addr { s_addr: 0 },
+                    ipi_addr: addr,
+                }),
+                7,
+            );
+            let meta = extract_ip_metadata(std::iter::once(cmsg));
+            assert_eq!(meta.destination, Some((IpAddr::V4(ip), index)));
+            assert_eq!(meta.ttl, None);
+            assert_eq!(meta.tos, None);
+        }
     }
 
-    /// An address with four distinct octets makes any byte reversal obvious,
-    /// unlike 127.0.0.1's mostly-zero octets.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     #[test]
-    fn ipv4_pktinfo_extraction_non_symmetric_address() {
-        let s_addr = u32::from(Ipv4Addr::new(192, 0, 2, 55)).to_be();
-        let pktinfo = libc::in_pktinfo {
-            ipi_ifindex: 0,
-            ipi_spec_dst: libc::in_addr { s_addr: 0 },
-            ipi_addr: libc::in_addr { s_addr },
+    fn ip_metadata_preserves_first_values_and_ipv6_scope() {
+        use ControlMessageOwned::*;
+        let meta =
+            extract_ip_metadata([Ipv4Tos(0), Ipv4Ttl(0), Ipv4Ttl(255), Ipv4Tos(186)].into_iter());
+        assert_eq!(
+            (meta.ttl, meta.tos, meta.destination),
+            (Some(0), Some(0), None)
+        );
+
+        let info = libc::in6_pktinfo {
+            ipi6_addr: libc::in6_addr {
+                s6_addr: Ipv6Addr::LOCALHOST.octets(),
+            },
+            ipi6_ifindex: 9,
         };
+        let meta = extract_ip_metadata(
+            [Ipv6PacketInfo(info), Ipv6TClass(186), Ipv6HopLimit(255)].into_iter(),
+        );
+        assert_eq!((meta.ttl, meta.tos), (Some(255), Some(186)));
+        assert_eq!(meta.destination, Some((IpAddr::V6(Ipv6Addr::LOCALHOST), 9)));
+    }
 
-        let addr = ipv4_addr_from_pktinfo(&pktinfo);
-
-        assert_eq!(addr, Ipv4Addr::new(192, 0, 2, 55));
+    #[test]
+    fn darwin_tos_accepts_byte_and_native_int() {
+        assert_eq!(
+            darwin_tos_value(libc::IPPROTO_IP, libc::IP_RECVTOS, &[186]),
+            Some(186)
+        );
+        assert_eq!(
+            darwin_tos_value(libc::IPPROTO_IPV6, libc::IPV6_TCLASS, &255i32.to_ne_bytes()),
+            Some(255)
+        );
+        assert_eq!(
+            darwin_tos_value(libc::IPPROTO_IP, libc::IP_RECVTTL, &[64]),
+            None
+        );
+        assert_eq!(
+            darwin_tos_value(libc::IPPROTO_IP, libc::IP_RECVTOS, &[]),
+            None
+        );
     }
 }
