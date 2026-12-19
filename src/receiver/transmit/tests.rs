@@ -367,6 +367,7 @@ fn socket_owner_keeps_interleaved_metadata_and_pmtu_policy_isolated() {
                 tos,
                 source,
                 egress_ifindex: None,
+                mpls: None,
                 srh: None,
                 dont_fragment: controlled,
             };
@@ -1087,6 +1088,7 @@ fn attempt_route_fallbacks_are_ordered_and_finite() {
                 apply_tos: false,
                 source: Some("127.0.0.3".parse().unwrap()),
                 egress_ifindex: Some(7),
+                mpls: None,
                 srh: Some(Arc::from([0u8; 24])),
                 dont_fragment: true,
             },

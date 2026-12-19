@@ -48,6 +48,7 @@ pub fn reflector_context<'a>() -> ProcessingContext<'a> {
         local_macs: &[],
         sender_port: 12345,
         return_path_allow_alternate: false,
+        mpls_policy: None,
         reflector_member_link_id: None,
         reflect_fixed_header: true,
         reflect_ipv6_ext_header: true,

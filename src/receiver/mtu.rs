@@ -96,7 +96,11 @@ impl MtuCache {
         // Elsewhere an estimate is never reused, including for later copies of
         // a burst, so query the kernel directly and skip the cache entirely.
         #[cfg(target_os = "linux")]
-        let mtu = {
+        let mtu = if let Some(path) = &options.mpls {
+            // Validate the actual imposition on every marked send. Do not
+            // share the unmarked flow's cache or reuse a withdrawn policy.
+            linux_route_mtu(&key, Some(path))?
+        } else {
             let refresh = refresh || !self.invalidate_routes();
             self.lookup(key, Instant::now(), refresh, route_mtu)?
         };
@@ -308,6 +312,11 @@ fn route_mtu(_: &RouteKey) -> io::Result<u32> {
 
 #[cfg(target_os = "linux")]
 fn route_mtu(key: &RouteKey) -> io::Result<u32> {
+    linux_route_mtu(key, None)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_route_mtu(key: &RouteKey, mpls: Option<&crate::mpls::MplsPath>) -> io::Result<u32> {
     #[cfg(test)]
     benchmarks::note_route_query();
     use nix::libc;
@@ -329,7 +338,7 @@ fn route_mtu(key: &RouteKey) -> io::Result<u32> {
     }
     // SAFETY: successful socket() returned a fresh owned descriptor.
     let socket = unsafe { OwnedFd::from_raw_fd(raw) };
-    let request = route_request(key);
+    let request = route_request(key, mpls.map(|p| p.mark.get()));
     // SAFETY: `sockaddr_nl` is a plain C struct of integers; all-zero is valid
     // and pid 0 addresses the kernel.
     let mut kernel: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
@@ -374,7 +383,7 @@ fn route_mtu(key: &RouteKey) -> io::Result<u32> {
     if len as usize > reply.len() || sender.nl_pid != 0 {
         return Err(invalid_route());
     }
-    let (index, metric, overhead) = parse_route(&reply[..len as usize])?;
+    let (index, metric, overhead) = parse_route(&reply[..len as usize], mpls)?;
     // Linux can return a more specific IPv6 route on another device even
     // with RTA_OIF. Report that as a routing failure before signing a reply.
     if key.same_link && index != key.oif {
@@ -408,14 +417,16 @@ fn attr(bytes: &mut Vec<u8>, kind: u16, value: &[u8]) {
 }
 
 #[cfg(target_os = "linux")]
-fn route_request(key: &RouteKey) -> Vec<u8> {
+fn route_request(key: &RouteKey, mark: Option<u32>) -> Vec<u8> {
     use nix::libc;
     let v6 = key.target.is_ipv6();
     // 16-byte nlmsghdr (len 0..4, type 4..6, flags 6..8, seq 8..12, pid
     // 12..16) followed by a 12-byte rtmsg (family 16, dst_len 17, src_len 18,
     // tos 19, then table/protocol/scope/type/flags, left zero). Fields are in
     // host byte order; the length is filled in once the attributes are added.
-    let mut request = vec![0u8; 28]; // nlmsghdr + rtmsg
+    // Reserve all flow attributes up front, including IPv6 and RTA_MARK.
+    let mut request = Vec::with_capacity(128);
+    request.resize(28, 0); // nlmsghdr + rtmsg
     request[4..6].copy_from_slice(&26u16.to_ne_bytes()); // RTM_GETROUTE
     request[6..8].copy_from_slice(&1u16.to_ne_bytes()); // NLM_F_REQUEST
     request[8..12].copy_from_slice(&1u32.to_ne_bytes()); // seq 1, checked in parse_route()
@@ -423,17 +434,17 @@ fn route_request(key: &RouteKey) -> Vec<u8> {
     // rtm_dst_len: a host route (full-length prefix) for the exact target.
     request[17] = if v6 { 128 } else { 32 };
     request[19] = crate::tos::Tos(key.tos).without_ecn().0;
-    fn ip_bytes(ip: std::net::IpAddr) -> Vec<u8> {
+    fn ip_attr(request: &mut Vec<u8>, kind: u16, ip: std::net::IpAddr) {
         match ip {
-            std::net::IpAddr::V4(v) => v.octets().to_vec(),
-            std::net::IpAddr::V6(v) => v.octets().to_vec(),
+            std::net::IpAddr::V4(v) => attr(request, kind, &v.octets()),
+            std::net::IpAddr::V6(v) => attr(request, kind, &v.octets()),
         }
     }
-    attr(&mut request, 1, &ip_bytes(key.target.ip())); // RTA_DST
+    ip_attr(&mut request, 1, key.target.ip()); // RTA_DST
     if !key.local.ip().is_unspecified() {
         // rtm_src_len: full-length prefix for the bound source address.
         request[18] = request[17];
-        attr(&mut request, 2, &ip_bytes(key.local.ip())); // RTA_SRC
+        ip_attr(&mut request, 2, key.local.ip()); // RTA_SRC
     }
     let oif = match key.target {
         _ if key.oif != 0 => key.oif,
@@ -442,6 +453,9 @@ fn route_request(key: &RouteKey) -> Vec<u8> {
     };
     if oif != 0 {
         attr(&mut request, 4, &oif.to_ne_bytes()); // RTA_OIF
+    }
+    if let Some(mark) = mark {
+        attr(&mut request, 16, &mark.to_ne_bytes()); // RTA_MARK
     }
     // SAFETY: geteuid(2) cannot fail and has no preconditions.
     attr(&mut request, 25, &unsafe { libc::geteuid() }.to_ne_bytes()); // RTA_UID
@@ -491,9 +505,46 @@ fn attributes(mut bytes: &[u8]) -> io::Result<Vec<(u16, &[u8])>> {
 }
 
 #[cfg(target_os = "linux")]
+fn mpls_overhead(
+    encap_type: Option<u16>,
+    encap: Option<&[u8]>,
+    path: &crate::mpls::MplsPath,
+) -> io::Result<u32> {
+    let unavailable = || io::Error::from_raw_os_error(nix::libc::ENETUNREACH);
+    let encap = encap
+        .filter(|_| encap_type == Some(1))
+        .ok_or_else(unavailable)?;
+    let mut stack = None;
+    let mut ttl = None;
+    for (kind, value) in attributes(encap)? {
+        match kind {
+            1 if stack.is_none() => stack = Some(value), // MPLS_IPTUNNEL_DST
+            2 if ttl.is_none() && value.len() == 1 => ttl = Some(value[0]),
+            _ => return Err(invalid_route()),
+        }
+    }
+    // Linux reports TTL separately. Check label order, TC and S exactly
+    // and require an explicit TTL so propagation defaults cannot change it.
+    let labels = stack.ok_or_else(invalid_route)?;
+    if ttl != Some(255)
+        || labels.len() != path.stack.len()
+        || !labels
+            .chunks_exact(4)
+            .zip(path.stack.chunks_exact(4))
+            .all(|(route, requested)| route[..3] == requested[..3])
+    {
+        return Err(unavailable());
+    }
+    Ok(labels.len() as u32)
+}
+
+#[cfg(target_os = "linux")]
 /// Parses an RTM_GETROUTE reply into (egress ifindex, RTAX_MTU metric,
 /// encapsulation overhead in bytes).
-fn parse_route(bytes: &[u8]) -> io::Result<(u32, Option<u32>, u32)> {
+fn parse_route(
+    bytes: &[u8],
+    mpls: Option<&crate::mpls::MplsPath>,
+) -> io::Result<(u32, Option<u32>, u32)> {
     // 16-byte nlmsghdr plus at least the 4-byte error code of an NLMSG_ERROR.
     if bytes.len() < 20 {
         return Err(invalid_route());
@@ -542,10 +593,12 @@ fn parse_route(bytes: &[u8]) -> io::Result<(u32, Option<u32>, u32)> {
     if encap_type.is_some() && encap.is_none() {
         return Err(invalid_route());
     }
-    // Only LWTUNNEL_ENCAP_SEG6 (5) has a known overhead. Its payload holds
-    // SEG6_IPTUNNEL_SRH (1): a host-order i32 mode, then the SRH, whose Hdr Ext
-    // Len byte (offset 5 here) counts 8-byte units beyond the first 8 bytes.
-    let overhead = if let Some(encap) = encap {
+    let overhead = if let Some(path) = mpls {
+        mpls_overhead(encap_type, encap, path)?
+    } else if let Some(encap) = encap {
+        // LWTUNNEL_ENCAP_SEG6 (5) holds SEG6_IPTUNNEL_SRH (1), a host-order
+        // i32 mode followed by the SRH. Its Hdr Ext Len (offset 5 here)
+        // counts eight-byte units beyond the first eight bytes.
         if encap_type != Some(5) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -842,6 +895,7 @@ mod tests {
             egress_ifindex: None,
             tos: 184,
             source: None,
+            mpls: None,
             srh: None,
             dont_fragment: true,
         };
@@ -926,7 +980,7 @@ mod tests {
             oif,
             same_link: false,
         };
-        let request = route_request(&key(loopback));
+        let request = route_request(&key(loopback), None);
         let attrs = attributes(&request[28..]).unwrap();
         assert!(attrs.contains(&(4, &loopback.to_ne_bytes()[..])));
         let unbound = route_mtu(&key(0)).unwrap();
@@ -940,6 +994,7 @@ mod tests {
             egress_ifindex: None,
             tos: 0,
             source: None,
+            mpls: None,
             srh: None,
             dont_fragment: true,
         };
@@ -959,7 +1014,7 @@ mod tests {
             oif: 0,
             same_link: false,
         };
-        let request = route_request(&key);
+        let request = route_request(&key, None);
         assert_eq!(request[16..20], [10, 128, 128, 184]);
         let attrs = attributes(&request[28..]).unwrap();
         assert!(attrs.contains(&(4, &7u32.to_ne_bytes()[..])));
@@ -970,8 +1025,36 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn mpls_route_requires_marked_lookup_and_exact_imposition() {
+        let request = route_request(&key(1), Some(77));
+        assert!(attributes(&request[28..])
+            .unwrap()
+            .contains(&(16, &77u32.to_ne_bytes()[..])));
+        let path = crate::mpls::MplsPath {
+            mark: 77.try_into().unwrap(),
+            stack: crate::mpls::encode_stack(&[100, 200]).into(),
+        };
+        let mut encap = Vec::new();
+        // MPLS_IPTUNNEL_DST carries the labels with zeroed TTL bytes.
+        attr(&mut encap, 1, &[0, 6, 0x40, 0, 0, 12, 0x81, 0]);
+        assert!(mpls_overhead(Some(1), Some(&encap), &path).is_err());
+        attr(&mut encap, 2, &[255]);
+        assert_eq!(mpls_overhead(Some(1), Some(&encap), &path).unwrap(), 8);
+        assert!(mpls_overhead(None, None, &path).is_err());
+        assert!(mpls_overhead(Some(5), Some(&encap), &path).is_err());
+        for i in [6, 10, 16] {
+            encap[i] ^= 1;
+            assert!(mpls_overhead(Some(1), Some(&encap), &path).is_err());
+            encap[i] ^= 1;
+        }
+        attr(&mut encap, 2, &[255]);
+        assert!(mpls_overhead(Some(1), Some(&encap), &path).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn route_response_validates_metrics_encapsulation_and_framing() {
-        let mut response = route_request(&key(1));
+        let mut response = route_request(&key(1), None);
         response.truncate(28);
         response[4..6].copy_from_slice(&24u16.to_ne_bytes());
         attr(&mut response, 4, &2u32.to_ne_bytes());
@@ -983,7 +1066,7 @@ mod tests {
             response[..4].copy_from_slice(&len.to_ne_bytes());
         }
         finish(&mut response);
-        assert_eq!(parse_route(&response).unwrap(), (2, Some(1280), 0));
+        assert_eq!(parse_route(&response, None).unwrap(), (2, Some(1280), 0));
         let mut srh = 1u32.to_ne_bytes().to_vec();
         srh.extend(crate::srv6::build_srh(&["2001:db8::1".parse().unwrap()]).unwrap());
         let mut encap = Vec::new();
@@ -991,13 +1074,13 @@ mod tests {
         attr(&mut response, 21, &5u16.to_ne_bytes());
         attr(&mut response, 22, &encap);
         finish(&mut response);
-        assert_eq!(parse_route(&response).unwrap(), (2, Some(1280), 64));
+        assert_eq!(parse_route(&response, None).unwrap(), (2, Some(1280), 64));
         for len in 0..response.len() {
-            assert!(parse_route(&response[..len]).is_err());
+            assert!(parse_route(&response[..len], None).is_err());
         }
         let offset = response.len() - encap.len() - 8;
         response[offset] = 255;
-        assert!(parse_route(&response).is_err());
+        assert!(parse_route(&response, None).is_err());
     }
 
     #[cfg(target_os = "linux")]
@@ -1029,6 +1112,7 @@ mod tests {
             egress_ifindex: None,
             tos: 0,
             source: Some("2001:db8::2".parse().unwrap()),
+            mpls: None,
             srh: crate::srv6::build_srh(&[
                 "2001:db8::1".parse().unwrap(),
                 "2001:db8::9".parse().unwrap(),
@@ -1057,6 +1141,7 @@ mod tests {
             egress_ifindex: None,
             tos: 0,
             source: None,
+            mpls: None,
             srh: None,
             dont_fragment: true,
         };

@@ -247,14 +247,14 @@ pub(super) fn send_datagram(
     msg.msg_iov = std::ptr::addr_of_mut!(iov);
     msg.msg_iovlen = 1;
     #[cfg(target_os = "linux")]
-    // TOS plus one PKTINFO fit well within the 16-word buffer; usize elements
+    // TOS, PKTINFO and SO_MARK fit in the 16-word buffer. usize elements
     // give cmsghdr alignment without a heap allocation per send.
     let mut control = ControlBuffer::default();
     #[cfg(target_os = "linux")]
     {
         // This socket has one send owner. Restore normal PMTU policy for
         // ordinary STAMP replies after a size-controlled send on the same fd.
-        let discover: libc::c_int = if options.dont_fragment {
+        let discover: libc::c_int = if options.requires_mtu() {
             libc::IP_PMTUDISC_DO
         } else {
             libc::IP_PMTUDISC_WANT
@@ -288,6 +288,14 @@ pub(super) fn send_datagram(
             }
         })
         .map_err(local_send_error)?;
+        // A per-message mark cannot leak to subsequent replies on this socket.
+        if let Some(path) = &options.mpls {
+            control.append(
+                libc::SOL_SOCKET,
+                libc::SO_MARK,
+                &path.mark.get().to_ne_bytes(),
+            );
+        }
         // IP_TOS / IPV6_TCLASS ancillary data is a host-order c_int holding
         // the whole TOS / Traffic Class byte (DSCP and ECN).
         if options.apply_tos {

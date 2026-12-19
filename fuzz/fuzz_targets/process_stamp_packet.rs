@@ -76,6 +76,7 @@ fuzz_target!(|data: &[u8]| {
         rx_method: TimestampMethod::SwLocal,
         last_reflection_method: TimestampMethod::SwLocal,
         return_path_allow_alternate: true,
+        mpls_policy: None,
         reflector_member_link_id: Some(1),
         reflect_fixed_header: true,
         reflect_ipv6_ext_header: true,

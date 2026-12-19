@@ -76,6 +76,7 @@ fn make_ctx<'a>(hmac_key: Option<&'a HmacKey>) -> ProcessingContext<'a> {
         local_macs: &[],
         sender_port: 12345,
         return_path_allow_alternate: false,
+        mpls_policy: None,
         reflector_member_link_id: None,
         reflect_fixed_header: true,
         reflect_ipv6_ext_header: true,
@@ -174,6 +175,43 @@ fn bench_unauth_one_tlv(c: &mut Criterion) {
             );
         });
     });
+}
+
+// Include parsing and reply assembly, but exclude netlink and sendmsg.
+fn bench_mpls(c: &mut Criterion) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    use stamp_suite::mpls::MplsPolicy;
+    use stamp_suite::tlv::{ReturnPathAction, ReturnPathTlv};
+
+    let peer = SocketAddr::from(([192, 0, 2, 1], 12345));
+    let policy = MplsPolicy::parse(&["192.0.2.1=77:100/200".into()]).unwrap();
+    let mut ctx = make_ctx(None);
+    ctx.packet_addr_info.as_mut().unwrap().src_addr = peer.ip();
+    ctx.mpls_policy = Some(&policy);
+    for (name, labels, accepted) in [
+        ("mpls/accepted", [100, 200], true),
+        ("mpls/reversed", [200, 100], false),
+    ] {
+        let mut packet = build_unauth_base();
+        packet.extend(
+            ReturnPathTlv::with_sr_mpls_labels(&labels)
+                .to_raw()
+                .to_bytes(),
+        );
+        let reply = process_stamp_packet(&packet, peer, 64, false, &ctx).unwrap();
+        assert_eq!(
+            matches!(
+                reply.return_path_action,
+                ReturnPathAction::MplsForward { .. }
+            ),
+            accepted
+        );
+        c.bench_function(name, |b| {
+            b.iter(|| process_stamp_packet(black_box(&packet), peer, 64, false, black_box(&ctx)));
+        });
+    }
 }
 
 fn bench_unauth_full_chain(c: &mut Criterion) {
@@ -357,6 +395,7 @@ criterion_group!(
     bench_unauth_no_tlvs,
     bench_unauth_one_tlv,
     bench_unauth_full_chain,
+    bench_mpls,
     bench_key_lookup,
     bench_rotation,
     bench_auth_no_tlvs,

@@ -66,6 +66,7 @@ mod tests {
                 apply_tos: true,
                 source: None,
                 egress_ifindex: None,
+                mpls: None,
                 srh: None,
                 dont_fragment: true,
             };

@@ -83,6 +83,7 @@ fn windows_reflector_mtu_shapes_native_datagrams_and_restores_policy() {
                     apply_tos: false,
                     source: None,
                     egress_ifindex: None,
+                    mpls: None,
                     srh: None,
                     dont_fragment: true,
                 };

@@ -641,7 +641,7 @@ The portable sender case is part of the required Windows runtime gate and
 passes with that feature set locally. Small macOS and Windows target harnesses
 compile the same test source with the real default libraries. Reflector wire
 evidence is nix software loopback. It does not cover pnet capture, physical
-interfaces or SR transit, and the SR-MPLS forwarding exclusion still applies.
+interfaces or SR transit. Later [SR-MPLS captures](../testing-netns.md#reading-the-mpls-captures) cover forwarding separately.
 Protocol and runtime behavior did not change in this review.
 
 ## Return Path child validation and flag repair

@@ -39,6 +39,7 @@ pub(crate) struct ReflectorSettings {
     pub local_addresses: Vec<std::net::IpAddr>,
     pub local_macs: Vec<[u8; 6]>,
     pub return_path_allow_alternate: bool,
+    pub mpls_policy: crate::mpls::MplsPolicy,
     pub reflector_member_link_id: Option<u16>,
     /// The backend can send SRv6 return paths (RFC 9503 §4).
     pub srv6: bool,
@@ -142,6 +143,7 @@ impl ReflectorSettings {
             // RFC 10052 §3.1.1 L2 Address Groups match any local interface.
             local_macs: build_local_macs(),
             return_path_allow_alternate: conf.return_path_allow_alternate,
+            mpls_policy: conf.mpls_policy().map_err(crate::StartupError::config)?,
             reflector_member_link_id: conf.reflector_member_link_id,
             srv6,
         })
@@ -309,6 +311,7 @@ impl<'a> ProcessingContext<'a> {
             local_macs: &settings.local_macs,
             sender_port: packet.src.port(),
             return_path_allow_alternate: settings.return_path_allow_alternate,
+            mpls_policy: Some(&settings.mpls_policy),
             reflector_member_link_id: settings.reflector_member_link_id,
             reflect_fixed_header: settings
                 .reflect_fixed_header_from

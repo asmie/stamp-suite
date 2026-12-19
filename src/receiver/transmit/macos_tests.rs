@@ -75,6 +75,7 @@ fn macos_ipv6_reflector_shapes_datagrams_and_restores_independent_policies() {
                 apply_tos: false,
                 source: None,
                 egress_ifindex: None,
+                mpls: None,
                 srh: None,
                 dont_fragment: true,
             };
@@ -215,6 +216,7 @@ fn macos_datagram_sender_grows_a_small_buffer_for_large_replies() {
             apply_tos: false,
             source: None,
             egress_ifindex: None,
+            mpls: None,
             srh: None,
             dont_fragment: false,
         };

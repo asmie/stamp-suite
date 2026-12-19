@@ -25,6 +25,10 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Added
 
+- Linux reflectors can use [SR-MPLS return paths](doc/usage.md#sr-mpls-return-paths)
+  for IPv4 and IPv6. Each `--sr-mpls-route` authorizes one destination and
+  stack on a preconfigured route. Forwarding is off by default.
+
 - Use `--ber-provisioned-pattern HEX` on both endpoints to measure BER
   without sending the pattern in Type 13. Provisioned reflector sessions
   can override the shared pattern with a `,ber=HEX` suffix.

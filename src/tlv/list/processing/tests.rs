@@ -876,6 +876,40 @@ fn test_process_return_path_address_and_srv6_combined() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn mpls_policy_matches_only_the_effective_destination_and_exact_stack() {
+    let policy = crate::mpls::MplsPolicy::parse(&["192.0.2.1=77:100/200".into()]).unwrap();
+    let allowed = "192.0.2.1".parse().unwrap();
+    let other = "192.0.2.2".parse().unwrap();
+    let check = |source, alternate, opt_in, stack: &[u32], flip: Option<(usize, u8)>| {
+        let mut rp = ReturnPathTlv::with_sr_mpls_labels(stack);
+        if let Some((i, mask)) = flip {
+            rp.sub_tlvs[0].value[i] ^= mask;
+        }
+        if let Some(ip) = alternate {
+            rp.add_return_address(ip);
+        }
+        let mut list = list_with_cleared(rp.to_raw());
+        let action = list.process_return_path_with_policy(862, opt_in, None, source, Some(&policy));
+        let forwarded = matches!(action, ReturnPathAction::MplsForward { .. });
+        assert_eq!(list.non_hmac_tlvs()[0].is_unrecognized(), !forwarded);
+        forwarded
+    };
+    let stack = &[100, 200];
+    assert!(check(Some(allowed), None, false, stack, None));
+    assert!(check(Some(other), Some(allowed), true, stack, None));
+    assert!(!check(Some(other), Some(allowed), false, stack, None));
+    assert!(!check(Some(allowed), Some(other), true, stack, None));
+    assert!(!check(None, None, true, stack, None));
+    assert!(!check(Some(allowed), None, false, &[200, 100], None));
+    assert!(!check(Some(allowed), None, false, &[100; 9], None));
+    for bit in [(2, 1), (6, 1), (2, 2), (7, 1)] {
+        // early/missing S, TC, TTL
+        assert!(!check(Some(allowed), None, false, stack, Some(bit)));
+    }
+}
+
 #[test]
 fn test_process_return_path_first_segment_list_wins() {
     // RFC 9503 §4.1.3: SR-MPLS first means the SRv6 list is ignored.

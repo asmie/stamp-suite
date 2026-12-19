@@ -723,6 +723,7 @@ pub(super) fn test_ctx(received_dscp: u8, received_ecn: u8) -> ProcessingContext
         local_macs: &[],
         sender_port: 0,
         return_path_allow_alternate: false,
+        mpls_policy: None,
         reflector_member_link_id: None,
         reflect_fixed_header: true,
         reflect_ipv6_ext_header: true,

@@ -1,5 +1,5 @@
 //! Linux namespace wire tests: TOS/ECN, TTL/Hop Limit, IPv6 headers,
-//! SRv6, Address Group filtering and Type-12 pacing. Tests cite their
+//! SRv6, SR-MPLS, Address Group filtering and Type-12 pacing. Tests cite their
 //! RFC/draft conformance clauses; see `doc/testing-netns.md`.
 //!
 //! # Running

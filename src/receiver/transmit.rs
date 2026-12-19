@@ -53,7 +53,15 @@ pub(super) struct SendOptions {
     /// Egress interface for RFC 9503 same-link replies (Linux only).
     pub egress_ifindex: Option<u32>,
     pub srh: Option<Arc<[u8]>>,
+    pub mpls: Option<crate::mpls::MplsPath>,
     pub dont_fragment: bool,
+}
+
+impl SendOptions {
+    /// Marked sends always validate the route and include the label overhead.
+    fn requires_mtu(&self) -> bool {
+        self.dont_fragment || self.mpls.is_some()
+    }
 }
 
 /// Request-owned transport policy, prepared only when the first copy is eligible.
@@ -88,6 +96,10 @@ impl TransportPlan {
                 _ => None,
             },
             srh: None,
+            mpls: match &response.return_path_action {
+                ReturnPathAction::MplsForward { path, .. } => Some(path.clone()),
+                _ => None,
+            },
             dont_fragment: response.reflected_control.is_some()
                 || has_reflected_headers(&response.data, base)
                 || (has_ber(&response.data, base) && ber_route_mtu_supported(target.ip())),
@@ -340,7 +352,7 @@ impl Transmission {
                 tlv_conformance.insert(crate::tlv::TlvConformanceReason::CosMarkingUnavailable);
             }
             let (target, options) = (attempt.target, &attempt.options);
-            let budget = if options.dont_fragment {
+            let budget = if options.requires_mtu() {
                 payload_cap(target, options, attempt.mtu_refreshed)
             } else if cfg!(target_os = "linux")
                 && target.is_ipv6()
@@ -462,7 +474,7 @@ impl Transmission {
                     self.remaining -= 1;
                     return Ok(sequence);
                 }
-                Err(e) if attempt.options.dont_fragment && is_message_too_large(&e) => {
+                Err(e) if options.requires_mtu() && is_message_too_large(&e) => {
                     // MTU races must not strip SRH, source pinning or CoS. A
                     // fresh route query and re-shape gets one bounded retry.
                     if attempt.mtu_refreshed {
@@ -587,7 +599,7 @@ impl Attempt {
     }
 
     /// Drop the next routing request the failed send depended on, in RFC 9503
-    /// §4 order: the arrival-link pin, the SRH, source pinning, and finally
+    /// §4 order: the arrival-link pin, the segment list, source pinning, and finally
     /// the alternate destination in favour of the sender. Returns false when
     /// nothing is left to drop.
     fn fall_back_route(
@@ -599,7 +611,10 @@ impl Attempt {
         cos_policy: bool,
     ) -> bool {
         self.mtu_refreshed = false;
-        if self.options.egress_ifindex.take().is_some() || self.options.srh.take().is_some() {
+        if self.options.egress_ifindex.take().is_some()
+            || self.options.srh.take().is_some()
+            || self.options.mpls.take().is_some()
+        {
             // The arrival link or segment list cannot carry the reply.
             super::set_return_path_u_flag_in_response(data, base);
         } else if self.options.source.take().is_some() {

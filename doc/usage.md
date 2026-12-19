@@ -93,6 +93,7 @@ unknown or misspelled keys. Common value types:
 | `tlv_mode` | enum | `"echo"` or `"ignore"` |
 | `output_format` | enum | `"text"`, `"json"`, or `"csv"` |
 | `return_sr_mpls_labels` | integer array | `[100, 200, 300]` |
+| `sr_mpls_route` | string array (Linux reflector) | `["192.0.2.10=77:100/200"]` |
 | `return_srv6_sids` | string array (IPv6) | `["2001:db8::1", "2001:db8::2"]` |
 | `hmac_key_file` | string (path) | `"/etc/stamp/hmac.key"` |
 
@@ -881,8 +882,8 @@ itself is. The payload
 budget is the smaller of the route MTU and the egress interface MTU, minus the
 IP and UDP headers and any Segment Routing Header. A plain 1500-byte link
 allows 1472 STAMP bytes over IPv4 or 1452 over IPv6. Tunnel MTUs account for
-their outer headers, and the overhead of supported SRv6 route encapsulation is
-subtracted too. If a route uses an encapsulation the reflector does not know,
+their outer headers, and the reflector also subtracts supported SRv6 route
+encapsulation or four bytes per imposed MPLS label. If a route uses an encapsulation the reflector does not know,
 it rejects the route rather than assume the encapsulation adds nothing.
 
 Replies are sent with fragmentation disabled. To fit the budget, the reflector
@@ -1293,6 +1294,49 @@ capture where the packets carry complete checksums, not before checksum
 offload fills them in. Zero-checksum mode is not supported. See the
 [ext-hdr conformance matrix](conformance/draft-stamp-ext-hdr.md) for the
 clause-by-clause status.
+
+### SR-MPLS return paths
+
+On Linux, use `--sr-mpls-route IP=MARK:LABEL[/LABEL...]` once for each
+allowed destination and stack. The destination is the sender's IP unless
+the request includes a Return Address. That address needs its own rule
+and `--return-path-allow-alternate`. The latter also enables ordinary
+Return Address requests. Use this only with trusted senders and restrict
+access to the reflector. Enable HMAC authentication and TLV verification.
+
+The mark is a nonzero decimal 32-bit value. Use one to eight labels in
+forwarding order, each from 16 through 1048575. The sender sets TC to zero,
+the bottom bit on the last entry only and TTL to 255, following the
+[stack entry layout](https://www.rfc-editor.org/rfc/rfc3032.html#section-2).
+These are the only values the reflector accepts for those fields.
+
+Provision the [Linux route](https://man7.org/linux/man-pages/man8/ip-route.8.html)
+and forwarding rules separately. In this example the sender is `192.0.2.10`,
+the first router is reachable on `edge` and table 101 is reserved for mark 77.
+The routers must already handle labels 100 and 200 in that order.
+
+```sh
+ip route replace 192.0.2.10/32 encap mpls 100/200 ttl 255 via 172.16.1.1 dev edge table 101
+ip rule add fwmark 77 table 101
+ip route get 192.0.2.10 mark 77
+```
+
+Add `--sr-mpls-route 192.0.2.10=77:100/200` to the reflector and
+`--return-sr-mpls-labels 100,200` to the sender. For IPv6, use an IPv6
+destination and next hop and install the rule with `ip -6 rule`. The kernel
+needs MPLS routing and IP encapsulation. The reflector needs permission to
+[mark individual datagrams](https://github.com/torvalds/linux/blob/master/net/core/sock.c)
+with `CAP_NET_RAW` or `CAP_NET_ADMIN`. The shipped systemd unit limits
+capabilities to `CAP_NET_BIND_SERVICE`, so its default settings cannot
+mark packets.
+
+The reflector never installs routes. An unauthorized stack sets U on the
+Return Path and the reply goes to the sender. If the marked route disappears
+or disagrees with the configured stack or TTL, the reflector sets U and
+tries ordinary routing to the approved destination. A route can change
+between lookup and send. Keep the marked tables stable and avoid rules that
+rewrite the mark. [Scenario 3d](testing-netns.md#reading-the-mpls-captures)
+shows how to verify the stack and final delivery.
 
 ### SRv6 return-path verification
 

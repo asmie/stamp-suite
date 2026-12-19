@@ -594,7 +594,7 @@ reject a session or it is being retired.
 | 7 | Follow-Up Telemetry | Previous stateful reflection timestamp |
 | 8 | HMAC | TLV integrity; only Extra Padding may follow |
 | 9 | Destination Node Address | Local address matching and Linux source pinning |
-| 10 | Return Path | Suppression, opt-in alternate address or SRv6; SR-MPLS unsupported |
+| 10 | Return Path | Suppression, Same Link, opt-in alternate address, SRv6 or provisioned SR-MPLS |
 | 11 | Micro-session ID | Numeric validation; no physical LAG member association |
 | 12 | Reflected Test Packet Control | Opt-in asymmetric replies and address group filters |
 | 13, 14 | Reflected IPv6 extension and fixed header data | pnet reflects both, nix on Linux reflects Type 13 and sets C on Type 14 |
@@ -699,7 +699,12 @@ the source. This is separate from session admission.
   the requested SIDs, reserves the last segment slot for the UDP destination,
   and clears the SRH again before ordinary replies. Paths that cannot do this,
   including pnet, fall back with U set.
-- SR-MPLS label stack forwarding is unsupported and gets U set.
+- Linux SR-MPLS policy indexes each destination by the exact encoded stack.
+  The lookup borrows up to 32 bytes from the request. Burst copies share the
+  configured stack. Each attempt bypasses the route cache and checks the
+  marked route's MPLS encapsulation and TTL through netlink. Only that
+  datagram gets the `SO_MARK` control message. A missing or mismatched
+  route triggers U and unmarked fallback. See [SR-MPLS setup](usage.md#sr-mpls-return-paths).
 - A failed local socket setting (fragmentation policy, send buffer) or an
   unreadable route-table reply is not a return-path failure. The reply is
   dropped, without U and without retargeting it to the sender.

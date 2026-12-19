@@ -414,6 +414,7 @@ cargo bench --locked --bench reflector_hotpath
 cargo bench --locked --bench reflector_hotpath -- unauth_full_chain
 cargo bench --locked --bench reflector_hotpath -- key_lookup
 cargo bench --locked --bench reflector_hotpath -- rotation/
+cargo bench --locked --bench reflector_hotpath -- mpls/
 cargo test --locked --example live_udp_bench
 ```
 
@@ -423,6 +424,11 @@ predict end-to-end UDP packets per second. The example's unit tests check reply
 validation and the loss, duplicate and reordering accounting without needing
 sockets. Linux CI runs these accounting tests but does not enforce throughput
 thresholds on shared runners.
+
+On Linux, `mpls/` measures parsing and reply assembly for a provisioned
+two-label stack and a request with the labels reversed. Setup checks the
+forwarding decision before timing. The measurements exclude policy setup,
+kernel route validation and packet transmission.
 
 The `key_lookup` group measures borrowing an atomic snapshot and resolving
 key candidates with 1,024 dedicated SSIDs and a default. It covers fallback,

@@ -2,9 +2,9 @@
 
 `tests/netns_conformance.rs` starts real reflectors and senders in Linux
 network namespaces joined by veth links, and records the traffic with tcpdump.
-It covers CoS marking, TTL/Hop Limit, SRv6, header reflection, Address Groups,
+It covers CoS marking, TTL/Hop Limit, SRv6, SR-MPLS, header reflection, Address Groups,
 BER and Type 12 bursts. Most scenarios use two namespaces. The routed tests
-add a third one as a transit router. Every scenario is `#[ignore]`d, so
+add one or two transit routers. Every scenario is `#[ignore]`d, so
 ordinary Cargo runs skip them. Other tests that need namespaces or capabilities
 are listed in [tests/README.md](../tests/README.md#tests-that-need-privileges-or-namespaces).
 
@@ -22,12 +22,12 @@ privileges. Build the pnet reflector first (see
 
 ```sh
 cargo test --locked --test netns_conformance --no-run --message-format=json > /tmp/netns-artifacts.json
-python3 scripts/run_privileged_test.py /tmp/netns-artifacts.json netns_conformance 12 \
+python3 scripts/run_privileged_test.py /tmp/netns-artifacts.json netns_conformance 13 \
   sudo env STAMP_NETNS_TESTS=1 STAMP_NETNS_PNET_BIN="$PWD/target/pnet/debug/stamp-suite"
 ```
 
 `scripts/run_privileged_test.py` picks exactly one test executable from the
-Cargo JSON and checks that it lists the expected number of ignored tests (12
+Cargo JSON and checks that it lists the expected number of ignored tests (13
 here). It sets `STAMP_REQUIRE_PRIVILEGED=1` after the prefix command and runs
 the tests serially with their output shown. The count check stops a build with
 the wrong features from passing with an empty suite. Effective root can be
@@ -81,6 +81,7 @@ Extra prerequisites per scenario:
 | Scenario | Extra prerequisite |
 | --- | --- |
 | 3 and 3b, SRv6 return path | `net.ipv6.conf.all.seg6_enabled` not 0 (kernel SRv6 support) |
+| 3d, SR-MPLS return path | Linux MPLS routing and IP encapsulation. Load `mpls_router` and `mpls_iptunnel` on the host before entering a user namespace. |
 | 4b, pnet header capture | `STAMP_NETNS_PNET_BIN` set to a reflector built with `ttl-pnet` |
 
 Set `STAMP_NETNS_CAPTURE_DIR` to a directory to keep each completed pcap (see
@@ -95,6 +96,7 @@ Set `STAMP_NETNS_CAPTURE_DIR` to a directory to keep each completed pcap (see
 | 3 | `scenario_3_srv6_return_path` | RFC 9503 §4 and RFC 8754 through a transit router. Real SRH forwarding is required; a fallback fails the test. Covers SID-only and explicit final-SID requests, open and authenticated modes, HMACs computed by the test itself, CoS, Segments Left 1 to 0 and Hop Limit 255 to 254. Ordinary replies interleaved on the same reflector must carry no SRH. |
 | 3b | `scenario_3b_routed_return_path` | IPv4 and IPv6 source selection on a wildcard reflector, Same Link, No Reply, ordinary routing and alternate delivery. Check the MTU decrease and recovery with and without an SRH. |
 | 3c | `scenario_3c_return_path_fallback` | Require U for a denied address, a withdrawn route, an IPv6 egress mismatch and disabled SRv6. Check the destination and signatures after fallback and successful alternate delivery after route restoration. |
+| 3d | `scenario_3d_mpls_return_path` | RFC 9503 §4.1.3.1 through two MPLS routers. Verify the label stack at each link, alternate delivery, MTU and fallback. |
 | 4a | `scenario_4a_ext_hdr_nix_ancillary` | draft-ietf-ippm-stamp-ext-hdr-26 §4.2: the nix backend reads the sender's Destination Options header from ancillary data and returns it in the Type 13 value with C clear (checked from offset 8). |
 | 4b | `scenario_4b_ext_hdr_pnet_capture` | draft-ietf-ippm-stamp-ext-hdr-26 §4.1 and §4.2: the pnet backend captures an injected 16-byte Destination Options header and returns it in the Type 13 value with C clear (checked from offset 8). |
 | 5 | `scenario_5_address_group_filters` | RFC 10052 §3.1.1 and §3.1.2: a matching L2 (own MAC) or L3 (own prefix) Address Group gets a reply; a non-matching one drops the packet. |
@@ -131,6 +133,29 @@ Same Link. This case and the address refusals must reach the original sender
 with U. When only SRv6 is disabled, the permitted alternate address still
 receives the reply with U and no SRH. Both scenarios run in open and
 authenticated modes and check the final signatures independently.
+
+### Reading the MPLS captures
+
+Scenario 3d uses four namespaces. When `STAMP_NETNS_PNET_BIN` is set, the
+test repeats the same cases with the pnet reflector. Each log line lists
+four captures for one binary, IP family and authentication mode in this order.
+
+1. The direct link carries ten probes and the ordinary replies. Sequence 2
+   checks that a successful marked send left no mark on the socket. Sequences
+   4, 5, 6 and 10 cover an unknown stack, a partial entry, a reversed kernel
+   stack and route withdrawal. All four replies carry U. The partial entry
+   also sets M on the parent and child.
+2. The reflector's `edge` link carries sequences 1, 3, 7 and 9 with label 100
+   above 200 (IPv4) or 201 (IPv6). Sequence 3 targets a second sender address.
+3. The link between routers carries the same UDP payload and only the bottom
+   label. Its TTL remains 255 after the outer label is popped.
+4. The sender's `edge` link carries the delivered IP packet without labels.
+
+Sequence 7 requests 1500 bytes. The IP packet and both labels together must
+fill the reduced 1280-byte MTU. Sequence 8 has an opaque TLV that cannot fit.
+No link may show a reply for it. Sequence 9 confirms continued forwarding.
+The test compares every delivered payload with the captures and independently
+checks both HMACs on authenticated extended replies.
 
 ## Building the pnet reflector for scenario 4b
 

@@ -319,6 +319,8 @@ pub struct ProcessingContext<'a> {
     /// reflector echoes the TLV with the U-flag and replies to the packet
     /// source, preventing third-party traffic redirection / reflection.
     pub return_path_allow_alternate: bool,
+    /// Exact SR-MPLS destinations and label stacks enabled by the operator.
+    pub mpls_policy: Option<&'a crate::mpls::MplsPolicy>,
     /// Reflector member link ID for Micro-session ID TLV (RFC 9534 §3.2).
     pub reflector_member_link_id: Option<u16>,
     /// Local reflection policy for this source; denied requests return C without copying.
@@ -893,10 +895,13 @@ fn apply_semantic_tlv_processing(
     // Process Return Path TLV (RFC 9503 §4). Mutable: the
     // RFC 10052 §4.3 conflict rule below may
     // override a no-reply request.
-    let mut return_path_action = tlvs.process_return_path(
+    let source = ctx.packet_addr_info.as_ref().map(|info| info.src_addr);
+    let mut return_path_action = tlvs.process_return_path_with_policy(
         ctx.sender_port,
         ctx.return_path_allow_alternate,
         ctx.ingress_ifindex,
+        source,
+        ctx.mpls_policy,
     );
 
     // Extract CoS request (DSCP1/ECN1) for outgoing IP_TOS.
@@ -904,7 +909,6 @@ fn apply_semantic_tlv_processing(
 
     // Resolve both destinations now; a routing fallback must not reuse the
     // alternate address's admission policy. SRv6's UDP destination also counts.
-    let source = ctx.packet_addr_info.as_ref().map(|info| info.src_addr);
     let destination = return_path_action
         .alternate_destination()
         .map(|addr| addr.ip())

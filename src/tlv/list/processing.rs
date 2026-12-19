@@ -485,6 +485,23 @@ impl TlvList {
         allow_alternate: bool,
         ingress_ifindex: Option<u32>,
     ) -> ReturnPathAction {
+        self.process_return_path_with_policy(
+            sender_port,
+            allow_alternate,
+            ingress_ifindex,
+            None,
+            None,
+        )
+    }
+
+    pub(crate) fn process_return_path_with_policy(
+        &mut self,
+        sender_port: u16,
+        allow_alternate: bool,
+        ingress_ifindex: Option<u32>,
+        source: Option<std::net::IpAddr>,
+        policy: Option<&crate::mpls::MplsPolicy>,
+    ) -> ReturnPathAction {
         // Find before filtering. A skipped first path cannot delegate to
         // another occurrence, even if a duplicate looks usable.
         let Some(raw) = self
@@ -506,7 +523,13 @@ impl TlvList {
                 return ReturnPathAction::Normal;
             }
         };
-        let action = request.decide(sender_port, allow_alternate, ingress_ifindex);
+        let action = request.decide(
+            sender_port,
+            allow_alternate,
+            ingress_ifindex,
+            source,
+            policy,
+        );
         // An understood child can still request a path that policy denies.
         // Later transport failures set parent U before final signing.
         if matches!(

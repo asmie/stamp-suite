@@ -29,11 +29,12 @@ pub const BIN: &str = env!("CARGO_BIN_EXE_stamp-suite");
 pub const ENABLE_ENV: &str = "STAMP_NETNS_TESTS";
 
 /// Optional path to a reflector binary built with the `ttl-pnet` feature, used
-/// by scenario 4b (real extension-header capture). Absent ⇒ 4b skips cleanly.
+/// for a second pass in scenario 3d and required by scenario 4b.
 pub const PNET_BIN_ENV: &str = "STAMP_NETNS_PNET_BIN";
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
+mod mpls;
 #[path = "../privileged/mod.rs"]
 mod privileged;
 mod return_path;
@@ -595,7 +596,7 @@ impl NetnsFixture {
                 "root",
                 "-w",
                 &path_s,
-                "ip or ip6",
+                "ip or ip6 or ether proto 0x8847",
             ])
             .stdout(Stdio::null())
             // A file keeps readiness and failure diagnostics without risking
@@ -776,6 +777,8 @@ pub struct CapturedPacket {
     pub ttl: u8,
     pub src_port: u16,
     pub dst_port: u16,
+    /// Top label first, including TC, bottom bit and TTL.
+    pub labels: Vec<u32>,
     pub source: IpAddr,
     pub destination: IpAddr,
     /// IPv6 extension headers in order, each `(header_type, raw_on_wire_bytes)`
@@ -860,6 +863,25 @@ fn decode_frame(
     match ethertype {
         0x0800 => decode_ipv4(ip, ts_ns),
         0x86DD => decode_ipv6(ip, ts_ns),
+        0x8847 => {
+            let mut labels = Vec::new();
+            let mut rest = *ip;
+            loop {
+                let entry = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?);
+                labels.push(entry);
+                rest = &rest[4..];
+                if entry & 0x100 != 0 {
+                    break;
+                }
+            }
+            let mut packet = match rest.first()? >> 4 {
+                4 => decode_ipv4(rest, ts_ns)?,
+                6 => decode_ipv6(rest, ts_ns)?,
+                _ => return None,
+            };
+            packet.labels = labels;
+            Some(packet)
+        }
         _ => None,
     }
 }
@@ -882,6 +904,7 @@ fn decode_ipv4(ip: &[u8], ts_ns: u128) -> Option<CapturedPacket> {
     Some(CapturedPacket {
         ts_ns,
         is_v6: false,
+        labels: Vec::new(),
         source: IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&ip[12..16]).ok()?)),
         destination: IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&ip[16..20]).ok()?)),
         tos,
@@ -945,6 +968,7 @@ fn decode_ipv6(ip: &[u8], ts_ns: u128) -> Option<CapturedPacket> {
     Some(CapturedPacket {
         ts_ns,
         is_v6: true,
+        labels: Vec::new(),
         source: IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&ip[8..24]).ok()?)),
         destination: IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&ip[24..40]).ok()?)),
         tos: tclass,

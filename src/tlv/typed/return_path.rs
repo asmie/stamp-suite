@@ -32,7 +32,7 @@ struct Inspection {
 }
 
 pub(in crate::tlv) enum RequestedSegments<'a> {
-    Mpls,
+    Mpls(&'a [u8]),
     Srv6(&'a [u8]),
 }
 
@@ -53,6 +53,8 @@ impl ReturnPathRequest<'_> {
         sender_port: u16,
         allow_alternate: bool,
         ingress_ifindex: Option<u32>,
+        source: Option<IpAddr>,
+        policy: Option<&crate::mpls::MplsPolicy>,
     ) -> ReturnPathAction {
         use ReturnPathAction as Action;
         match self {
@@ -70,7 +72,14 @@ impl ReturnPathRequest<'_> {
                         sids: decode_sids(bytes),
                         destination,
                     },
-                    Some(RequestedSegments::Mpls) => Action::UnsupportedSr,
+                    Some(RequestedSegments::Mpls(bytes)) => {
+                        let path =
+                            policy.and_then(|rules| rules.select(address.or(source)?, bytes));
+                        path.map_or(Action::UnsupportedSr, |path| Action::MplsForward {
+                            path,
+                            destination,
+                        })
+                    }
                     None => destination.map_or(Action::Normal, Action::AlternateAddress),
                 }
             }
@@ -261,7 +270,7 @@ impl ReturnPathTlv {
                 .and_then(|span| decode_address(&value[span.value()])),
             segments: selected.segments.map(|span| {
                 if value[span.start + 1] == ReturnPathSubType::SrMplsLabelStack.to_byte() {
-                    RequestedSegments::Mpls
+                    RequestedSegments::Mpls(&value[span.value()])
                 } else {
                     RequestedSegments::Srv6(&value[span.value()])
                 }
@@ -314,13 +323,7 @@ impl ReturnPathTlv {
     /// on the last entry only.
     #[must_use]
     pub fn with_sr_mpls_labels(labels: &[u32]) -> Self {
-        let mut value = Vec::with_capacity(labels.len() * 4);
-        let last = labels.len().saturating_sub(1);
-        for (i, label) in labels.iter().enumerate() {
-            let s_bit: u32 = if i == last { 1 } else { 0 };
-            let lse = (label << 12) | (s_bit << 8) | 255; // TC=0, TTL=255
-            value.extend_from_slice(&lse.to_be_bytes());
-        }
+        let value = crate::mpls::encode_stack(labels);
         let sub = RawTlv::new(
             TlvType::Unknown(ReturnPathSubType::SrMplsLabelStack.to_byte()),
             value,
@@ -405,7 +408,7 @@ impl ReturnPathTlv {
 pub enum SegmentList {
     /// SRv6 SIDs in wire order (first hop first).
     Srv6(Vec<Ipv6Addr>),
-    /// An SR-MPLS label stack; not forwarded by this implementation.
+    /// An SR-MPLS label stack. Forwarding requires a provisioned route.
     SrMpls,
     /// An empty list or a partial SR-MPLS entry or SRv6 SID.
     Invalid,
@@ -468,7 +471,12 @@ pub enum ReturnPathAction {
         sids: Vec<Ipv6Addr>,
         destination: Option<SocketAddr>,
     },
-    /// SR forwarding requested but unsupported (e.g. SR-MPLS): echo with the
+    /// Exact provisioned SR-MPLS path. The kernel route is checked at send time.
+    MplsForward {
+        path: crate::mpls::MplsPath,
+        destination: Option<SocketAddr>,
+    },
+    /// SR forwarding requested but unsupported: echo with the
     /// U-flag set and reply normally.
     UnsupportedSr,
 }
@@ -479,7 +487,9 @@ impl ReturnPathAction {
     pub(crate) fn alternate_destination(&self) -> Option<SocketAddr> {
         match self {
             Self::AlternateAddress(addr) => Some(*addr),
-            Self::Srv6Forward { destination, .. } => *destination,
+            Self::MplsForward { destination, .. } | Self::Srv6Forward { destination, .. } => {
+                *destination
+            }
             _ => None,
         }
     }

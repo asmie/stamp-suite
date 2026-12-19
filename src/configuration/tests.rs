@@ -1567,6 +1567,71 @@ fn test_return_path_cc_conflicts_with_return_address() {
 }
 
 #[test]
+fn sr_mpls_routes_require_a_linux_reflector_and_unambiguous_rules() {
+    let rule = "192.0.2.1=12:16/1048575";
+    let mut conf = Configuration::parse_from(["test", "--sr-mpls-route", rule]);
+    assert!(conf.validate().is_err());
+    conf.is_reflector = true;
+    assert_eq!(conf.validate().is_ok(), cfg!(target_os = "linux"));
+    for bad in [
+        "192.0.2.1=13:16/1048575", // duplicate destination and stack
+        "192.0.2.1=0:100",
+        "192.0.2.1=4294967296:100",
+        "192.0.2.1=1:",
+        "192.0.2.1=1:100/",
+        "192.0.2.1=1:15",
+        "192.0.2.1=1:1048576",
+        "192.0.2.1=1:16/17/18/19/20/21/22/23/24",
+        "0.0.0.0=1:100",
+        "255.255.255.255=1:100",
+        "::ffff:192.0.2.1=1:100",
+        "ff02::1=1:100",
+        "fe80::1=1:100",
+        "::1=1:100",
+    ] {
+        assert!(
+            crate::mpls::MplsPolicy::parse(&[rule.into(), bad.into()]).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sr_mpls_routes_from_file_and_cli_have_identical_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stamp.toml");
+    let a = "2001:db8::1=1:16/17/18/19/20/21/22/23";
+    let b = "2001:db8::1=2:18";
+    std::fs::write(
+        &path,
+        format!(
+            r#"is_reflector = true
+sr_mpls_route = ["{a}", "{b}"]
+"#
+        ),
+    )
+    .unwrap();
+    let file = load_from_args(&["test", "--config", path.to_str().unwrap()]).unwrap();
+    let cli = load_from_args(&[
+        "test",
+        "--is-reflector",
+        "--sr-mpls-route",
+        a,
+        "--sr-mpls-route",
+        b,
+    ])
+    .unwrap();
+    assert_eq!(file.sr_mpls_route, cli.sr_mpls_route);
+    let policy = file.mpls_policy().unwrap();
+    let ip = "2001:db8::1".parse().unwrap();
+    for (stack, mark) in [(&[16, 17, 18, 19, 20, 21, 22, 23][..], 1), (&[18][..], 2)] {
+        let wire = crate::mpls::encode_stack(stack);
+        assert_eq!(policy.select(ip, &wire).unwrap().mark.get(), mark);
+    }
+}
+
+#[test]
 fn test_return_sr_mpls_labels_valid() {
     let args = vec!["test", "--return-sr-mpls-labels", "100,200,300"];
     let conf = Configuration::parse_from(args);

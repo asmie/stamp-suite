@@ -1022,6 +1022,16 @@ pub struct Configuration {
     #[clap(long, help_heading = "Return Path", hide_short_help = true)]
     pub srv6_return_forwarding: bool,
 
+    /// Linux reflector: permit an exact destination and SR-MPLS stack via
+    /// a preconfigured packet mark. Repeat for more routes. Up to 8 labels.
+    #[clap(
+        long,
+        value_name = "IP=MARK:LABEL[/LABEL...]",
+        help_heading = "Return Path",
+        hide_short_help = true
+    )]
+    pub sr_mpls_route: Vec<String>,
+
     /// Reflector: send Return Address replies to the requested address
     /// (RFC 9503 §4.1.2). Disabled by default to prevent redirection to third
     /// parties: the sub-TLV gets U and the reply goes to the packet source.
@@ -1980,8 +1990,17 @@ impl Configuration {
         Ok(())
     }
 
+    pub(crate) fn mpls_policy(&self) -> Result<crate::mpls::MplsPolicy, ConfigurationError> {
+        if !self.sr_mpls_route.is_empty() && (!self.is_reflector || !cfg!(target_os = "linux")) {
+            return Err(invalid("--sr-mpls-route requires a Linux reflector"));
+        }
+        crate::mpls::MplsPolicy::parse(&self.sr_mpls_route)
+            .map_err(|e| invalid(format!("invalid --sr-mpls-route: {e}")))
+    }
+
     /// Return Path TLV options (RFC 9503, RFC 10052).
     fn validate_return_path(&self) -> Result<(), ConfigurationError> {
+        self.mpls_policy()?;
         // RFC 9503 §3: the SSID MUST accompany a Destination Node Address TLV.
         if self.dest_node_addr.is_some() && self.ssid.is_none() {
             return Err(invalid(
@@ -2559,6 +2578,7 @@ impl Configuration {
             return_sr_mpls_labels,
             return_srv6_sids,
             srv6_return_forwarding,
+            sr_mpls_route,
             return_path_allow_alternate,
             micro_session_id,
             reflector_member_link_id,
@@ -2693,6 +2713,7 @@ impl Configuration {
         merge_opt!(return_sr_mpls_labels);
         merge_opt!(return_srv6_sids);
         merge!(srv6_return_forwarding);
+        merge!(sr_mpls_route);
         merge!(return_path_allow_alternate);
         merge_opt!(micro_session_id);
         merge_opt!(reflector_member_link_id);
@@ -2898,6 +2919,7 @@ pub struct FileConfiguration {
     pub return_sr_mpls_labels: Option<Vec<u32>>,
     pub return_srv6_sids: Option<Vec<std::net::Ipv6Addr>>,
     pub srv6_return_forwarding: Option<bool>,
+    pub sr_mpls_route: Option<Vec<String>>,
     pub return_path_allow_alternate: Option<bool>,
     pub micro_session_id: Option<u16>,
     pub reflector_member_link_id: Option<u16>,
@@ -3033,6 +3055,7 @@ pub const CONFIG_JSON_SCHEMA: &str = r##"{
     "return_sr_mpls_labels": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
     "return_srv6_sids": { "type": "array", "items": { "type": "string", "format": "ipv6" } },
     "srv6_return_forwarding": { "type": "boolean" },
+    "sr_mpls_route": { "type": "array", "items": { "type": "string" } },
     "return_path_allow_alternate": { "type": "boolean" },
     "micro_session_id": { "type": "integer", "minimum": 0, "maximum": 65535 },
     "reflector_member_link_id": { "type": "integer", "minimum": 1, "maximum": 65535 },

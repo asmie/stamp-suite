@@ -9,7 +9,7 @@ it spans independent changes. Keep each intermediate revision buildable.
 
 | Area | Open work in the [current matrices](conformance/README.md) | Checkpoints |
 |---|---|---|
-| [RFC 9503](conformance/rfc9503.md) | 1 partial, 1 excluded. Nested flags and SR-MPLS forwarding | 13–15 |
+| [RFC 9503](conformance/rfc9503.md) | 1 partial. Nested flags on skipped or failed-integrity copies | 13–15 |
 | [RFC 9534](conformance/rfc9534.md) | 8 partial, 1 gap. Physical LAG mapping, steering, validation and shared ports | 16–20 |
 | [RFC 10052](conformance/draft-asymmetrical-pkts.md) | 3 partial, 1 excluded. Initial request, exact MTU sizing, pacing and congestion review | 9–12, 24–26 |
 | [IP header reflection -26](conformance/draft-stamp-ext-hdr.md) | 9 partial. Registry migration, provisioning, capture, reverse headers and selector ambiguity | 1–2, 21–23 |

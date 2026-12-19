@@ -258,6 +258,7 @@ fn loopback_capacity() -> Result<(), Box<dyn std::error::Error>> {
         egress_ifindex: None,
         tos: 184,
         source: None,
+        mpls: None,
         srh: None,
         dont_fragment: true,
     };
