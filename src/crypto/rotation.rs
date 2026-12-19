@@ -19,9 +19,30 @@ pub(super) struct PreviousKey {
 }
 
 /// The only keys eligible for one SSID at the time of lookup.
+#[derive(Clone, Copy)]
 pub struct KeyCandidates<'a> {
     pub active: &'a HmacKey,
     pub previous: Option<&'a HmacKey>,
+}
+
+impl<'a> From<&'a HmacKey> for KeyCandidates<'a> {
+    fn from(active: &'a HmacKey) -> Self {
+        Self {
+            active,
+            previous: None,
+        }
+    }
+}
+
+impl<'a> KeyCandidates<'a> {
+    /// Try the active key first. Only a miss can cost a second verification.
+    pub(crate) fn matching(self, mut verify: impl FnMut(&HmacKey) -> bool) -> Option<&'a HmacKey> {
+        if verify(self.active) {
+            Some(self.active)
+        } else {
+            self.previous.filter(|key| verify(key))
+        }
+    }
 }
 
 impl HmacKey {

@@ -1,6 +1,8 @@
 use super::*;
 use std::net::{IpAddr, Ipv4Addr};
 
+mod rotation;
+
 #[test]
 fn selected_key_survives_rotation_and_cos_fallback() {
     for auth in [false, true] {
@@ -8,6 +10,10 @@ fn selected_key_survives_rotation_and_cos_fallback() {
         let replacement = HmacKey::new(vec![0xCD; 16]).unwrap();
         let mut keys = crate::crypto::HmacKeySet::with_default(replacement.clone());
         keys.insert(42, selected.clone());
+        let store = crate::crypto::HmacKeyStore::new(Some(keys));
+        store
+            .set(Some(42), replacement.clone(), Duration::from_secs(60))
+            .unwrap();
         let base = if auth {
             AUTH_BASE_SIZE
         } else {
@@ -30,11 +36,12 @@ fn selected_key_survives_rotation_and_cos_fallback() {
         let manager = Arc::new(SessionManager::new(None, None));
         let counters = ReflectorCounters::new();
         let (response, session, signing_key) = {
+            let snapshot = store.snapshot();
             let ctx = ProcessingContext {
                 packet_local_addr: None,
                 replay_verdict: crate::session::ReplayVerdict::New,
                 hmac_key: Some(&replacement), // must lose to the SSID-specific entry
-                hmac_key_set: Some(&keys),
+                hmac_key_set: snapshot.as_deref(),
                 session_manager: Some(&manager),
                 stateful_reflector: true,
                 ..test_ctx(0, 0)
@@ -42,9 +49,9 @@ fn selected_key_survives_rotation_and_cos_fallback() {
             process_session_packet_isolated(&data, loopback_src(), 64, auth, &ctx, &counters, false)
                 .unwrap()
         };
-        // Mutating/dropping the source set cannot change an accepted reply.
-        keys.insert(42, replacement.clone());
-        drop(keys);
+        // Revoke the matched predecessor before the first send and its retry.
+        assert!(store.revoke_previous(Some(42)));
+        drop(store);
         let mut transmission = super::transmit::Transmission::new(
             response,
             session,
@@ -768,7 +775,7 @@ fn reflect_unauth_tlvs(tlvs: &[u8], ctx: &ProcessingContext) -> Vec<u8> {
     };
     let mut request = sender_packet.to_bytes().to_vec();
     request.extend_from_slice(tlvs);
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &request,
         ClockFormat::NTP,
@@ -1208,7 +1215,7 @@ fn test_assemble_unauth_with_tlvs_ignore_mode() {
     let tlv = RawTlv::new(TlvType::ExtraPadding, vec![0xAA; 8]);
     original_data.extend_from_slice(&tlv.to_bytes());
 
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -1245,7 +1252,7 @@ fn test_assemble_unauth_with_tlvs_echo_mode() {
     let tlv = RawTlv::new(TlvType::ExtraPadding, vec![0xAA; 4]);
     original_data.extend_from_slice(&tlv.to_bytes());
 
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -1281,7 +1288,7 @@ fn test_assemble_unauth_with_tlvs_does_not_truncate_oversized_response() {
     let mut original_data = sender_packet.to_bytes().to_vec();
     original_data.extend_from_slice(&ExtraPaddingTlv::new(1_600).to_raw().to_bytes());
 
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -1318,7 +1325,7 @@ fn test_assemble_unauth_with_tlvs_marks_unknown() {
     let tlv = RawTlv::new(TlvType::Unknown(243), vec![0xBB; 4]);
     original_data.extend_from_slice(&tlv.to_bytes());
 
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -1369,7 +1376,6 @@ fn test_assemble_auth_with_tlvs_ignore_mode() {
         None,
         None,
         TlvHandlingMode::Ignore,
-        None,
         false,
         &test_ctx(0, 0),
         None,
@@ -1409,7 +1415,6 @@ fn test_assemble_auth_with_tlvs_echo_mode() {
         None,
         None,
         TlvHandlingMode::Echo,
-        None,
         false,
         &test_ctx(0, 0),
         None,
@@ -1446,10 +1451,9 @@ fn test_assemble_auth_with_tlvs_does_not_truncate_oversized_response() {
         200,
         64,
         300,
-        None,
+        Some(&key),
         None,
         TlvHandlingMode::Echo,
-        Some(&key),
         false,
         &test_ctx(0, 0),
         None,
@@ -1483,7 +1487,7 @@ fn test_zero_trailer_reply_preserves_symmetric_size_unauth() {
     original_data.extend_from_slice(&[0u8; 50]);
     assert_eq!(original_data.len(), UNAUTH_BASE_SIZE + 50);
 
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -1535,9 +1539,6 @@ fn test_zero_trailer_reply_preserves_symmetric_size_auth() {
         Some(&key),
         None,
         TlvHandlingMode::Echo,
-        // No TLV-HMAC key: no HMAC TLV is appended, so the whole trailing
-        // area is pure zero padding: the cleanest symmetric-size probe.
-        None,
         false,
         &test_ctx(0, 0),
         None,
@@ -1585,7 +1586,7 @@ fn test_nonaligned_garbage_trailer_preserves_size_unauth() {
     original_data.extend_from_slice(&tlv.to_bytes());
     original_data.extend_from_slice(&[0xBB, 0xCC, 0xDD]);
 
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -1638,6 +1639,7 @@ fn test_stateless_vs_stateful_follow_up_telemetry_reply() {
             ctx,
             None,
         )
+        .0
     };
 
     // Stateless mode (RFC 8972 §4.7): the previous reflection is present
@@ -1687,11 +1689,12 @@ fn keyed_open_reply(tail: &[u8], always_sign: bool) -> Vec<u8> {
         300,
         None,
         TlvHandlingMode::Echo,
-        Some(&key),
+        Some(KeyCandidates::from(&key)),
         true,
         &ctx,
         None,
     )
+    .0
     .data
 }
 
@@ -1822,10 +1825,9 @@ fn test_assemble_auth_with_tlvs_adds_hmac_even_when_request_has_none() {
         200,
         64,
         300,
-        None,
+        Some(&tlv_key),
         None,
         TlvHandlingMode::Echo,
-        Some(&tlv_key),
         false,
         &test_ctx(0, 0),
         None,
@@ -1872,10 +1874,9 @@ fn auth_reply_with_only_extra_padding_is_not_signed_unless_asked() {
             200,
             64,
             300,
-            None,
+            Some(&tlv_key),
             None,
             TlvHandlingMode::Echo,
-            Some(&tlv_key),
             true,
             &test_ctx(0, 0),
             None,
@@ -2006,7 +2007,7 @@ fn test_assemble_unauth_with_tlvs_hmac_failure_preserves_original() {
 
     // Reflect with verification using wrong key (key2)
     // This should fail HMAC verification and set I-flag on all TLVs
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -2015,8 +2016,8 @@ fn test_assemble_unauth_with_tlvs_hmac_failure_preserves_original() {
         300,
         None,
         TlvHandlingMode::Echo,
-        Some(&key2), // Wrong key for verification
-        true,        // Verify HMAC (will fail)
+        Some(KeyCandidates::from(&key2)), // Wrong key for verification
+        true,                             // Verify HMAC (will fail)
         &test_ctx(0, 0),
         None,
     );
@@ -2086,7 +2087,7 @@ fn test_assemble_unauth_marks_only_semantically_processed_tlvs() {
         // Without a key, a received HMAC TLV is an integrity failure.
         (&signed, TlvHandlingMode::Echo, false),
     ] {
-        let response = assemble_unauth_answer_with_tlvs(
+        let (response, _) = assemble_unauth_answer_with_tlvs(
             &sender_packet,
             data,
             ClockFormat::NTP,
@@ -2136,7 +2137,7 @@ fn test_assemble_unauth_with_tlvs_hmac_success_regenerates() {
     // Reflect with verification using correct key and a DIFFERENT reflector seq
     // This should pass HMAC verification and regenerate HMAC for response
     // (HMAC covers sequence number, so different seq = different HMAC)
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -2145,8 +2146,8 @@ fn test_assemble_unauth_with_tlvs_hmac_success_regenerates() {
         300,
         Some(0x87654321), // Different reflector sequence number
         TlvHandlingMode::Echo,
-        Some(&key), // Correct key for verification
-        true,       // Verify HMAC (will succeed)
+        Some(KeyCandidates::from(&key)), // Correct key for verification
+        true,                            // Verify HMAC (will succeed)
         &test_ctx(0, 0),
         None,
     );
@@ -2199,7 +2200,7 @@ fn test_assemble_unauth_with_malformed_tlv_sets_mflag() {
     original_data.extend_from_slice(&[0xAA, 0xBB, 0xCC, 0xDD]); // Only 4 bytes of value
 
     // Reflect the packet
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -2253,7 +2254,7 @@ fn test_assemble_unauth_with_malformed_tlv_no_hmac_regen() {
     original_data.extend_from_slice(&[0x11, 0x22, 0x33, 0x44]); // Only 4 bytes
 
     // Reflect with HMAC key - should NOT regenerate HMAC due to malformed TLV
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -2262,7 +2263,7 @@ fn test_assemble_unauth_with_malformed_tlv_no_hmac_regen() {
         300,
         None,
         TlvHandlingMode::Echo,
-        Some(&key),
+        Some(KeyCandidates::from(&key)),
         false,
         &test_ctx(0, 0),
         None,
@@ -2308,7 +2309,7 @@ fn test_assemble_unauth_with_cos_tlv_updates_dscp_ecn() {
     // Reflect with received DSCP=10, ECN=2 (simulating network modified values)
     let received_dscp = 10u8;
     let received_ecn = 2u8;
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -2384,7 +2385,6 @@ fn test_assemble_auth_with_cos_tlv_updates_dscp_ecn() {
         None,
         None,
         TlvHandlingMode::Echo,
-        None,
         false,
         &test_ctx(received_dscp, received_ecn),
         None,
@@ -2650,7 +2650,7 @@ fn test_set_cos_policy_rejected_unauth() {
     let cos_tlv = ClassOfServiceTlv::new(46, 2); // DSCP=46, ECN=2
     original_data.extend_from_slice(&reflected_bytes(&cos_tlv));
 
-    let mut response = assemble_unauth_answer_with_tlvs(
+    let (mut response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -2706,7 +2706,6 @@ fn test_set_cos_policy_rejected_auth() {
         None,
         None,
         TlvHandlingMode::Echo,
-        None,
         false,
         &test_ctx(0, 0),
         None,
@@ -2803,7 +2802,7 @@ fn test_unauth_dest_node_addr_match() {
     let mut ctx = test_ctx(0, 0);
     ctx.local_addresses = &local_addrs;
 
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -2845,7 +2844,7 @@ fn test_unauth_dest_node_addr_mismatch() {
     let mut ctx = test_ctx(0, 0);
     ctx.local_addresses = &local_addrs;
 
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -2996,7 +2995,7 @@ fn test_unauth_return_path_suppress() {
 
     let ctx = test_ctx(0, 0);
 
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -3037,7 +3036,7 @@ fn test_unauth_return_path_alternate_addr() {
     // Opt in to alternate-address replies for this test.
     ctx.return_path_allow_alternate = true;
 
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -3083,7 +3082,7 @@ fn test_unauth_return_path_alternate_addr_denied_by_default() {
     ctx.sender_port = 12345;
     // return_path_allow_alternate defaults to false in test_ctx.
 
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -3142,7 +3141,7 @@ fn test_cos_policy_evaluated_against_alternate_return_address() {
     ctx.return_path_allow_alternate = true;
     ctx.cos_policy = policy;
 
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -3173,7 +3172,7 @@ fn test_cos_policy_evaluated_against_alternate_return_address() {
     let mut ctx = test_ctx(0, 0);
     ctx.sender_port = 12345;
     ctx.cos_policy = policy; // allow_alternate stays false
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -3210,7 +3209,7 @@ fn test_unauth_return_path_sr_unsupported() {
 
     let ctx = test_ctx(0, 0);
 
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &original_data,
         ClockFormat::NTP,
@@ -3297,7 +3296,7 @@ fn test_unauth_with_micro_session_id_fills_reflector_id() {
     let mut ctx = test_ctx(0, 0);
     ctx.reflector_member_link_id = Some(99);
 
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &data,
         ClockFormat::NTP,
@@ -3349,7 +3348,7 @@ fn test_unauth_micro_session_id_without_member_link_reports_zero() {
         let ctx = test_ctx(0, 0);
         assert_eq!(ctx.reflector_member_link_id, None);
 
-        let response = assemble_unauth_answer_with_tlvs(
+        let (response, _) = assemble_unauth_answer_with_tlvs(
             &sender_packet,
             &data,
             ClockFormat::NTP,
@@ -3397,7 +3396,7 @@ fn test_unauth_with_micro_session_id_mismatch_discards() {
     let mut ctx = test_ctx(0, 0);
     ctx.reflector_member_link_id = Some(99);
 
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &sender_packet,
         &data,
         ClockFormat::NTP,
@@ -3450,7 +3449,6 @@ fn test_auth_with_micro_session_id_fills_reflector_id() {
         None,
         None,
         TlvHandlingMode::Echo,
-        None,
         false,
         &ctx,
         None,
@@ -3500,7 +3498,6 @@ fn test_auth_with_micro_session_id_mismatch_discards() {
         None,
         None,
         TlvHandlingMode::Echo,
-        None,
         false,
         &ctx,
         None,

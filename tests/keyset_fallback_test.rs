@@ -174,13 +174,29 @@ async fn check(auth: bool) {
                 verify(&reflector.recv(&socket).await, auth, value, fallback);
             }
         }
+        // Both the default and SSID 42 rotate. Alternate generations on
+        // the same socket, including a Return Path rewrite at send time.
+        let keys = &reflector.shared.hmac_keys;
+        let overlap = Duration::from_secs(60);
+        keys.set(Some(42), key(0x56), overlap).unwrap();
+        keys.set(None, key(0x78), overlap).unwrap();
+        for (ssid, value, seq) in [(42, 0x56, 2), (99, 0xEF, 2), (99, 0x78, 3)] {
+            socket
+                .send_to(
+                    &request(auth, ssid, value, seq, true, false),
+                    reflector.target,
+                )
+                .await
+                .unwrap();
+            verify(&reflector.recv(&socket).await, auth, value, true);
+        }
         let drops_before = reflector
             .shared
             .counters
             .packets_dropped
             .load(Ordering::Relaxed);
         socket
-            .send_to(&request(auth, 42, 0xAB, 2, true, true), reflector.target)
+            .send_to(&request(auth, 42, 0xAB, 3, true, true), reflector.target)
             .await
             .unwrap();
         if controlled_replies {
@@ -202,20 +218,16 @@ async fn check(auth: bool) {
                 drops_before + 1
             );
         }
-        // Queued copies on supported routes retain the accepted key. On every platform,
-        // newly accepted ordinary requests must use the replacement.
-        reflector
-            .shared
-            .hmac_keys
-            .set(Some(42), key(0x12), Duration::ZERO)
-            .unwrap();
+        // The burst matched the previous key. Revoke both generations
+        // while the remaining copies are queued.
+        keys.set(Some(42), key(0x12), Duration::ZERO).unwrap();
         if controlled_replies {
             for _ in 0..2 {
                 verify(&reflector.recv(&socket).await, auth, 0xAB, true);
             }
         }
         socket
-            .send_to(&request(auth, 42, 0x12, 3, true, false), reflector.target)
+            .send_to(&request(auth, 42, 0x12, 4, true, false), reflector.target)
             .await
             .unwrap();
         verify(&reflector.recv(&socket).await, auth, 0x12, true);
@@ -224,7 +236,7 @@ async fn check(auth: bool) {
         assert!(reflector.shared.hmac_keys.remove(None));
         if auth {
             socket
-                .send_to(&request(true, 42, 0x12, 4, true, false), reflector.target)
+                .send_to(&request(true, 42, 0x12, 5, true, false), reflector.target)
                 .await
                 .unwrap();
             assert!(

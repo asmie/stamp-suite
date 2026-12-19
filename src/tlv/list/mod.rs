@@ -3,7 +3,7 @@
 mod diagnostics;
 mod processing;
 
-use crate::crypto::HmacKey;
+use crate::crypto::{HmacKey, KeyCandidates};
 use crate::tlv::core::{RawTlv, TlvError, TlvFlags, TlvType, HMAC_TLV_VALUE_SIZE, TLV_HEADER_SIZE};
 use crate::tlv::{LocationTlv, ReturnPathTlv, TimestampInfoTlv};
 
@@ -527,19 +527,28 @@ impl TlvList {
         sequence_number_bytes: &[u8],
         tlv_bytes: &[u8],
     ) -> Result<(), TlvError> {
+        self.match_hmac(key.into(), sequence_number_bytes, tlv_bytes)
+            .map(|_| ())
+    }
+
+    /// Parse the tag and original wire prefix once for both candidates.
+    fn match_hmac<'a>(
+        &self,
+        keys: KeyCandidates<'a>,
+        sequence_number_bytes: &[u8],
+        tlv_bytes: &[u8],
+    ) -> Result<Option<&'a HmacKey>, TlvError> {
         let Some(hmac) = self.hmac_tlv() else {
-            return Ok(());
+            return Ok(None);
         };
         let expected = Self::extract_hmac_bytes(hmac)?;
         let prefix = self
             .hmac_prefix(tlv_bytes)
             .ok_or(TlvError::HmacVerificationFailed)?;
         let sequence = &sequence_number_bytes[..sequence_number_bytes.len().min(4)];
-        if key.verify_parts([sequence, prefix], &expected) {
-            Ok(())
-        } else {
-            Err(TlvError::HmacVerificationFailed)
-        }
+        keys.matching(|key| key.verify_parts([sequence, prefix], &expected))
+            .map(Some)
+            .ok_or(TlvError::HmacVerificationFailed)
     }
 
     /// Verifies HMAC and marks ALL TLVs with I-flag on failure per RFC 8972 §4.8.
@@ -682,12 +691,14 @@ impl TlvList {
         tlv_bytes: &[u8],
         require_hmac_tlv: bool,
     ) -> bool {
-        let verified = self.verify_reflector_tlvs(
-            hmac_key,
-            sequence_number_bytes,
-            tlv_bytes,
-            require_hmac_tlv,
-        );
+        let verified = self
+            .verify_reflector_tlvs(
+                hmac_key.map(KeyCandidates::from),
+                sequence_number_bytes,
+                tlv_bytes,
+                require_hmac_tlv,
+            )
+            .is_ok();
         if verified && self.allows_processing() {
             self.mark_malformed_child();
         }
@@ -695,13 +706,14 @@ impl TlvList {
     }
 
     /// Derive outer flags and verify integrity before changing any nested bytes.
-    pub(crate) fn verify_reflector_tlvs(
+    /// Return the matching key, or `Ok(None)` for allowed unsigned TLVs.
+    pub(crate) fn verify_reflector_tlvs<'a>(
         &mut self,
-        hmac_key: Option<&HmacKey>,
+        keys: Option<KeyCandidates<'a>>,
         sequence_number_bytes: &[u8],
         tlv_bytes: &[u8],
         require_hmac_tlv: bool,
-    ) -> bool {
+    ) -> Result<Option<&'a HmacKey>, TlvError> {
         // RFC 8972 §4: the reflector overwrites U/M/I. The "Otherwise"
         // clauses require setting each to 0 when the named condition does not
         // hold, so clear them first and let the setters below raise as needed.
@@ -725,27 +737,24 @@ impl TlvList {
 
         // A misplaced HMAC sets I on every TLV (RFC 8972 §4.8), even without
         // a configured key. Check position before verification branches.
-        if self.hmac_misplaced {
-            self.mark_all_integrity_failed();
-            return false;
-        }
-
-        if let Some(key) = hmac_key {
-            if require_hmac_tlv && self.hmac_tlv().is_none() {
-                if !self.contains_only_extra_padding() {
-                    self.mark_all_integrity_failed();
-                    return false;
-                }
-                return true;
+        let result = if self.hmac_misplaced {
+            Err(TlvError::HmacNotLast)
+        } else if let Some(keys) = keys {
+            if require_hmac_tlv && self.hmac_tlv().is_none() && !self.contains_only_extra_padding()
+            {
+                Err(TlvError::HmacVerificationFailed)
+            } else {
+                self.match_hmac(keys, sequence_number_bytes, tlv_bytes)
             }
-
-            self.verify_hmac_and_mark(key, sequence_number_bytes, tlv_bytes)
         } else if self.hmac_tlv().is_some() {
-            self.mark_all_integrity_failed();
-            false
+            Err(TlvError::HmacVerificationFailed)
         } else {
-            true
+            Ok(None)
+        };
+        if result.is_err() {
+            self.mark_all_integrity_failed();
         }
+        result
     }
 
     /// After integrity and BER validation, only the first malformed container

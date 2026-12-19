@@ -87,7 +87,7 @@ use std::time::{Duration, Instant};
 use crate::{
     configuration::{ClockFormat, Configuration, TlvHandlingMode},
     cos_policy::CosAdmissionPolicy,
-    crypto::{compute_packet_hmac, verify_packet_hmac, HmacKey},
+    crypto::{compute_packet_hmac, verify_packet_hmac, HmacKey, KeyCandidates},
     packets::{
         PacketAuthenticated, PacketUnauthenticated, ReflectedPacketAuthenticated,
         ReflectedPacketUnauthenticated,
@@ -246,8 +246,7 @@ pub struct ProcessingContext<'a> {
     pub hmac_key: Option<&'a HmacKey>,
     /// Per-SSID HMAC key set. When `Some`, the reflector resolves
     /// the verification + response-HMAC key against the incoming
-    /// packet's SSID via [`crate::crypto::HmacKeySet::for_ssid`]; on no match
-    /// the packet is rejected as if the wrong key was supplied. When
+    /// packet's SSID via [`crate::crypto::HmacKeySet::candidates`]. When
     /// `None`, the receiver falls back to `hmac_key`.
     pub hmac_key_set: Option<&'a crate::crypto::HmacKeySet>,
     /// Whether HMAC is required.
@@ -461,8 +460,8 @@ struct ProcessedPacket {
     signing_key: Option<HmacKey>,
 }
 
-enum ValidatedBase {
-    Auth(PacketAuthenticated),
+enum ValidatedBase<'a> {
+    Auth(PacketAuthenticated, Option<&'a HmacKey>),
     Open(PacketUnauthenticated),
 }
 
@@ -502,26 +501,6 @@ fn process_stamp_packet_inner(
     };
     let has_tlvs = data.len() > base_size;
 
-    // Resolve the HMAC key for this packet (per-SSID lookup). Falls
-    // back to `ctx.hmac_key` when no `hmac_key_set` is configured,
-    // preserving the single-key path.
-    let ssid = peek_ssid(data, use_auth);
-    let resolved_hmac_key = resolve_hmac_key(ctx, ssid);
-
-    // TLV HMAC key for responses (only if we're not ignoring TLVs)
-    // Per RFC 8972 §4.8: on HMAC verification failure, TLVs are echoed
-    // with I-flag set rather than dropping the packet
-    let tlv_hmac_key = if ctx.tlv_mode != TlvHandlingMode::Ignore {
-        resolved_hmac_key
-    } else {
-        None
-    };
-
-    // Determine whether to verify incoming TLV HMAC:
-    // - Always verify if --verify-tlv-hmac is set
-    // - Auto-verify when HMAC key is configured (regardless of auth mode)
-    let verify_tlv_hmac = ctx.verify_tlv_hmac || resolved_hmac_key.is_some();
-
     // Reject authenticated-layout packets on an unauthenticated reflector.
     // Their MBZ bytes would become a zero timestamp/error estimate, producing
     // an invalid echo (RFC 8762 §4.2).
@@ -548,14 +527,15 @@ fn process_stamp_packet_inner(
     }
 
     let packet = if use_auth {
-        ValidatedBase::Auth(process_auth_packet(data, src, resolved_hmac_key, ctx)?)
+        let (packet, key) = process_auth_packet(data, src, ctx)?;
+        ValidatedBase::Auth(packet, key)
     } else {
         ValidatedBase::Open(process_unauth_packet(data, src, ctx)?)
     };
 
     if ctx.validate_base_fields {
         let (timestamp, estimate) = match &packet {
-            ValidatedBase::Auth(packet) => (packet.timestamp, packet.error_estimate),
+            ValidatedBase::Auth(packet, _) => (packet.timestamp, packet.error_estimate),
             ValidatedBase::Open(packet) => (packet.timestamp, packet.error_estimate),
         };
         if let Err(reason) = base_validation::validate(timestamp, estimate) {
@@ -647,73 +627,73 @@ fn process_stamp_packet_inner(
             counters.record_ber_request(false, None);
         }
     }
-    let result = match packet {
-        ValidatedBase::Auth(packet) => {
-            // Use TLV-aware assembly if packet has TLVs
-            if has_tlvs {
-                Some(assemble_auth_answer_with_tlvs(
+    let (response, signing_key) = match packet {
+        ValidatedBase::Auth(packet, key) => {
+            // The base match binds both HMACs, including every queued copy.
+            let response = if has_tlvs {
+                assemble_auth_answer_with_tlvs(
                     &packet,
                     data,
                     ctx.clock_source,
                     rcvt,
                     ttl,
                     ctx.error_estimate_wire,
-                    resolved_hmac_key,
+                    key,
                     reflector_seq,
                     ctx.tlv_mode,
-                    tlv_hmac_key,
-                    verify_tlv_hmac,
+                    ctx.verify_tlv_hmac || key.is_some(),
                     ctx,
                     ber,
-                ))
+                )
             } else {
-                // The symmetric no-TLV path has no Destination Node Address
-                // TLV to pin and nothing to process.
-                Some(StampResponse::new(assemble_auth_answer_symmetric(
+                StampResponse::new(assemble_auth_answer_symmetric(
                     &packet,
                     data,
                     ctx.clock_source,
                     rcvt,
                     ttl,
                     ctx.error_estimate_wire,
-                    // use the per-SSID-resolved key (falls back to
-                    // ctx.hmac_key when no HmacKeySet is configured). Using
-                    // ctx.hmac_key directly here would emit unsigned
-                    // responses when --hmac-key-dir is the key source.
-                    resolved_hmac_key,
+                    key,
                     reflector_seq,
-                )))
-            }
-        }
-        ValidatedBase::Open(packet) => {
-            // Use TLV-aware assembly if packet has TLVs
-            if has_tlvs {
-                Some(assemble_unauth_answer_with_tlvs(
-                    &packet,
-                    data,
-                    ctx.clock_source,
-                    rcvt,
-                    ttl,
-                    ctx.error_estimate_wire,
-                    reflector_seq,
-                    ctx.tlv_mode,
-                    tlv_hmac_key,
-                    verify_tlv_hmac,
-                    ctx,
-                    ber,
                 ))
-            } else {
-                Some(StampResponse::new(assemble_unauth_answer_symmetric(
-                    &packet,
-                    data,
-                    ctx.clock_source,
-                    rcvt,
-                    ttl,
-                    ctx.error_estimate_wire,
-                    reflector_seq,
-                )))
-            }
+            };
+            (response, key)
         }
+        ValidatedBase::Open(packet) if has_tlvs => {
+            // Open mode has no base signature. Only a processed TLV chain
+            // can select a signing key, so skip lookup for ignored tails.
+            let keys = if ctx.tlv_mode == TlvHandlingMode::Echo {
+                resolve_hmac_keys(ctx, packet.ssid)
+            } else {
+                None
+            };
+            assemble_unauth_answer_with_tlvs(
+                &packet,
+                data,
+                ctx.clock_source,
+                rcvt,
+                ttl,
+                ctx.error_estimate_wire,
+                reflector_seq,
+                ctx.tlv_mode,
+                keys,
+                ctx.verify_tlv_hmac || keys.is_some(),
+                ctx,
+                ber,
+            )
+        }
+        ValidatedBase::Open(packet) => (
+            StampResponse::new(assemble_unauth_answer_symmetric(
+                &packet,
+                data,
+                ctx.clock_source,
+                rcvt,
+                ttl,
+                ctx.error_estimate_wire,
+                reflector_seq,
+            )),
+            None,
+        ),
     };
 
     #[cfg(feature = "metrics")]
@@ -724,7 +704,6 @@ fn process_stamp_packet_inner(
         }
     }
 
-    let response = result?;
     let counter_session = acquired_session.filter(|_| tracking.is_some());
     if let Some(session) = &counter_session {
         commit_replay(session, data);
@@ -732,54 +711,51 @@ fn process_stamp_packet_inner(
     Some(ProcessedPacket {
         response,
         session: counter_session,
-        signing_key: resolved_hmac_key.filter(|_| tracking.is_some()).cloned(),
+        signing_key: signing_key.filter(|_| tracking.is_some()).cloned(),
     })
 }
 
 /// Parses and authenticates the base before any persistent session mutation.
 /// The canonical zero-filled buffer retains RFC 8762 §4.6 short-packet behavior.
-fn process_auth_packet(
+fn process_auth_packet<'a>(
     data: &[u8],
     src: SocketAddr,
-    resolved_hmac_key: Option<&HmacKey>,
-    ctx: &ProcessingContext,
-) -> Option<PacketAuthenticated> {
-    // Parse packet leniently with canonical buffer for HMAC verification
-    // Per RFC 8762 §4.6, short packets are zero-filled and HMAC must be
-    // verified against the canonical (zero-padded) representation
-    let (packet, canonical_buf) = if ctx.strict_packets || ctx.validate_base_fields {
-        match PacketAuthenticated::from_bytes(data) {
-            Ok(p) => {
-                let mut buf = [0u8; 112];
-                buf.copy_from_slice(&data[..112]);
-                (p, buf)
-            }
-            Err(e) => {
-                crate::warn_throttled!(
-                    "Failed to deserialize authenticated packet from {}: {} (strict mode)",
-                    src,
-                    e
-                );
-                return None;
-            }
+    ctx: &ProcessingContext<'a>,
+) -> Option<(PacketAuthenticated, Option<&'a HmacKey>)> {
+    // Full packets already contain the canonical HMAC input. Only short
+    // packets in lenient mode need a zero-filled copy (RFC 8762 §4.6).
+    let padded;
+    let (packet, canonical) = match PacketAuthenticated::from_bytes(data) {
+        Ok(packet) => (packet, &data[..AUTH_BASE_SIZE]),
+        Err(_) if !ctx.strict_packets && !ctx.validate_base_fields => {
+            let (packet, buf) = PacketAuthenticated::from_bytes_lenient_with_canonical(data);
+            padded = buf;
+            (packet, &padded[..])
         }
-    } else {
-        PacketAuthenticated::from_bytes_lenient_with_canonical(data)
-    };
-
-    // Extract HMAC for verification
-    let hmac = packet.hmac;
-
-    // Verify HMAC against canonical buffer - mandatory when key is present (RFC 8762 §4.4)
-    if let Some(key) = resolved_hmac_key {
-        if !verify_packet_hmac(key, &canonical_buf, AUTH_HMAC_OFFSET, &hmac) {
-            crate::warn_throttled!("HMAC verification failed for packet from {}", src);
-            #[cfg(feature = "metrics")]
-            if ctx.metrics_enabled {
-                crate::metrics::reflector_metrics::record_hmac_failure();
-            }
+        Err(e) => {
+            crate::warn_throttled!(
+                "Failed to deserialize authenticated packet from {}: {} (strict mode)",
+                src,
+                e
+            );
             return None;
         }
+    };
+
+    // Verify the canonical base before touching session state. Only count
+    // a failure once, after all eligible keys have missed.
+    if let Some(keys) = resolve_hmac_keys(ctx, packet.ssid) {
+        if let Some(key) =
+            keys.matching(|key| verify_packet_hmac(key, canonical, AUTH_HMAC_OFFSET, &packet.hmac))
+        {
+            return Some((packet, Some(key)));
+        }
+        crate::warn_throttled!("HMAC verification failed for packet from {}", src);
+        #[cfg(feature = "metrics")]
+        if ctx.metrics_enabled {
+            crate::metrics::reflector_metrics::record_hmac_failure();
+        }
+        return None;
     } else if ctx.hmac_key_set.is_some() {
         // A keyset exists (key dir / control plane) but resolved no key for
         // this packet's SSID (an unknown SSID with no default, or the last
@@ -800,7 +776,7 @@ fn process_auth_packet(
         return None;
     }
 
-    Some(packet)
+    Some((packet, None))
 }
 
 /// Parses the open-mode base before any persistent session mutation.

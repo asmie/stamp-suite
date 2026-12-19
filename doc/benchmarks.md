@@ -413,6 +413,7 @@ skipped benchmark.
 cargo bench --locked --bench reflector_hotpath
 cargo bench --locked --bench reflector_hotpath -- unauth_full_chain
 cargo bench --locked --bench reflector_hotpath -- key_lookup
+cargo bench --locked --bench reflector_hotpath -- rotation/
 cargo test --locked --example live_udp_bench
 ```
 
@@ -428,6 +429,12 @@ key candidates with 1,024 dedicated SSIDs and a default. It covers fallback,
 a dedicated key alone, and a dedicated key with a live predecessor. Only
 the last case reads the monotonic clock. Key updates and HMAC computation
 are outside the timed loop.
+
+The `rotation/` group compares requests signed with the active key and
+the previous key during overlap in authenticated and keyed open modes.
+Each iteration uses an existing snapshot, resolves the key, verifies a
+signed TLV chain and assembles the signed reply. The benchmark checks the
+reply signatures before timing. It excludes key updates and socket I/O.
 
 `auth_full_chain` includes valid base and TLV HMACs, Location requests and
 observed address and counter metadata. Before timing, setup checks the

@@ -85,19 +85,27 @@ Both mechanisms use HMAC-SHA-256 truncated to 16 bytes:
 | Mechanism | Coverage and behavior |
 | --- | --- |
 | Base authentication (`--auth-mode A`) | Covers the fixed packet fields (RFC 8762 §4.4). Without a key the process does not start. Packets with an invalid HMAC are dropped. |
-| TLV HMAC (RFC 8972 §4.8, Type 8) | Covers the sequence number and every TLV before the HMAC TLV. Only Extra Padding may come after it, and that padding is not covered. When a signed reply echoes a request's trailing zero padding (TWAMP Light style), the reflector frames it as an Extra Padding TLV after the HMAC TLV; a tail shorter than the 4-byte TLV header is dropped. The reflector checks the HMAC only with `--verify-tlv-hmac`. If the check fails, the reply has the I flag set. |
+| TLV HMAC (RFC 8972 §4.8, Type 8) | Covers the sequence number and every TLV before the HMAC TLV. Only Extra Padding may follow it, and that padding is outside the HMAC. The reflector frames trailing zero padding in a signed reply as Extra Padding and drops tails shorter than the four-byte TLV header. |
+
+When processing TLVs, the reflector automatically checks incoming HMAC TLVs
+with the key for the packet's SSID or its configured default. A dedicated
+SSID never falls back to the default on verification failure. During an
+overlap the base and TLV signatures must match the same key. If the TLV
+check fails, the reflector echoes the TLVs with the I flag set on each,
+preserves any failed digest and skips all requested TLV actions. The
+authenticated reply's base still uses the key that verified the request.
 
 On the sender, `--tlv-hmac auto` (the default) adds an HMAC TLV whenever a key
 is configured. `on` fails without a key. `off` stops the sender from adding
 the TLV, but the key is still used to verify TLV HMACs in replies, and a
 reply without one is accepted. Authenticated mode does not accept `off`.
 
-A reflector with a key always signs authenticated replies that carry TLVs,
-except when the only TLV is Extra Padding, which RFC 8972 §4.8 exempts. In
-open mode it signs a reply when the request carried an HMAC TLV, so the sender
-decides; with `--tlv-hmac on` it signs every open-mode reply that has TLVs. A
-sender without the key cannot verify those signatures and ignores the reply's
-measurement values. A reflector does not accept `off`.
+After successful TLV processing in authenticated mode, the reflector signs
+the reply's TLVs unless the only TLV is Extra Padding, which RFC 8972 §4.8
+exempts. In open mode it signs replies to signed requests. With
+`--tlv-hmac on` it also signs processed TLVs in replies to unsigned requests
+using the active key. A sender without the key cannot verify those signatures
+and ignores the reply's measurement values. A reflector does not accept `off`.
 
 ### ECN measurement integrity
 

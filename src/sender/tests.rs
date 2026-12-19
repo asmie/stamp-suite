@@ -2825,7 +2825,7 @@ fn test_access_report_loopback_acked_on_first_reply() {
         rx_method: crate::tlv::TimestampMethod::SwLocal,
         last_reflection_method: crate::tlv::TimestampMethod::SwLocal,
     };
-    let response = assemble_unauth_answer_with_tlvs(
+    let (response, _) = assemble_unauth_answer_with_tlvs(
         &packet,
         &request_bytes,
         ClockFormat::NTP,
@@ -3250,7 +3250,7 @@ async fn ack_nth_then_watch_for_more(
                 rx_method: crate::tlv::TimestampMethod::SwLocal,
                 last_reflection_method: crate::tlv::TimestampMethod::SwLocal,
             };
-            let response = assemble_unauth_answer_with_tlvs(
+            let (response, _) = assemble_unauth_answer_with_tlvs(
                 &packet,
                 &buf[..len],
                 ClockFormat::NTP,

@@ -236,19 +236,25 @@ The [key store](../src/crypto/rotation.rs) publishes immutable snapshots.
 Writers serialize updates and share the keyed HMAC state across snapshots.
 Packet processing holds a snapshot through authentication and assembly
 without taking the writer lock. An empty snapshot after revocation keeps
-authentication enforced. The queued
-reply owns the key it selected, so a key rotation cannot swap the key between
-acceptance and signing. When a send falls back to another path, the reply keeps
-its sequence number, and the timestamps and signatures are refreshed after the
-change. T2 and the echoed sender fields stay those of the original request.
+authentication enforced. Each queued reply retains its selected key across
+rotation, including every copy of a burst. When a send falls back to another
+path, the reply keeps its sequence number, T2 and the echoed sender fields.
+The reflector refreshes T3 and the signatures for the new path.
 
 The store can retain one previous key per dedicated SSID or default.
 Lookup chooses the scope first and excludes its previous key at the
 monotonic deadline. Replacing an unchanged key during an overlap preserves
 the original deadline. A second change displaces the older predecessor.
-The CLI and control API currently replace keys immediately and packet
-processing uses the active key. Keyed state is wiped when its last owner
-releases it, including any queued replies.
+
+The reflector tries the active key first. On a miss it can try the previous
+key in the same scope once. In authenticated mode the base HMAC selects the
+key for both the extension check and the reply. In open mode a valid TLV
+HMAC selects the reply key. Forced signing of an unsigned open request uses
+the active key. Both generations share the session's replay history.
+
+File reloads and the control API still replace keys immediately. Overlap is
+available through the Rust key store. Keyed state is wiped when its last
+owner releases it, including any queued replies.
 
 ### TLV ownership and signing
 

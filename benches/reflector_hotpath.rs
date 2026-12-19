@@ -218,6 +218,50 @@ fn bench_key_lookup(c: &mut Criterion) {
     }
 }
 
+fn bench_rotation(c: &mut Criterion) {
+    let active = HmacKey::new(vec![1; 32]).unwrap();
+    let previous = HmacKey::new(vec![2; 32]).unwrap();
+    let store = HmacKeyStore::new(Some(HmacKeySet::with_default(previous.clone())));
+    store
+        .set(None, active.clone(), std::time::Duration::from_secs(3600))
+        .unwrap();
+    let snapshot = store.snapshot();
+    let mut ctx = make_ctx(None);
+    ctx.hmac_key_set = snapshot.as_deref();
+    for (mode, auth) in [("auth", true), ("open", false)] {
+        for (generation, key) in [("active", &active), ("previous", &previous)] {
+            let mut packet = if auth {
+                build_auth_base()
+            } else {
+                build_unauth_base()
+            };
+            if auth {
+                let tag = key.compute(&packet[..96]);
+                packet[96..112].copy_from_slice(&tag);
+            }
+            let base = packet.len();
+            let mut chain = TlvList::parse(&typical_tlv_chain()).unwrap();
+            chain.set_hmac(key, &packet[..4]);
+            packet.extend(chain.to_bytes());
+            let reply = process_stamp_packet(&packet, src(), 64, auth, &ctx).unwrap();
+            assert!(reply.tlv_processed && reply.tlv_hmac_generated);
+            if auth {
+                assert_eq!(&reply.data[96..112], &key.compute(&reply.data[..96]));
+            }
+            let tail = &reply.data[base..];
+            TlvList::parse(tail)
+                .unwrap()
+                .verify_hmac(key, &reply.data[..4], tail)
+                .unwrap();
+            c.bench_function(&format!("rotation/{mode}/{generation}"), |b| {
+                b.iter(|| {
+                    process_stamp_packet(black_box(&packet), src(), 64, auth, black_box(&ctx))
+                });
+            });
+        }
+    }
+}
+
 fn bench_auth_no_tlvs(c: &mut Criterion) {
     let key = HmacKey::new(vec![0xAA; 16]).unwrap();
     // Sign the packet so verification succeeds: this measures the success
@@ -314,6 +358,7 @@ criterion_group!(
     bench_unauth_one_tlv,
     bench_unauth_full_chain,
     bench_key_lookup,
+    bench_rotation,
     bench_auth_no_tlvs,
     bench_auth_full_chain,
     bench_unauth_stateful_sessions,

@@ -2,11 +2,14 @@
 
 use super::*;
 
-/// Resolves the packet's key from `ctx.hmac_key_set`, including its default.
+/// Resolves a single scope from `ctx.hmac_key_set`, including its default.
 /// Uses `ctx.hmac_key` only when no keyset is configured.
-pub(super) fn resolve_hmac_key<'a>(ctx: &'a ProcessingContext, ssid: u16) -> Option<&'a HmacKey> {
+pub(super) fn resolve_hmac_keys<'a>(
+    ctx: &ProcessingContext<'a>,
+    ssid: u16,
+) -> Option<KeyCandidates<'a>> {
     if let Some(set) = ctx.hmac_key_set {
-        return set.for_ssid(ssid);
+        return set.candidates(ssid);
     }
-    ctx.hmac_key
+    ctx.hmac_key.map(KeyCandidates::from)
 }

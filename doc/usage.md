@@ -984,9 +984,10 @@ added:
 With `auto`, replies to unsigned and TWAMP Light probes keep the request's
 size. With `on`, a reply to an unsigned request that carries TLVs is 20 bytes
 larger than the request; a sender without the key cannot verify it and
-ignores the values in the reply's TLVs. A reflector checks incoming HMAC TLVs
-with `--verify-tlv-hmac`, which needs a key. In open mode the TLV HMAC does
-not authenticate the base packet and does not give authenticated-mode
+ignores the values in the reply's TLVs. When processing TLVs, the reflector
+automatically checks incoming HMAC TLVs if a key is available.
+`--verify-tlv-hmac` requires a configured key source. In open mode the TLV
+HMAC does not authenticate the base packet or grant authenticated-mode
 admission.
 
 ## Timestamps and clocks

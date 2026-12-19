@@ -150,11 +150,10 @@ pub(crate) struct BerContext<'a> {
 /// Assembles an unauthenticated reflected packet with TLV handling (RFC 8972).
 ///
 /// Per RFC 8972 §4.8, on HMAC verification failure, TLVs are echoed with I-flag
-/// set on ALL TLVs rather than dropping the packet. `tlv_hmac_key` signs the
-/// reply's TLVs; `verify_incoming_hmac` checks the request's TLV HMAC with it.
-/// Unauthenticated mode does not require an HMAC TLV to be present.
+/// set on ALL TLVs rather than dropping the packet. Return the selected
+/// signing key alongside the reply for final per-transmission signing.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn assemble_unauth_answer_with_tlvs(
+pub(crate) fn assemble_unauth_answer_with_tlvs<'a>(
     packet: &PacketUnauthenticated,
     original_data: &[u8],
     cs: ClockFormat,
@@ -163,11 +162,11 @@ pub(crate) fn assemble_unauth_answer_with_tlvs(
     reflector_error_estimate: u16,
     reflector_seq: Option<u32>,
     tlv_mode: TlvHandlingMode,
-    tlv_hmac_key: Option<&HmacKey>,
+    keys: Option<KeyCandidates<'a>>,
     verify_incoming_hmac: bool,
     ctx: &ProcessingContext,
     ber: Option<BerContext<'_>>,
-) -> StampResponse {
+) -> (StampResponse, Option<&'a HmacKey>) {
     let base = assemble_unauth_answer(
         packet,
         cs,
@@ -181,7 +180,7 @@ pub(crate) fn assemble_unauth_answer_with_tlvs(
         original_data,
         tlv_mode,
         TlvVerification {
-            key: tlv_hmac_key,
+            keys,
             verify: verify_incoming_hmac,
             require_hmac_tlv: false,
         },
@@ -207,7 +206,6 @@ pub(crate) fn assemble_auth_answer_with_tlvs(
     hmac_key: Option<&HmacKey>,
     reflector_seq: Option<u32>,
     tlv_mode: TlvHandlingMode,
-    tlv_hmac_key: Option<&HmacKey>,
     verify_incoming_hmac: bool,
     ctx: &ProcessingContext,
     ber: Option<BerContext<'_>>,
@@ -226,20 +224,22 @@ pub(crate) fn assemble_auth_answer_with_tlvs(
         original_data,
         tlv_mode,
         TlvVerification {
-            key: tlv_hmac_key,
+            // A valid base fixes the only eligible extension key.
+            keys: hmac_key.map(KeyCandidates::from),
             verify: verify_incoming_hmac,
             require_hmac_tlv: verify_incoming_hmac,
         },
         ctx,
         ber,
     )
+    .0
 }
 
 /// How the request's TLV HMAC is checked (RFC 8972 §4.8).
 struct TlvVerification<'a> {
     /// Verifies the request's TLVs when `verify` is set, and signs the
     /// reply's TLVs when `assemble_tlv_reply` decides the reply is signed.
-    key: Option<&'a HmacKey>,
+    keys: Option<KeyCandidates<'a>>,
     verify: bool,
     /// Treat a missing HMAC TLV as an integrity failure.
     require_hmac_tlv: bool,
@@ -248,14 +248,14 @@ struct TlvVerification<'a> {
 /// Appends the request's TLVs to an assembled base packet and processes them.
 /// The base HMAC, when present, covers only the base, so the TLVs and any
 /// copied tail never affect it.
-fn assemble_tlv_reply(
+fn assemble_tlv_reply<'a>(
     base_bytes: &[u8],
     original_data: &[u8],
     tlv_mode: TlvHandlingMode,
-    verification: TlvVerification,
+    verification: TlvVerification<'a>,
     ctx: &ProcessingContext,
     ber: Option<BerContext<'_>>,
-) -> StampResponse {
+) -> (StampResponse, Option<&'a HmacKey>) {
     let base_size = base_bytes.len();
     // Each queued response owns its output buffer; reserve the incoming size
     // and a possible generated TLV HMAC before appending the chain.
@@ -263,7 +263,7 @@ fn assemble_tlv_reply(
         original_data
             .len()
             .max(base_size)
-            .saturating_add(if verification.key.is_some() {
+            .saturating_add(if verification.keys.is_some() {
                 TLV_HEADER_SIZE + HMAC_TLV_VALUE_SIZE
             } else {
                 0
@@ -271,13 +271,13 @@ fn assemble_tlv_reply(
     let mut response = Vec::with_capacity(capacity);
     response.extend_from_slice(base_bytes);
     let Some(tlv_data) = original_data.get(base_size..).filter(|d| !d.is_empty()) else {
-        return StampResponse::new(response);
+        return (StampResponse::new(response), None);
     };
     if tlv_mode == TlvHandlingMode::Ignore {
         // Act as a reflector without TLV support: copy the content beyond
         // the base packet unprocessed (RFC 8762 §4.3, RFC 8972 §4).
         response.extend_from_slice(tlv_data);
-        return StampResponse::new(response);
+        return (StampResponse::new(response), None);
     }
 
     // One lenient pass handles valid and malformed TLVs alike.
@@ -293,7 +293,6 @@ fn assemble_tlv_reply(
         && (tlvs.hmac_tlv().is_some()
             || ctx.always_sign_tlv_replies
             || (base_size == AUTH_BASE_SIZE && !tlvs.contains_only_extra_padding()));
-    let signing_key = verification.key.filter(|_| sign_reply);
     // Bytes the parser left alone: an all-zero tail or 1-3 octets too short
     // for a TLV header.
     let unparsed_tail = &tlv_data[tlvs.wire_size().min(tlv_data.len())..];
@@ -301,14 +300,19 @@ fn assemble_tlv_reply(
     // RFC 8972 §4.8: the TLV HMAC covers the Sequence Number (first 4 bytes)
     // and the TLVs. Apply the reflector's U, M and I flags; on an HMAC failure
     // the TLVs are echoed with I set, not dropped.
-    let verify_key = verification.key.filter(|_| verification.verify);
-    let hmac_ok = tlvs.verify_reflector_tlvs(
-        verify_key,
+    let verified = tlvs.verify_reflector_tlvs(
+        verification.keys.filter(|_| verification.verify),
         &original_data[..4],
         tlv_data,
         verification.require_hmac_tlv,
     );
-    let process = hmac_ok && tlvs.allows_processing();
+    let process = verified.is_ok() && tlvs.allows_processing();
+    // Unsigned open requests have no key identity. If policy requires a
+    // generated HMAC, use the active key. Never sign a failed integrity echo.
+    let signing_key = match verified {
+        Ok(matched) if sign_reply => matched.or_else(|| verification.keys.map(|keys| keys.active)),
+        _ => None,
+    };
     let mut response_info = StampResponse::new(Vec::new());
     // A malformed BER child stops processing of later containers. Resolve
     // that boundary before rewriting any other child or counting outer flags.
@@ -352,10 +356,13 @@ fn assemble_tlv_reply(
     }
     if process {
         let Some(result) = result else {
-            return StampResponse {
-                return_path_action: ReturnPathAction::SuppressReply,
-                ..StampResponse::new(response)
-            };
+            return (
+                StampResponse {
+                    return_path_action: ReturnPathAction::SuppressReply,
+                    ..StampResponse::new(response)
+                },
+                None,
+            );
         };
         response_info.cos_request = result.cos_request;
         response_info.cos_reply_policy = result.cos_reply_policy;
@@ -399,5 +406,6 @@ fn assemble_tlv_reply(
         }
     }
     response_info.data = response;
-    response_info
+    let signing_key = signing_key.filter(|_| response_info.tlv_hmac_generated);
+    (response_info, signing_key)
 }
