@@ -38,6 +38,17 @@ fn assert_counts(counters: &ReflectorCounters, expected: &[Reason]) {
     assert!(counters.ber_conformance_counts().values().all(|n| *n == 0));
 }
 
+fn assert_sizes(counters: &ReflectorCounters, reduction: usize, shortfall: usize) {
+    assert_eq!(
+        counters.type12_size_reduction_bytes.load(Ordering::Relaxed),
+        reduction as u64
+    );
+    assert_eq!(
+        counters.type12_shortfall_bytes.load(Ordering::Relaxed),
+        shortfall as u64
+    );
+}
+
 fn assert_signed_control(bytes: &[u8], auth: bool, expected_c: bool) {
     let base = if auth {
         AUTH_BASE_SIZE
@@ -172,6 +183,7 @@ fn type12_ber_mirrors_limits_and_never_sends_partial_patterns() {
                 counters.ber_conformance_count(BerReason::PaddingResized),
                 u64::from(requested != expected)
             );
+            assert_sizes(&counters, requested - expected, requested - expected);
             if let Some(reason) = reason {
                 assert_eq!(counters.tlv_conformance_count(reason), 1);
             }
@@ -334,6 +346,7 @@ fn type12_send_time_clamps_distinguish_route_admin_and_tied_limits() {
                 )
                 .unwrap();
                 assert_counts(&counters, &expected);
+                assert_sizes(&counters, 220, route.min(400) - 180);
             }
         }
     }
@@ -367,6 +380,7 @@ fn type12_mtu_retry_discards_only_failed_attempt_reasons() {
             )
             .unwrap();
             assert_eq!(sends, 2);
+            assert_sizes(&counters, 0, 0);
             assert_counts(&counters, &[Reason::Type12CountLimit]);
         }
     }
@@ -379,8 +393,11 @@ fn type12_unsent_diagnostics_do_not_count() {
             let raw = control(400, 2, 0);
             let counters = Arc::new(ReflectorCounters::new());
             for gate in 0..6 {
-                let mut tx =
-                    reflect(&raw, auth, ipv6, |ctx| ctx.reflected_control_max_count = 1).unwrap();
+                let mut tx = reflect(&raw, auth, ipv6, |ctx| {
+                    ctx.reflected_control_max_count = 1;
+                    ctx.reflected_control_max_size = 180;
+                })
+                .unwrap();
                 assert!(!tx.response.tlv_conformance.is_empty());
                 let limiter = RateLimiter::with_burst(1, 1);
                 match gate {
@@ -410,6 +427,7 @@ fn type12_unsent_diagnostics_do_not_count() {
                     .is_none());
             }
             assert_counts(&counters, &[]);
+            assert_sizes(&counters, 0, 0);
             let mut tx = reflect_configured(&raw, auth, ipv6, true, false, |_| {}).unwrap();
             assert!(tx.response.tlv_conformance.is_empty());
             tx.send_next(&counters, &RateLimiter::new(0), |b, _, _| Ok(b.len()))
@@ -464,5 +482,157 @@ fn type12_simultaneous_limits_count_once_and_remain_independent_of_ber() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn type12_replaces_request_padding_before_trimming_headers() {
+    use super::diagnostics_tests::reflect_captured;
+    let mut fixed = vec![0; 20];
+    fixed[0] = 0x45;
+    let headers = crate::receiver::CapturedHeaders {
+        fixed_headers: vec![fixed.clone()],
+        ipv6_ext_headers: vec![],
+    };
+    let raw = chain(&[
+        control(0, 2, 1_000_000),
+        tlv(14, &[0; 20]),
+        tlv(1, &[0; 128]),
+    ]);
+    for auth in [false, true] {
+        let base = if auth {
+            AUTH_BASE_SIZE
+        } else {
+            UNAUTH_BASE_SIZE
+        };
+        let calculated = base + 16 + 24 + 20;
+        for removed in [0, 8] {
+            let cap = calculated - removed;
+            let mut tx = reflect_captured(&raw, auth, false, false, false, Some(&headers), |ctx| {
+                ctx.reflect_fixed_header = true;
+                ctx.reflected_control_max_size = cap as u16;
+            })
+            .unwrap();
+            assert_eq!(tx.remaining, if removed == 0 { 2 } else { 1 });
+            let counters = ReflectorCounters::new();
+            tx.send_next(&counters, &RateLimiter::new(0), |bytes, _, _| {
+                assert_signed_control(bytes, auth, removed != 0);
+                assert_eq!(bytes.len(), cap);
+                if removed == 0 {
+                    assert_eq!(&bytes[base + 20..base + 40], fixed);
+                } else {
+                    assert_eq!(&bytes[base + 16..base + 20], &[0, 1, 0, 12]);
+                }
+                Ok(bytes.len())
+            })
+            .unwrap();
+            assert_sizes(&counters, removed, removed);
+            assert_counts(
+                &counters,
+                if removed == 0 {
+                    &[]
+                } else {
+                    &[Reason::Type12SizeLimit]
+                },
+            );
+        }
+    }
+}
+
+#[test]
+fn type12_route_remainders_preserve_hmac_and_count_exact_missing_bytes() {
+    for auth in [false, true] {
+        let fixed = if auth {
+            AUTH_BASE_SIZE
+        } else {
+            UNAUTH_BASE_SIZE
+        } + 16
+            + 20;
+        for gap in 0..=4 {
+            let route = fixed + gap;
+            let mut tx = reflect(&control(400, 2, 1_000_000), auth, true, |_| {}).unwrap();
+            force_route_budget(&mut tx, auth);
+            let counters = ReflectorCounters::new();
+            let shortfall = gap % 4;
+            tx.send_next_with_mtu(
+                &counters,
+                &RateLimiter::new(0),
+                |_, _, _| Ok(route),
+                |bytes, _, _| {
+                    assert_signed_control(bytes, auth, true);
+                    assert_eq!(bytes.len(), route - shortfall);
+                    Ok(bytes.len())
+                },
+            )
+            .unwrap();
+            assert_eq!(tx.remaining, 0);
+            assert_sizes(&counters, 400 - route + shortfall, shortfall);
+            assert_counts(
+                &counters,
+                if shortfall == 0 {
+                    &[Reason::Type12RouteMtu]
+                } else {
+                    &[Reason::Type12RouteMtu, Reason::Type12PaddingUnencodable]
+                },
+            );
+        }
+    }
+}
+
+#[test]
+fn type12_all_limits_use_aligned_size_before_admin_and_route_fitting() {
+    // The aligned request is 65,536. Rate and volume both exceed their
+    // limits by one byte (per second for rate) before the cap is applied.
+    let mut tx = reflect(&control(u16::MAX, 2, 1_000_000_000), true, false, |ctx| {
+        ctx.reflected_control_max_size = 180;
+        ctx.reflected_control_max_volume = 131_071;
+        ctx.reflected_control_max_rate = 65_535;
+    })
+    .unwrap();
+    force_route_budget(&mut tx, true);
+    let counters = ReflectorCounters::new();
+    tx.send_next_with_mtu(
+        &counters,
+        &RateLimiter::new(0),
+        |_, _, _| Ok(180),
+        |bytes, _, _| {
+            assert_signed_control(bytes, true, true);
+            assert_eq!(bytes.len(), 180);
+            Ok(bytes.len())
+        },
+    )
+    .unwrap();
+    assert_counts(
+        &counters,
+        &[
+            Reason::Type12SizeLimit,
+            Reason::Type12RouteMtu,
+            Reason::Type12VolumeLimit,
+            Reason::Type12RateLimit,
+        ],
+    );
+    assert_sizes(&counters, 65_536 - 180, 0);
+    assert_eq!(tx.remaining, 0);
+}
+
+#[test]
+fn type12_zero_interval_exceeds_even_the_highest_finite_byte_rate() {
+    for count in [1, 2] {
+        let mut tx = reflect(&control(200, count, 0), false, false, |_| {}).unwrap();
+        let counters = ReflectorCounters::new();
+        tx.send_next(&counters, &RateLimiter::new(0), |bytes, _, _| {
+            assert_signed_control(bytes, false, count > 1);
+            Ok(bytes.len())
+        })
+        .unwrap();
+        assert_eq!(tx.remaining, 0);
+        assert_counts(
+            &counters,
+            if count > 1 {
+                &[Reason::Type12RateLimit]
+            } else {
+                &[]
+            },
+        );
     }
 }

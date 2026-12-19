@@ -113,6 +113,8 @@ async fn get_status(State(s): State<ControlState>) -> Json<serde_json::Value> {
             "packets_reordered": s.counters.packets_reordered.load(Ordering::Relaxed),
             "ber_conformance": s.counters.ber_conformance_counts(),
             "tlv_conformance": s.counters.tlv_conformance_counts(),
+            "type12_size_reduction_bytes": s.counters.type12_size_reduction_bytes.load(Ordering::Relaxed),
+            "type12_shortfall_bytes": s.counters.type12_shortfall_bytes.load(Ordering::Relaxed),
         },
     }))
 }

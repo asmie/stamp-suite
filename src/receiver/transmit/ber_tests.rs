@@ -288,6 +288,7 @@ fn controlled_sample_with_pattern(
     data.extend_from_slice(&list.to_bytes());
     let response = StampResponse {
         reflected_control: Some(super::super::ReflectedControlBehavior {
+            calculated_size: data.len(),
             max_size: 3000,
             extra_copies: 2,
             interval_ns: 1000,

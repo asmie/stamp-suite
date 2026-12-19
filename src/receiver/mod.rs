@@ -967,21 +967,22 @@ fn apply_semantic_tlv_processing(
     // alternate destinations and SRH overhead, before each datagram.
     let add_hmac = tlv_hmac_key.is_some() && tlvs.hmac_tlv().is_none();
     let fixed = crate::sizing::stamp_len(base_bytes.len(), 0, add_hmac)?;
-    {
-        let removed =
-            tlvs.trim_reflected_headers_to_size(fixed, ctx.reflected_control_max_size as usize);
-        if removed > 0 && tlv_conformance.has_header_reasons() {
-            tlv_conformance.retain_headers(tlvs.processed_reflected_header_count());
-        }
-        if removed > 0 {
-            crate::warn_throttled!(
-                "Removed {removed} Reflected Fixed/IPv6 Ext Header TLV(s) (Type 13/14) from \
+    let cap = usize::from(ctx.reflected_control_max_size);
+    let trim_headers =
+        |tlvs: &mut TlvList, tlv_conformance: &mut crate::tlv::TlvConformanceErrors| {
+            let removed = tlvs.trim_reflected_headers_to_size(fixed, cap);
+            if removed > 0 && tlv_conformance.has_header_reasons() {
+                tlv_conformance.retain_headers(tlvs.processed_reflected_header_count());
+            }
+            if removed > 0 {
+                crate::warn_throttled!(
+                    "Removed {removed} Reflected Fixed/IPv6 Ext Header TLV(s) (Type 13/14) from \
                  the reply to stay within the {}-byte reply-size limit \
                  (draft-ietf-ippm-stamp-ext-hdr-26 §4.2/§6.2)",
-                ctx.reflected_control_max_size
-            );
-        }
-    }
+                    ctx.reflected_control_max_size
+                );
+            }
+        };
 
     // Apply L2 and L3 Address Group filters independently
     // (RFC 10052 §§3.1.1, 3.1.2).
@@ -1084,97 +1085,48 @@ fn apply_semantic_tlv_processing(
                 return None;
             } else {
                 let requested_count = req.number_of_reflected_packets;
-                let mut non_conformant = false;
-                // RFC 10052 §3 + §5: the reflector MUST limit the rate and volume of
-                // the traffic it generates per incoming packet; a request
-                // exceeding either limit gets C=1 and a SINGLE reflected
-                // packet, not a clamped burst. `max_count` is the volume
-                // limit and the interval floor is the rate limit.
-                if requested_count > ctx.reflected_control_max_count {
-                    non_conformant = true;
-                    tlv_conformance.insert(crate::tlv::TlvConformanceReason::Type12CountLimit);
-                }
-                if requested_count > 1
-                    && req.interval_nanoseconds < ctx.reflected_control_min_interval_ns
-                {
-                    non_conformant = true;
-                    tlv_conformance.insert(crate::tlv::TlvConformanceReason::Type12IntervalLimit);
-                }
-
-                // RFC 10052 §3 length rules: the reflected length is the larger of
-                //  (a) the base reply plus echoed TLVs *excluding* Extra
-                //      Padding TLVs (so replies can shrink below the
-                //      received packet's size), and
-                //  (b) the requested length aligned up to a 4-octet boundary,
-                // capped administratively here and by the actual reply
-                // route MTU in the shared send path, before final signatures.
+                // RFC 10052 §3 replaces request padding. Remove it before
+                // deciding whether any optional reflected headers must go.
                 let ber_padding_len = tlvs
                     .non_hmac_tlvs()
                     .iter()
                     .find(|t| t.tlv_type == TlvType::ExtraPadding)
                     .map(|t| t.value.len());
                 tlvs.remove_extra_padding_tlvs();
-                let current = fixed.checked_add(tlvs.wire_size())?;
-                let aligned_req = crate::sizing::aligned_request(req.length_of_reflected_packet);
-                let cap = ctx.reflected_control_max_size as usize;
-                if aligned_req > cap {
-                    non_conformant = true;
-                    tlv_conformance.insert(crate::tlv::TlvConformanceReason::Type12SizeLimit);
-                }
-                let target = aligned_req.min(cap);
-                if !tlvs.add_reply_padding(target.saturating_sub(current)) {
-                    non_conformant = true;
-                    tlv_conformance
-                        .insert(crate::tlv::TlvConformanceReason::Type12PaddingUnencodable);
-                }
-
-                // RFC 10052 §3: limit the data rate and volume each request
-                // can generate. Exceeding either gives one C-flagged reply.
-                let reply_len = target.max(current) as u128;
-                let count = u128::from(requested_count);
-                if reply_len * count > u128::from(ctx.reflected_control_max_volume) {
-                    non_conformant = true;
-                    tlv_conformance.insert(crate::tlv::TlvConformanceReason::Type12VolumeLimit);
-                }
-                if requested_count > 1 {
-                    let interval = u128::from(req.interval_nanoseconds.max(1));
-                    // Compare the rational rate without rounding: integer
-                    // division can hide a fractional byte/s over the ceiling.
-                    if reply_len * 1_000_000_000
-                        > u128::from(ctx.reflected_control_max_rate) * interval
-                    {
-                        non_conformant = true;
-                        tlv_conformance.insert(crate::tlv::TlvConformanceReason::Type12RateLimit);
-                    }
-                }
-                // RFC 10052 §5: also bound how long one request keeps the
-                // reflector busy. A burst holds a reply-queue slot until its
-                // last copy, (count - 1) x interval after the first reply.
-                if burst_exceeds_duration(
+                let unpadded = fixed.checked_add(tlvs.wire_size())?;
+                let calculated_size = unpadded.max(crate::sizing::aligned_request(
+                    req.length_of_reflected_packet,
+                ));
+                let mut limits = reflected_control::burst_limits(
+                    ctx,
                     requested_count,
                     req.interval_nanoseconds,
-                    ctx.reflected_control_max_duration_ms,
-                ) {
-                    non_conformant = true;
-                    tlv_conformance.insert(crate::tlv::TlvConformanceReason::Type12DurationLimit);
+                    calculated_size,
+                );
+                let current = if unpadded > cap {
+                    trim_headers(tlvs, &mut tlv_conformance);
+                    fixed.checked_add(tlvs.wire_size())?
+                } else {
+                    unpadded
+                };
+                let target = calculated_size.min(cap);
+                if !tlvs.add_reply_padding(target.saturating_sub(current)) {
+                    limits.insert(crate::tlv::TlvConformanceReason::Type12PaddingUnencodable);
                 }
-
                 ber_conformance = tlvs.finish_ber_padding_with_pattern(ber_padding_len, pattern);
                 if ber_conformance.contains(crate::ber::BerConformanceReason::PaddingResized) {
                     // The exact target would have ended in an incomplete pattern.
-                    non_conformant = true;
-                    tlv_conformance
-                        .insert(crate::tlv::TlvConformanceReason::Type12PaddingUnencodable);
+                    limits.insert(crate::tlv::TlvConformanceReason::Type12PaddingUnencodable);
                 }
-                if non_conformant {
-                    tlvs.mark_control_nonconformant(&mut ber_conformance);
-                }
-                let extra_copies = if non_conformant {
-                    0
-                } else {
+                let extra_copies = if limits.is_empty() {
                     requested_count - 1
+                } else {
+                    tlv_conformance.merge(limits);
+                    tlvs.mark_control_nonconformant(&mut ber_conformance);
+                    0
                 };
                 Some(ReflectedControlBehavior {
+                    calculated_size,
                     max_size: ctx.reflected_control_max_size,
                     extra_copies,
                     interval_ns: req
@@ -1186,6 +1138,10 @@ fn apply_semantic_tlv_processing(
         }
         None => None,
     };
+
+    if reflected_control.is_none() {
+        trim_headers(tlvs, &mut tlv_conformance);
+    }
 
     // Sign after all TLV mutations, using reflector flags (U=0, RFC 8972 §4).
     // The caller passes a key only when this reply is to be signed (see

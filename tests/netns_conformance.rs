@@ -734,6 +734,114 @@ fn scenario_6_type12_multi_reply() {
     );
 }
 
+/// RFC 10052 §3. Bypass sender backoff to exercise rejected bursts. Use
+/// literal wire fields and count every datagram in the reflector capture.
+#[test]
+#[ignore = "privileged netns tier: STAMP_NETNS_TESTS=1 + root"]
+fn scenario_6b_type12_limits() {
+    let scen = "6b_type12_limits";
+    if let Err(r) = netns::require_env() {
+        return netns::emit_skip(scen, &r);
+    }
+    let fx = match NetnsFixture::new() {
+        Ok(f) => f,
+        Err(e) => return netns::emit_skip(scen, &e),
+    };
+    for (ip, overhead) in [
+        (IpAddr::V4(fx.reflector_v4()), 28),
+        (IpAddr::V6(fx.reflector_v6()), 48),
+    ] {
+        for admin in [2048, 1399] {
+            let _reflector = fx
+                .spawn_reflector(
+                    ip,
+                    &[
+                        "--reflected-control-max-count",
+                        "3",
+                        "--reflected-control-max-size",
+                        &admin.to_string(),
+                        "--reflected-control-max-rate",
+                        "5000",
+                        "--reflected-control-max-volume",
+                        "3000",
+                    ],
+                    netns::BIN,
+                )
+                .unwrap();
+            let cap = fx.start_capture().unwrap();
+            // The first two cases request exactly 5000 B/s and 3000 B.
+            // Only the route, local size cap and BER alignment can bind.
+            let target = admin.min(1500 - overhead);
+            let cases = [
+                (1499u16, 2u16, 300_000_000u32, target, false),
+                (1500, 2, 300_000_000, target - (target - 85) % 5, true),
+                (100, 4, 20_000_000, 100, false),    // count
+                (500, 2, 99_999_999, 500, false),    // fractional rate excess
+                (1004, 3, 201_000_000, 1004, false), // volume only
+                (100, 0, 0, 0, false),               // no replies
+            ];
+            let pattern = [1, 2, 3, 4, 5];
+            let mut probes = Vec::new();
+            for (i, (size, count, interval, _, ber)) in cases.iter().enumerate() {
+                let mut raw = base_unauth(i as u32 + 1).to_bytes().to_vec();
+                raw.extend([0x80, 12, 0, 12]);
+                raw.extend(size.to_be_bytes());
+                raw.extend(count.to_be_bytes());
+                raw.extend(interval.to_be_bytes());
+                raw.extend([0; 4]);
+                if *ber {
+                    raw.extend([0x80, 15, 0, 17]);
+                    raw.extend([0; 8]);
+                    raw.extend([0x80, 13, 0, 5]);
+                    raw.extend(pattern);
+                    raw.extend([0x80, 1, 0, 5]);
+                    raw.extend(pattern);
+                }
+                fx.udp_exchange_from_sender(
+                    SocketAddr::new(ip, fx.port()),
+                    &raw,
+                    None,
+                    Duration::from_millis(500),
+                )
+                .unwrap();
+                probes.push(raw);
+            }
+            // Even the last possible extra copy (402 ms) must be visible.
+            thread::sleep(Duration::from_millis(500));
+            let packets = cap.stop();
+            let requests = requests(&packets, fx.port());
+            let replies = replies(&packets, fx.port());
+            assert_eq!(requests.len(), probes.len());
+            assert_eq!(replies.len(), probes.len() - 1);
+            for (probe, (_, count, _, expected, ber)) in probes.iter().zip(cases) {
+                assert!(requests.iter().any(|r| r.payload == *probe));
+                let mut copies = replies.iter().filter(|r| r.payload[24..28] == probe[..4]);
+                if count != 0 {
+                    let bytes = &copies.next().expect("missing Type 12 reply").payload;
+                    assert_eq!(bytes.len(), expected, "ip={ip} admin={admin}");
+                    assert_eq!(bytes[44], 0x10); // C only
+                    assert_eq!(&bytes[45..60], &probe[45..60]);
+                    let list = reply_tlvs(bytes).unwrap();
+                    let pad = find_tlv(&list, TlvType::ExtraPadding).unwrap();
+                    if ber {
+                        let metadata = find_tlv(&list, TlvType::ResidualBer).unwrap();
+                        assert!(metadata.flags.conformant_reflected);
+                        assert_eq!(&metadata.value[..8], &[0; 8]);
+                        assert_eq!(pad.value, pattern.repeat((expected - 85) / 5));
+                    } else {
+                        assert_eq!(pad.value, vec![0; expected - 64]);
+                    }
+                }
+                assert!(copies.next().is_none(), "unexpected copy for {ip}");
+            }
+        }
+    }
+    netns::emit_pass(
+        scen,
+        "IPv4/IPv6 MTU, BER, size, count, rate, volume and zero replies",
+    );
+}
+
 // ==========================================================================
 // Scenario 7: BER on the wire. The Bit Pattern fills the Extra Padding TLV,
 // and the reflector's Bit Error Count is 0 on a clean channel

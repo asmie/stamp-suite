@@ -558,12 +558,17 @@ fn prometheus_uses_only_fixed_reason_labels_and_honors_runtime_disable() {
         }
         counters.metrics_enabled = false;
         counters.record_tlv_conformance(tlv_report);
+        counters.record_type12_size(1500, 1472, 1470);
+        assert!(!handle.render().contains("stamp_reflector_type12_"));
         assert!(!handle
             .render()
             .contains("stamp_reflector_tlv_conformance_total"));
         counters.metrics_enabled = true;
         counters.record_tlv_conformance(tlv_report);
+        counters.record_type12_size(1500, 1472, 1470);
         let text = handle.render();
+        assert!(text.contains("stamp_reflector_type12_size_reduction_bytes_total 30"));
+        assert!(text.contains("stamp_reflector_type12_shortfall_bytes_total 2"));
         let tlv_rows: Vec<_> = text
             .lines()
             .filter(|l| l.starts_with("stamp_reflector_tlv_conformance_total{"))

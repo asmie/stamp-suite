@@ -101,6 +101,8 @@ and schema errors use the same HTTP status codes with the JSON body
       "empty_padding": 0,
       "type12_nonconformant": 0
     },
+    "type12_size_reduction_bytes": 0,
+    "type12_shortfall_bytes": 0,
     "tlv_conformance": {
       "type12_count_limit": 0,
       "type12_interval_limit": 0,
@@ -157,6 +159,15 @@ reason. `short_pattern` counts pattern lengths below four bytes, and
 present even when their counts are zero. See
 [BER diagnostics](ber-migration.md#conformance-diagnostics).
 
+For each successful Type 12 send, `counters.type12_size_reduction_bytes`
+accumulates the calculated payload length minus the sent payload length.
+`counters.type12_shortfall_bytes` counts only bytes missing below the smaller
+of the calculated length and the route payload budget. For a calculated
+1500-byte reply with 1472 bytes available and 1470 bytes sent, the totals
+increase by 30 and 2 respectively. Failed attempts and suppressed copies
+contribute nothing. Debug logging on `stamp_suite::tlv::conformance` shows
+the calculation for each shortened reply.
+
 `counters.tlv_conformance` uses the same rules for other C conditions: Type 12
 limits, header reflection, nested control children, CoS marking that the
 backend cannot apply, the third-DSCP fallback, and C flags preserved from the
@@ -169,12 +180,12 @@ can be missing from `/metrics`. The Type 12 reasons are:
 | --- | --- |
 | `type12_count_limit` | The requested count is above the configured maximum. |
 | `type12_interval_limit` | A request for several copies asks for an interval below the configured floor. |
-| `type12_size_limit` | The rounded requested size is above the configured cap, or the cap is the limiting factor when the reply is shaped at send time. |
+| `type12_size_limit` | The calculated size including echoed fields and any response HMAC is above the configured cap, or the cap is the limiting factor when the reply is shaped at send time. |
 | `type12_rate_limit` | The requested byte rate for several copies is above the configured maximum. |
 | `type12_volume_limit` | The requested total bytes are above the configured maximum. |
 | `type12_duration_limit` | The requested burst, (count - 1) × interval, lasts longer than the configured maximum. |
 | `type12_route_mtu` | The route's payload budget is the limiting factor when a processed Type 12 reply is shaped. |
-| `type12_padding_unencodable` | The requested size leaves a gap too small for a padding TLV header or requires a partial BER pattern. |
+| `type12_padding_unencodable` | The calculated size or a tighter payload budget leaves a gap too small for a padding TLV header or requires a partial BER pattern. |
 
 If the route budget and a configured cap give the same limit during shaping,
 both reasons count. When a send attempt fails, the reasons it found at send

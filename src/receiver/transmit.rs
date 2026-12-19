@@ -344,14 +344,22 @@ impl Transmission {
                     }
                     tlv_conformance.retain_headers(retained);
                 }
-                if clamped && has_control_c(attempt, base) {
-                    // Ties mean both constraints bind. Rebuild these reasons
-                    // for each attempt, so a failed route never gets counted.
-                    if route_cap <= admin_cap {
-                        tlv_conformance.insert(crate::tlv::TlvConformanceReason::Type12RouteMtu);
-                    }
-                    if admin_cap <= route_cap {
-                        tlv_conformance.insert(crate::tlv::TlvConformanceReason::Type12SizeLimit);
+                if let Some(control) = self.response.reflected_control {
+                    use crate::tlv::TlvConformanceReason as Reason;
+
+                    // An earlier cap or BER rounding may already have reduced
+                    // the payload below this route's budget. Check the original
+                    // calculation so tied limits survive even without a refit.
+                    if control.calculated_size > cap && has_control_c(attempt, base) {
+                        if route_cap <= admin_cap {
+                            tlv_conformance.insert(Reason::Type12RouteMtu);
+                        }
+                        if admin_cap <= route_cap {
+                            tlv_conformance.insert(Reason::Type12SizeLimit);
+                        }
+                        if attempt.len() < cap {
+                            tlv_conformance.insert(Reason::Type12PaddingUnencodable);
+                        }
                     }
                 }
                 let timestamp = crate::time::generate_timestamp(self.clock);
@@ -373,6 +381,9 @@ impl Transmission {
                 }
                 send(attempt, target, options).and_then(|sent| {
                     if sent == attempt.len() {
+                        if let Some(control) = self.response.reflected_control {
+                            counters.record_type12_size(control.calculated_size, route_cap, sent);
+                        }
                         Ok(timestamp)
                     } else {
                         Err(io::Error::new(

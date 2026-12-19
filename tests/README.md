@@ -330,7 +330,7 @@ number of ignored tests per target:
 | --- | --- |
 | pnet only (`ttl-pnet`) | `pnet_loopback_test` (3), `pnet_endpoint_test` (5), `pnet_nested_headers_test` (1), `header_request_wire_test` (1), `header_reflection_wire_test` (1), `sender_zero_checksum_test` (1) |
 | default | `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1) |
-| all-features (nix) | `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (1), `header_reflection_wire_test` (1), `netns_conformance` (9), `route_mtu_test` (2) |
+| all-features (nix) | `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (1), `header_reflection_wire_test` (1), `netns_conformance` (10), `route_mtu_test` (2) |
 
 The script rejects an executable whose ignored-test count is wrong or zero, so
 a build with the wrong backend cannot pass with an empty suite.

@@ -813,8 +813,11 @@ queue slot for that long, so without the cap a few hundred requests with long
 intervals could fill the queue for minutes. A burst of exactly the limit is
 admitted.
 
-Fractional rate excess also gets C: a 500-byte reply every 99,999,999 ns exceeds
-a 5,000 B/s ceiling. A rate or volume exactly equal to its ceiling is admitted.
+The reflector checks rate and volume against the calculated payload before
+applying size limits. A multi-copy request with zero spacing exceeds every
+finite byte rate, even with the interval floor disabled. A 500-byte reply
+every 99,999,999 ns also exceeds a 5,000 B/s ceiling. A rate or volume exactly
+equal to its ceiling is admitted.
 Each well-formed Address Group filter must match a local address; any mismatch
 suppresses the reply even if a later filter matches. Local MAC addresses are
 six bytes, so an L2 group with a two- or eight-byte mask (Sub-TLV Length 4 or
@@ -857,8 +860,14 @@ under load. Rate limiting or a send failure can end a burst early.
 
 ### Reply size and route MTU
 
-`--reflected-control-max-size` (default 1500) is an administrative limit on the
-STAMP payload of a padded reply (RFC 10052 §3). On Linux, both reflector
+For an admitted Type 12 request the reflector removes incoming Extra Padding,
+includes the echoed TLVs and response HMAC in the base size, then takes the
+larger of that size and the requested length rounded up to four bytes.
+`--reflected-control-max-size` (default 1500) caps this STAMP payload. When
+needed, the reflector removes whole optional headers and fills the remaining
+space with Extra Padding. BER padding contains only whole patterns.
+
+On Linux, both reflector
 backends also look up the reply's route in the kernel before each send, and
 this works with wildcard binds and alternate return addresses. With
 `--interface`, the lookup is limited to that interface or VRF, as the reply
@@ -1364,6 +1373,13 @@ at send time. A header reason counts only when the offending header stays in
 the sent reply. The log target is `stamp_suite::tlv::conformance`; BER uses
 `stamp_suite::ber::conformance`. The Type 12 and BER counters are separate.
 Metrics disabled at runtime emit no series.
+
+`stamp_reflector_type12_size_reduction_bytes_total` counts the difference
+between calculated and sent payload lengths. The subset
+`stamp_reflector_type12_shortfall_bytes_total` measures how far replies fall
+short after accounting for the route MTU. A reply that fills the route budget
+adds zero shortfall. See [control status](control-plane.md#status) for an
+example with BER rounding.
 
 - `cos_marking_unavailable` counts RPE=01 after a marking failure.
 - `cos_dscp_fallback` counts replies where the reflector picked a third DSCP

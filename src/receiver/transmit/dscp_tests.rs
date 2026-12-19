@@ -10,9 +10,9 @@ fn reflect(policy: CosAdmissionPolicy, auth: bool, ipv6: bool, peer_c: bool) -> 
     if peer_c {
         cos[0] |= TlvFlags::C;
     }
-    // Three copies. A C flag the peer sent is cleared by incoming-flag
+    // Three copies spaced 1 ms apart. A C flag the peer sent is cleared by incoming-flag
     // normalization, so only a local third-value fallback sets it.
-    cos.extend(tlv(12, &[0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0]));
+    cos.extend(tlv(12, &[0, 0, 0, 3, 0, 15, 66, 64, 0, 0, 0, 0]));
     let mut tx = reflect_configured(&cos, auth, ipv6, false, false, |ctx| {
         ctx.cos_policy = policy;
         ctx.received_dscp = 10;

@@ -120,6 +120,12 @@ impl TlvList {
     /// "excluding any Extra Padding TLVs" so a Session-Sender can request
     /// replies *shorter* than its test packet.
     pub fn remove_extra_padding_tlvs(&mut self) {
+        // On a valid list only padding can follow the HMAC. Once all
+        // padding is gone, canonical order is already the wire order.
+        // Malformed echoes still need the index map (e.g. duplicate HMACs).
+        if !self.malformed_echo {
+            self.wire_order = None;
+        }
         self.retain_non_hmac(|t| t.tlv_type != TlvType::ExtraPadding);
     }
 

@@ -29,6 +29,10 @@ pub struct ReflectorCounters {
     /// alongside the replay count so an operator can tell benign reordering
     /// from an actual duplicate.
     pub packets_reordered: AtomicU64,
+    /// Calculated Type 12 payload bytes omitted across successful replies.
+    pub type12_size_reduction_bytes: AtomicU64,
+    /// Subset omitted below the smaller of calculated size and route budget.
+    pub type12_shortfall_bytes: AtomicU64,
     /// Successful reflected datagrams per TLV C condition or preserved peer flag.
     tlv_conformance: [AtomicU64; crate::tlv::TlvConformanceReason::ALL.len()],
     /// Successful reflected datagrams per locally generated BER C condition.
@@ -57,6 +61,8 @@ impl ReflectorCounters {
             packets_rate_limited: AtomicU64::new(0),
             packets_replayed: AtomicU64::new(0),
             packets_reordered: AtomicU64::new(0),
+            type12_size_reduction_bytes: AtomicU64::new(0),
+            type12_shortfall_bytes: AtomicU64::new(0),
             tlv_conformance: std::array::from_fn(|_| AtomicU64::new(0)),
             ber_conformance: std::array::from_fn(|_| AtomicU64::new(0)),
             expect_ber,
@@ -147,6 +153,27 @@ impl ReflectorCounters {
             .into_iter()
             .map(|reason| (reason.label(), self.tlv_conformance_count(reason)))
             .collect()
+    }
+
+    pub(super) fn record_type12_size(&self, calculated: usize, route: usize, sent: usize) {
+        let reduction = calculated.saturating_sub(sent) as u64;
+        if reduction == 0 {
+            return;
+        }
+        let target = calculated.min(route);
+        let shortfall = target.saturating_sub(sent) as u64;
+        self.type12_size_reduction_bytes
+            .fetch_add(reduction, Ordering::Relaxed);
+        if shortfall > 0 {
+            self.type12_shortfall_bytes
+                .fetch_add(shortfall, Ordering::Relaxed);
+        }
+        log::debug!(target: "stamp_suite::tlv::conformance",
+            "Type 12 payload calculated={calculated} target={target} sent={sent} shortfall={shortfall} bytes");
+        #[cfg(feature = "metrics")]
+        if self.metrics_enabled {
+            crate::metrics::reflector_metrics::record_type12_size(reduction, shortfall);
+        }
     }
 
     pub(super) fn record_tlv_conformance(&self, reasons: crate::tlv::TlvConformanceErrors) {

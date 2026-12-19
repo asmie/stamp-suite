@@ -267,6 +267,8 @@ async fn status_reports_uptime_and_counters() {
     // RFC 10052 §5 detection is observable without a log-level change.
     assert_eq!(v["counters"]["packets_replayed"], 0);
     assert_eq!(v["counters"]["packets_reordered"], 0);
+    assert_eq!(v["counters"]["type12_size_reduction_bytes"], 0);
+    assert_eq!(v["counters"]["type12_shortfall_bytes"], 0);
     let tlv = v["counters"]["tlv_conformance"].as_object().unwrap();
     assert_eq!(tlv.len(), crate::tlv::TlvConformanceReason::ALL.len());
     for reason in crate::tlv::TlvConformanceReason::ALL {

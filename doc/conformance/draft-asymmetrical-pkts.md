@@ -35,8 +35,8 @@ trimmed with `...`.
 | asym-3-04 | "A Session-Sender MAY include the Reflected Test Packet Control TLV in a STAMP test packet." | MAY | Sender | Compliant | `src/configuration.rs::Configuration::reflected_control_count`; `src/sender/packet.rs::build_reflected_control_tlv` adds the TLV for count 0, a maximum above 1 or `--reflected-control-no-ext-hdr`. Tests include `build_reflected_control_tlv_only_when_requested` and `tests/sender_measurement_test.rs::explicit_zero_count_never_requests_a_reply_or_records_loss`. |
 | asym-3-05 | "the Session-Reflector MUST transmit a sequence of reflected test packets according to the following rules" | MUST | Reflector | Compliant | `src/receiver/mod.rs::apply_semantic_tlv_processing` yields a `ReflectedControlBehavior`; both backends send it through `src/receiver/transmit/queue.rs::ReplyQueue`. Test: `tests/burst_transmission_test.rs`. See [decision order](#type-12-decision-order). |
 | asym-3-06 | "The length of the reflected test packet MUST be the largest of" [base packet without Extra Padding, or the request aligned to four octets] | MUST | Reflector | Compliant | `src/receiver/mod.rs::apply_semantic_tlv_processing` drops echoed Extra Padding, rounds the request up to a multiple of four with `src/sizing.rs::aligned_request` and pads if larger. Tests include `src/sizing.rs::alignment_and_padding_boundaries`, `reflected_control_strips_echoed_extra_padding`, `reflected_control_pads_to_four_octet_aligned_length`. |
-| asym-3-07 | "the Session-Reflector MUST use the Extra Padding TLV ... to increase the length of the reflected test packet" | MUST | Reflector | Compliant | `src/receiver/mod.rs::apply_semantic_tlv_processing` adds `src/tlv/typed/extra_padding.rs::new_zeros`. Tests: `a1_reflected_control_length_padding_within_cap`, `tests/netns_conformance.rs::scenario_6_type12_multi_reply`. |
-| asym-3-08 | "If the calculated length ... exceeds the MTU ..., the Session-Reflector MUST set the C flag ... and MUST transmit a single reflected packet of the length equal to MTU" | MUST | Reflector | Partial | `src/receiver/mtu.rs`, `src/receiver/transmit/shape.rs::fit_reply`; Linux, Windows and supported macOS IPv6 adapters; see [route MTU](#reply-size-and-route-mtu). Tests: `tests/route_mtu_test.rs`, `a1_reflected_control_length_request_exceeds_cap_sets_c_flag`, [namespace test](../testing-netns.md#reply-route-mtu-regression). |
+| asym-3-07 | "the Session-Reflector MUST use the Extra Padding TLV ... to increase the length of the reflected test packet" | MUST | Reflector | Compliant | `src/receiver/mod.rs::apply_semantic_tlv_processing` adds Extra Padding with `src/tlv/list/processing.rs::add_reply_padding`. Tests: `a1_reflected_control_length_padding_within_cap`, `tests/netns_conformance.rs::scenario_6_type12_multi_reply`. |
+| asym-3-08 | "If the calculated length ... exceeds the MTU ..., the Session-Reflector MUST set the C flag ... and MUST transmit a single reflected packet of the length equal to MTU" | MUST | Reflector | Partial | `src/receiver/mtu.rs`, `src/receiver/transmit/shape.rs::fit_reply`; Linux, Windows and supported macOS IPv6 adapters; see [route MTU](#reply-size-and-route-mtu). Tests: `tests/netns_conformance.rs::scenario_6b_type12_limits`, `tests/route_mtu_test.rs`, `a1_reflected_control_length_request_exceeds_cap_sets_c_flag`, [namespace test](../testing-netns.md#reply-route-mtu-regression). |
 | asym-3-09 | "Otherwise, the Session-Reflector MUST set the C flag to 0 in each reflected test packet" [MTU context] | MUST | Reflector | Compliant | `src/receiver/mod.rs::apply_semantic_tlv_processing` sets C only on the non-conformant branch. Tests in `tests/tlv_flag_semantics.rs`: `a1_reflected_control_length_padding_within_cap`, `c_flag_clear_when_reflected_control_request_within_caps`. |
 | asym-3-10 | "The number of reflected test packets in the sequence MUST equal the value of the Number of the Reflected Packets field." | MUST | Reflector | Compliant | `Transmission::send_next` (`src/receiver/transmit.rs`) and `ReplyQueue::schedule_next` (`src/receiver/transmit/queue.rs`) send the first reply plus the admitted copies. Test: `tests/burst_transmission_test.rs`. A send failure ends a burst early. |
 | asym-3-11 | "the interval between the transmission of two consecutive reflected packets ... MUST be equal to the value in the Interval Between the Reflected Packets field" | MUST | Reflector | Partial | `src/receiver/transmit/queue.rs::ReplyQueue::schedule_next` schedules each copy one configured interval after the preceding successful send completes; OS scheduling and finalization can extend the wire gap. `tests/burst_transmission_test.rs` exercises burst dispatch, without proving nanosecond equality. See [Burst timing](#burst-timing). |
@@ -116,6 +116,12 @@ sent, so the duration limit bounds how long one request keeps that slot
 fill the default queue for about 64 s. A duration exactly at the limit is
 admitted (`src/receiver/mod.rs::burst_exceeds_duration`).
 
+`src/receiver/reflected_control.rs::burst_limits` evaluates all ceilings
+against the calculated size before administrative or route limits. A
+multi-copy request with zero spacing exceeds every configured byte rate.
+`tests/netns_conformance.rs::scenario_6b_type12_limits` captures the count,
+rate, volume and zero-reply cases separately over IPv4 and IPv6.
+
 The rate check compares wide integer products instead of a rounded
 bytes-per-second quotient, so fractional excess is rejected: 500 bytes every
 99,999,999 ns exceeds 5,000 B/s. The control API (`PATCH /v1/caps`) and the
@@ -141,7 +147,19 @@ result. macOS does not cover IPv4, mapped peers, interface pinning (including
 port-specific routing policy. See
 [reply route MTU](../usage.md#reply-size-and-route-mtu) for platform limits.
 
+The reflector removes incoming padding before checking whether the optional
+headers fit. The signed test `type12_replaces_request_padding_before_trimming_headers`
+covers retention and removal. [Status counters](../control-plane.md#status)
+report the total reduction and the shortfall below the route target separately.
+`type12_route_remainders_preserve_hmac_and_count_exact_missing_bytes` checks
+the exact difference and the final signatures.
+
 Limits behind the Partial score of asym-3-08:
+
+- A lower administrative payload cap takes precedence over filling the route
+  MTU. If mandatory fields exceed either budget, the reflector drops the
+  reply. The capture test `scenario_6b_type12_limits` checks both the full
+  1500-byte IP packet and a 1399-byte payload cap.
 
 - When the budget leaves a remainder of 1 to 3 bytes, no TLV header fits, so the
   reply stays slightly short of the MTU.

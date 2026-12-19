@@ -90,6 +90,10 @@ proptest::proptest! {
         // A structural mutation followed by regeneration must discard the old
         // parsed offset and sign the current prefix.
         parsed.remove_extra_padding_tlvs();
+        proptest::prop_assert!(parsed.wire_order.is_none());
+        // BER places padding after the HMAC. Otherwise it was first.
+        let unpadded = if ber { &bytes[..40] } else { &bytes[bytes.len() - 28..] };
+        proptest::prop_assert_eq!(parsed.to_bytes(), unpadded);
         parsed.set_hmac_response(&key, &seq);
         proptest::prop_assert!(parsed.verify_hmac(&key, &seq, &parsed.to_bytes()).is_ok());
     }

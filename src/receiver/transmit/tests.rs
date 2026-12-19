@@ -107,6 +107,7 @@ fn sample(auth: bool, action: ReturnPathAction) -> Transmission {
         cos_request: Some((46, 0)),
         return_path_action: action,
         reflected_control: Some(super::super::ReflectedControlBehavior {
+            calculated_size: data.len(),
             max_size: 1500,
             extra_copies: 2,
             interval_ns: 1,

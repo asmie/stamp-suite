@@ -1178,6 +1178,7 @@ mod tests {
             let response = super::super::StampResponse {
                 tlv_processed: true,
                 reflected_control: Some(super::super::ReflectedControlBehavior {
+                    calculated_size: 44,
                     max_size: 1500,
                     extra_copies: 2,
                     interval_ns: interval,
@@ -1270,6 +1271,7 @@ mod tests {
             let response = super::super::StampResponse {
                 tlv_processed: true,
                 reflected_control: Some(super::super::ReflectedControlBehavior {
+                    calculated_size: data.len(),
                     max_size: 1500,
                     extra_copies: extra,
                     interval_ns: 120_000_000,
@@ -1334,6 +1336,7 @@ mod tests {
             let response = super::super::StampResponse {
                 tlv_processed: true,
                 reflected_control: controlled.then_some(super::super::ReflectedControlBehavior {
+                    calculated_size: data.len(),
                     max_size: 1500,
                     extra_copies: 2,
                     interval_ns: 0,

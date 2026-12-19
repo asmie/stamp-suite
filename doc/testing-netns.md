@@ -22,12 +22,12 @@ privileges. Build the pnet reflector first (see
 
 ```sh
 cargo test --locked --test netns_conformance --no-run --message-format=json > /tmp/netns-artifacts.json
-python3 scripts/run_privileged_test.py /tmp/netns-artifacts.json netns_conformance 9 \
+python3 scripts/run_privileged_test.py /tmp/netns-artifacts.json netns_conformance 10 \
   sudo env STAMP_NETNS_TESTS=1 STAMP_NETNS_PNET_BIN="$PWD/target/pnet/debug/stamp-suite"
 ```
 
 `scripts/run_privileged_test.py` picks exactly one test executable from the
-Cargo JSON and checks that it lists the expected number of ignored tests (9
+Cargo JSON and checks that it lists the expected number of ignored tests (10
 here). It sets `STAMP_REQUIRE_PRIVILEGED=1` after the prefix command and runs
 the tests serially with their output shown. The count check stops a build with
 the wrong features from passing with an empty suite. Effective root can be
@@ -97,6 +97,7 @@ Set `STAMP_NETNS_CAPTURE_DIR` to a directory to keep each completed pcap (see
 | 4b | `scenario_4b_ext_hdr_pnet_capture` | draft-ietf-ippm-stamp-ext-hdr-26 §4.1 and §4.2: the pnet backend captures an injected 16-byte Destination Options header and returns it in the Type 13 value with C clear (checked from offset 8). |
 | 5 | `scenario_5_address_group_filters` | RFC 10052 §3.1.1 and §3.1.2: a matching L2 (own MAC) or L3 (own prefix) Address Group gets a reply; a non-matching one drops the packet. |
 | 6 | `scenario_6_type12_multi_reply` | RFC 10052 §§3 and 5. Capture requests for 1, 2, 3 and 4 copies, check the initial unpadded reply and later 200-byte replies, and measure gaps within the last burst. |
+| 6b | `scenario_6b_type12_limits` | RFC 10052 §3. Verify zero replies or a single C reply in IPv4 and IPv6 captures. Check the 1500-byte egress MTU, a 1399-byte payload cap, complete five-byte BER patterns and independent count, byte-rate and volume limits. |
 | 7 | `scenario_7_ber_onwire` | draft-ietf-bpm-stamp-ber-02 §5: the bit pattern (0xFF00FF00) fills the Extra Padding TLV on the wire, and the reflector's Bit Error Count is 0 on a clean link. |
 | 8 | `scenario_8_ttl_egress_marking` | draft-ietf-ippm-stamp-ext-hdr-26 §3.1: outgoing test packets carry IP TTL 255. |
 

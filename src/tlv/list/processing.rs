@@ -781,9 +781,12 @@ impl TlvList {
         let Some(len) = crate::sizing::padding_value_len(budget) else {
             return budget == 0;
         };
-        let mut pad = crate::tlv::ExtraPaddingTlv::new_zeros(usize::from(len)).to_raw();
-        pad.clear_reflector_flags();
-        self.push(pad).is_ok()
+        self.push(RawTlv::with_flags(
+            TlvFlags::default(),
+            TlvType::ExtraPadding,
+            vec![0; usize::from(len)],
+        ))
+        .is_ok()
     }
 
     /// Propagate RFC 10052 limits to processed BER metadata even if the

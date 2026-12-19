@@ -177,6 +177,7 @@ fn fixture(case: Case) -> Transmission {
             cos_request: (case.scenario == Scenario::Cos).then_some((46, 1)),
             return_path_action: action,
             reflected_control: controlled.then_some(super::super::ReflectedControlBehavior {
+                calculated_size: data.len(),
                 max_size: PAYLOAD as u16,
                 extra_copies: extra,
                 interval_ns: 1,

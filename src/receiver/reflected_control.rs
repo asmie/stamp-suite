@@ -12,6 +12,9 @@ use crate::tlv::TlvSpan;
 /// `extra_copies` is 0, no additional sends are needed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReflectedControlBehavior {
+    /// RFC 10052 §3 payload size before administrative and route limits.
+    /// The aligned request alone can be 65,536 bytes.
+    pub calculated_size: usize,
     /// Administrative payload cap captured when this request was processed.
     pub max_size: u16,
     /// Additional reply packets to emit after the primary reply
@@ -24,6 +27,45 @@ pub struct ReflectedControlBehavior {
     /// headers, so the sub-TLV gets C set. Duplicate requests also get C set
     /// but leave this field false.
     pub suppress_reply_ext_headers: bool,
+}
+
+/// Evaluate every limit against the same proposed burst, before any
+/// reduction to a single reply or rounding down to complete BER patterns.
+pub(super) fn burst_limits(
+    ctx: &ProcessingContext,
+    count: u16,
+    interval_ns: u32,
+    calculated_size: usize,
+) -> crate::tlv::TlvConformanceErrors {
+    use crate::tlv::TlvConformanceReason as Reason;
+
+    let mut reasons = crate::tlv::TlvConformanceErrors::default();
+    if calculated_size > usize::from(ctx.reflected_control_max_size) {
+        reasons.insert(Reason::Type12SizeLimit);
+    }
+    if count > ctx.reflected_control_max_count {
+        reasons.insert(Reason::Type12CountLimit);
+    }
+    let bytes = calculated_size as u128;
+    if bytes * u128::from(count) > u128::from(ctx.reflected_control_max_volume) {
+        reasons.insert(Reason::Type12VolumeLimit);
+    }
+    if count > 1 {
+        if interval_ns < ctx.reflected_control_min_interval_ns {
+            reasons.insert(Reason::Type12IntervalLimit);
+        }
+        // Cross multiplication catches fractional excess. A zero interval
+        // exceeds every finite rate, even when the interval floor is zero.
+        if bytes * 1_000_000_000
+            > u128::from(ctx.reflected_control_max_rate) * u128::from(interval_ns)
+        {
+            reasons.insert(Reason::Type12RateLimit);
+        }
+        if burst_exceeds_duration(count, interval_ns, ctx.reflected_control_max_duration_ms) {
+            reasons.insert(Reason::Type12DurationLimit);
+        }
+    }
+    reasons
 }
 
 /// Reflected Control sub-TLV types per RFC 10052 §3.

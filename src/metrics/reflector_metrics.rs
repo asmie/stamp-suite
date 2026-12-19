@@ -75,3 +75,9 @@ pub(crate) fn record_ber_conformance(reason: &'static str) {
 pub(crate) fn record_tlv_conformance(reason: &'static str) {
     counter!("stamp_reflector_tlv_conformance_total", "reason" => reason).increment(1);
 }
+
+/// Byte totals for successfully sent Type 12 replies only.
+pub(crate) fn record_type12_size(reduction: u64, shortfall: u64) {
+    counter!("stamp_reflector_type12_size_reduction_bytes_total").increment(reduction);
+    counter!("stamp_reflector_type12_shortfall_bytes_total").increment(shortfall);
+}
