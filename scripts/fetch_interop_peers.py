@@ -16,6 +16,7 @@ SUBMODULES = {
     'cujo': ('qoo-c', 'third_party/CLI11', 'third_party/json'),
     'twampy': (),
     'stamplite': (),
+    'arcana': (),
 }
 
 
@@ -42,14 +43,17 @@ def fetch(root, name, pin):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path, help='New directory for all peer checkouts')
+    parser.add_argument('directory', type=Path, help='New directory for peer checkouts')
+    parser.add_argument('--suite', choices=('stable', 'arcana'), default='stable',
+                        help='Fetch the Linux peers (default) or the FreeBSD peer')
     args = parser.parse_args()
-    pins = apps.peer_pins('stable')
-    if pins.keys() != SUBMODULES.keys():
-        parser.error(f'expected pins for {", ".join(SUBMODULES)}')
+    pins = apps.peer_pins(args.suite)
+    expected = {'arcana'} if args.suite == 'arcana' else SUBMODULES.keys() - {'arcana'}
+    if pins.keys() != expected:
+        parser.error(f'expected pins for {", ".join(sorted(expected))}')
     args.directory.mkdir(parents=True)
-    for name in SUBMODULES:
-        fetch(args.directory, name, pins[name])
+    for name, pin in pins.items():
+        fetch(args.directory, name, pin)
 
 
 if __name__ == '__main__':

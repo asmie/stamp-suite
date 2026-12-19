@@ -2,6 +2,7 @@
 import contextlib
 import copy
 import gzip
+import hmac
 import io
 import json
 from pathlib import Path
@@ -201,6 +202,71 @@ class PinnedInterop(unittest.TestCase):
                 case['sender_artifacts'] = {'json': '\n'.join(map(json.dumps, packets['received']))}
             report['cases'].append(case)
         return report
+
+    def arcana_report(self):
+        capture = json.loads((Path(__file__).parent / 'fixtures/interop-arcana.json').read_text())
+        _, configs, digest = apps.pinned_profile('arcana')
+        self.assertEqual(digest, capture['expectations_sha256'])
+        report = dict(self.report, suite='arcana', expected=len(configs), cases=[],
+                      expectations_sha256=digest, binary_sha256={str(i): 'a'*64 for i in range(3)},
+                      platform=capture['platform'], peer_revisions=capture['peer_revisions'])
+        for i, (config, packets) in enumerate(zip(configs, capture['cases'], strict=True)):
+            wire = [dict(direction='reply' if n % 2 else 'request', hex=data, tos=0)
+                    for n, data in enumerate(packets['wire'])]
+            if config['sender'] == 'stamp':
+                validation = dict(hmac=packets['hmac'], rejected_replies=0)
+                measures = dict(direct_measurement=packets['dm'], tlv_validation=validation)
+                output = json.dumps(dict(type='summary', packets_sent=2, packets_received=2,
+                                         measurements=measures))
+            else:
+                output = packets['output']
+            report['cases'].append(dict(config, id=i, wire=wire, sender_stdout=output,
+                                        sender_exit=0, reflector_exited_early=False, reflector_exit=0))
+        return report
+
+    def test_arcana_gate_requires_complete_freebsd_evidence(self):
+        report = self.arcana_report()
+        self.assertEqual(len(summary.report_specs(report)), 16)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'arcana.json'
+            path.write_text(json.dumps(report))
+            self.assertEqual(self.run_summary(path.parent, '--require', 'arcana'), 0)
+            totals = json.loads((path.parent / 'index.json').read_text())['totals']
+            self.assertEqual(totals['verdicts'], {'extensions': 16})
+            for change in (dict(platform='Linux'), dict(peer_revisions={}),
+                           dict(cases=report['cases'][:-1], expected=15), dict(expectations_sha256='')):
+                path.write_text(json.dumps(dict(report, **change)))
+                self.assertEqual(self.run_summary(path.parent, '--require', 'arcana'), 2)
+
+    def test_arcana_counter_changes_fail_even_with_valid_hmac(self):
+        report = self.arcana_report()
+        self.specs = summary.report_specs(report)
+        self.cases = report['cases']
+        for i, packet, counter in ((0, 1, 1), (1, 3, 2), (8, 2, 0), (9, 1, 2)):
+            with self.subTest(case=i, packet=packet):
+                record = self.cases[i]['wire'][packet]
+                data = bytearray.fromhex(record['hex'])
+                dm = next(f for f in apps.tlvs(data, True) if f['type'] == 5)
+                data[dm['offset'] + 7 + 4 * counter] ^= 1
+                data[-16:] = hmac.digest(apps.KEY.encode(), data[:4] + data[112:-20], 'sha256')[:16]
+                record['hex'] = data.hex()
+                self.assertEqual(self.score(i), 'regression')
+                self.assertFalse(self.cases[i]['wire_issues'])
+
+    def test_arcana_sender_reports_must_agree_with_wire(self):
+        report = self.arcana_report()
+        self.specs = summary.report_specs(report)
+        self.cases = report['cases']
+        for i, before, after in ((0, '"unavailable": 2', '"unavailable": 0'),
+                                 (1, '"verified": 2', '"verified": 1'),
+                                 (3, '"forward_missing": 0', '"forward_missing": 1'),
+                                 (8, 'sseq=189', 'sseq=188'), (9, 'dm=1/1/0/1', 'dm=1/1/1/1'),
+                                 (12, 'dm_forward=0', 'dm_forward=1'), (15, 'echo=ok', 'echo=bad')):
+            with self.subTest(case=i):
+                case = self.cases[i]
+                self.assertEqual(self.score(i), 'extensions')
+                case['sender_stdout'] = case['sender_stdout'].replace(before, after)
+                self.assertEqual(self.score(i), 'regression')
 
     def test_stable_requires_exactly_one_of_each_suite(self):
         with tempfile.TemporaryDirectory() as tmp:

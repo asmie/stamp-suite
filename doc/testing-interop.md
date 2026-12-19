@@ -1,7 +1,7 @@
 # Independent protocol-combination fixtures
 
 [`scripts/interop_apps.py`](../scripts/interop_apps.py) runs stamp-suite
-against separately built peers (Teaparty, StampLite and the TWAMP-Light tools twampy and
+against separately built peers (Teaparty, StampLite, Arcana and the TWAMP-Light tools twampy and
 cujo) in the roles and modes they share, through a loopback relay that records
 payloads and traffic class. The runner records evidence. Use the
 [summarizer](../scripts/summarize_interop_apps.py) with `--check` to enforce
@@ -9,15 +9,18 @@ the [pinned expectations](../scripts/interop_expectations.json).
 
 ## Application interoperability in CI
 
-The [interoperability workflow](../.github/workflows/interop.yml) checks 32
-exchanges on pull requests targeting `master` or `1.0-line`. The gate requires
-one complete report from each suite and every verdict must match.
+The [interoperability workflow](../.github/workflows/interop.yml) checks 48
+exchanges on pull requests targeting `master` or `1.0-line`. The Linux job
+requires the first three suites (32 exchanges). A separate FreeBSD job
+requires all 16 Arcana exchanges. Each suite must produce exactly one
+complete report and every verdict must match.
 
 | Suite | Coverage |
 |---|---|
 | `pinned` | 12 Teaparty cases in both directions, including authentication and TLV checks described below |
 | `light` | 8 [TWAMP-Light cases](../scripts/interop_light.json) covering twampy and CUJO as sender and reflector on IPv4 and IPv6 |
 | `stamplite` | 12 [StampLite cases](../scripts/interop_stamplite.json) covering authenticated IPv4 in both directions and open IPv4 from StampLite to stamp-suite |
+| `arcana` | 16 [authenticated Direct Measurement cases](#checked-arcana-exchanges) in both directions on IPv4 and IPv6 |
 
 Light uses two open 44-byte probes per case with SSID zero. twampy adds 30
 padding bytes to its 14-byte sender prefix and six to its 38-byte response
@@ -48,14 +51,15 @@ includes mixed authentication modes, deliberate malformations and unsupported
 combinations. Its protocol outcomes remain exploratory. A successful scheduled
 run establishes that the stable cases matched and the exploration completed.
 
-The workflow builds public peer code on an ephemeral GitHub-hosted Linux runner
+The workflow builds public peer code on ephemeral GitHub-hosted runners
 with read-only repository access, separate from privileged tests and lab
-runners. It uploads build logs, revisions, digest metadata, summaries and
+runners. Arcana runs as an ordinary user in a FreeBSD VM. The jobs upload
+build logs, revisions, digest metadata, summaries and
 per-case JSON with sender and reflector logs and captured payloads for 14 days.
 Direct cases bypass the relay. The harness writes each case as it finishes so
 an interrupted matrix retains the completed records. Use only public test keys.
 
-To reproduce the gate, use a fresh directory on Linux with IPv4 and IPv6
+To reproduce the Linux gate, use a fresh directory on Linux with IPv4 and IPv6
 loopback, Python 3.11 or later, Git, stable Rust, CMake, C and C++20 compilers,
 and OpenSSL development headers.
 Run these commands from the stamp-suite checkout on an isolated test host.
@@ -144,12 +148,46 @@ The exploratory suites `smoke`, `core`, `subsets`, `pairs`, `other`, `full` and
 custom `--cases` runs remain unscored. Summarize them separately without
 `--check` and record their peer revisions alongside their reports.
 
+## Checked Arcana exchanges
+
+The [Arcana profile](../scripts/interop_arcana.json) pins both applications
+from the same peer checkout. Each role runs on IPv4 and IPv6 with stateful
+and stateless reflectors. Arcana uses NTP timestamps and stamp-suite uses
+both NTP and PTP. Every case sends two authenticated probes with SSID 42,
+Timestamp Information, Direct Measurement and a final HMAC TLV.
+
+The evaluator verifies both base and TLV HMACs, clock formats, sequences,
+and counters against the captured datagrams and each sender's output.
+Arcana starts at sequence 188 to distinguish independent numbering from
+echoing. With stamp-suite sending, both modes start at zero. The reflector
+counters distinguish those cases.
+
+| Reflector | Receive counts | Transmit counts | Sender result |
+|---|---|---|---|
+| stamp-suite, either mode | 1, 2 | 0, 1 | Zero loss in both directions |
+| Arcana, stateful | 1, 2 | 1, 2 | Zero loss in both directions |
+| Arcana, stateless | 0, 0 | 0, 0 | Two unavailable observations, no loss estimate |
+
+The pinned revision built and ran unmodified on FreeBSD 15.1-RELEASE amd64,
+the guest used in CI. The [peer README](https://github.com/arcana-org/stamp/blob/052c098738611a2999e313569d2a5fd8797e364b/README.md)
+lists FreeBSD 16.0 and later. The 15.1 result applies to this revision and
+these loopback cases.
+
+To reproduce, use a fresh checkout as an ordinary user in an isolated
+FreeBSD VM with Git, Python 3.11 or later, Rust and IPv4 and IPv6 loopback.
+Arcana's reflector binds wildcard addresses and the test key is public.
+
+```sh
+sh scripts/run_arcana.sh
+python3 scripts/summarize_interop_apps.py evidence/reports --require arcana
+```
+
 ## Manual Arcana check on FreeBSD
 
 This loopback check ran on FreeBSD 16-CURRENT amd64 with
 [Arcana at 052c098](https://github.com/arcana-org/stamp/tree/052c098738611a2999e313569d2a5fd8797e364b).
-It exercises authenticated Direct Measurement in both directions. The CI
-matrix above excludes these cases.
+It adds a wildcard bind, TTL, CoS and Location checks to the authenticated
+stateful exchange. These probes bypass the CI relay.
 
 Build stamp-suite with `cargo build --locked --features ttl-nix` and run
 `make -j2 WITHOUT_TESTS=yes` in the pinned Arcana checkout. Put

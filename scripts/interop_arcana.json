@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "peers": {
+    "arcana": {
+      "repository": "https://github.com/arcana-org/stamp",
+      "revision": "052c098738611a2999e313569d2a5fd8797e364b"
+    }
+  },
+  "cases": [
+    {"sender": "stamp", "reflector": "arcana", "sender_clock": "NTP", "reflector_clock": "NTP"},
+    {"sender": "stamp", "reflector": "arcana", "sender_clock": "PTP", "reflector_clock": "NTP"},
+    {"sender": "arcana", "reflector": "stamp", "sender_clock": "NTP", "reflector_clock": "NTP"},
+    {"sender": "arcana", "reflector": "stamp", "sender_clock": "NTP", "reflector_clock": "PTP"}
+  ]
+}

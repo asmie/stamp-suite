@@ -29,6 +29,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTATIONS = ROOT / 'scripts/interop_expectations.json'
 STABLE_SUITES = ('pinned', 'light', 'stamplite')
+CHECKED_SUITES = (*STABLE_SUITES, 'arcana')
 KEY = 'interop-test-key-2026'
 WRONG_KEY = 'incorrect-key-2026'
 ENV = {**os.environ, 'TOKIO_WORKER_THREADS': '2', 'ROCKET_WORKERS': '2'}
@@ -55,6 +56,17 @@ def udp(ip):
 def port(ip):
     with udp(ip) as s:
         return s.getsockname()[1]
+
+
+def reflector_ready(ip, port, pid):
+    if platform.system() == 'FreeBSD':
+        # A bind probe can steal the port from a starting reflector.
+        table = subprocess.check_output(
+            ['sockstat', '-6' if ':' in ip else '-4', '-l', '-P', 'udp', '-p', str(port)],
+            text=True, timeout=2)
+        return any(row.split()[2] == str(pid) for row in table.splitlines()[1:] if row.strip())
+    table = Path('/proc/net/udp6' if ':' in ip else '/proc/net/udp').read_text()
+    return any(int(row.split()[1].split(':')[1], 16) == port for row in table.splitlines()[1:])
 
 
 def endpoint(ip, p):
@@ -158,6 +170,10 @@ def sender_cmd(args, case, ip, target, source):
         return [str(args.stamplite / 'stamp_sender'), ip, str(target), str(case.get('count', 2)),
                 str(int(auth)), '0', '500000', '0', '20000', str(case.get('ssid', 42)),
                 '0', case['key_file']]
+    if app == 'arcana':
+        return [str(args.arcana_sender), '-p', str(target), '-S', str(source), '-s', str(case['ssid']),
+                '-q', '188', '-m', 'stateful' if case['stateful'] else 'stateless',
+                '-c', str(case['count']), '-i', '0.1', '-K', case['key_file'], '-M', '-T', ip]
     if app == 'xilong':
         return ['/tmp/stamp-interop-xilong/build/stamp-client', '-c', '2', '-P', str(target)] + (
             ['-p'] if auth else []) + [ip]
@@ -208,6 +224,9 @@ def reflector(args, case, ip, p, directory, result):
         cmd = [str(args.stamplite / 'stamp_receiver'), '-b', ip, '-p', str(p),
                '-s', str(int(stateful)), '-a', str(int(case.get('reflector_auth', False))),
                '-k', case['key_file'], '-r', '0']
+    elif app == 'arcana':
+        cmd = [str(args.arcana_reflector), '-d', '-m', 'stateful' if stateful else 'stateless',
+               '-p', str(p), '-K', case['key_file'], '-A']
     elif app == 'xilong':
         cmd = ['/tmp/stamp-interop-xilong/build/stamp-server', str(p)]
     else:
@@ -225,8 +244,7 @@ def reflector(args, case, ip, p, directory, result):
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     raise RuntimeError(f'reflector startup exited: {proc.returncode}')
-                table = Path('/proc/net/udp6' if ':' in ip else '/proc/net/udp').read_text()
-                if any(int(row.split()[1].split(':')[1], 16) == p for row in table.splitlines()[1:]):
+                if reflector_ready(ip, p, proc.pid):
                     break
                 time.sleep(.01)
             else:
@@ -234,7 +252,7 @@ def reflector(args, case, ip, p, directory, result):
             yield
         finally:
             result['reflector_exited_early'] = proc.poll() is not None
-            proc.send_signal(signal.SIGINT)
+            proc.send_signal(signal.SIGTERM if app == 'arcana' else signal.SIGINT)
             try:
                 # The pinned Teaparty receiver checks cancellation between
                 # blocking reads. Bound idle teardown after the capture ends.
@@ -360,6 +378,12 @@ def examine(result, case):
             rows = csv.DictReader(io.StringIO(result.get('sender_stdout', '')))
             received = {row.get('Snd#') for row in rows if row.get('LOST') == '0'}
         result['accepted'] = sum(str(int.from_bytes(seq, 'big')) in received for seq in tx)
+    elif case['sender'] == 'arcana':
+        lines = result.get('sender_stdout', '').splitlines()
+        result['sender_rows'] = [dict(token.split('=', 1) for token in line.split() if '=' in token)
+                                 for line in lines if line.startswith(('len=', 'sent='))]
+        received = {row.get('sseq') for row in result['sender_rows'] if 'len' in row}
+        result['accepted'] = sum(str(int.from_bytes(seq, 'big')) in received for seq in tx)
     elif case['sender'] == 'stamplite':
         try:
             result['accepted'] = stamplite_received(result, case, rx)
@@ -396,6 +420,11 @@ def run_case(args, case, index):
             if case['sender_auth']:
                 key_file.write_text(KEY.encode().ljust(64, b'\0').hex() + '\n')
             case = {**case, 'key_file': str(key_file)}
+        elif args.suite == 'arcana':
+            key_file = Path(tmp) / 'test.key'
+            key_file.touch(mode=0o600)
+            key_file.write_text(f"{case['ssid']} {KEY.encode().hex()}\n")
+            case = {**case, 'key_file': str(key_file)}
         target = port(ip)
         src = port(ip)
         relay_port = relay.getsockname()[1]
@@ -426,7 +455,7 @@ def run_case(args, case, index):
                                             stdin=subprocess.PIPE if case['sender'] == 'xilong' else subprocess.DEVNULL)
                     if case['sender'] == 'xilong' and case.get('sender_auth'):
                         proc.stdin.write((KEY + '\n').encode()); proc.stdin.flush()
-                    deadline = time.monotonic() + (4 if case['sender'] in ('twampy', 'cujo') else 1.7)
+                    deadline = time.monotonic() + (4 if case['sender'] in ('twampy', 'cujo', 'arcana') else 1.7)
                     sender_peer = None
                     exited = None
                     while time.monotonic() < deadline:
@@ -601,14 +630,40 @@ def stamplite_cases(profile):
     return cases
 
 
+def arcana_cases(profile):
+    """Arcana uses NTP on the wire. Vary stamp-suite's format in both roles."""
+    expected = {(sender, clock) for sender in ('arcana', 'stamp') for clock in ('NTP', 'PTP')}
+    cases, specs = [], []
+    for pair in profile['cases']:
+        sender, reflector = pair['sender'], pair['reflector']
+        clocks = {sender: pair['sender_clock'], reflector: pair['reflector_clock']}
+        pairing = (sender, clocks.get('stamp'))
+        if (clocks.keys() != {'stamp', 'arcana'} or clocks['arcana'] != 'NTP'
+                or pairing not in expected):
+            raise ValueError(f'invalid Arcana pairing: {pair}')
+        expected.remove(pairing)
+        for ip, stateful in itertools.product(('127.0.0.1', '::1'), (False, True)):
+            config = dict(pair, ip=ip, stateful=stateful, extensions=['dm', 'time'])
+            specs.append(dict(config, auth=True, expect='extensions'))
+            cases.append(dict(config, group='arcana', sender_auth=True, reflector_auth=True,
+                              ssid=42, count=2, key_relation='same'))
+    if expected:
+        raise ValueError(f'missing Arcana pairings: {expected}')
+    profile['cases'] = specs
+    return cases
+
+
 def pinned_profile(suite='pinned'):
-    if suite not in STABLE_SUITES:
+    if suite not in CHECKED_SUITES:
         raise ValueError(f'unknown checked suite: {suite}')
     path = EXPECTATIONS if suite == 'pinned' else EXPECTATIONS.with_name(f'interop_{suite}.json')
     raw = path.read_bytes()
     profile = json.loads(raw)
     if profile['schema_version'] != 1 or not profile['cases']:
         raise ValueError('invalid interop expectations')
+    if suite == 'arcana':
+        cases = arcana_cases(profile)
+        return profile, cases, hashlib.sha256(raw).hexdigest()
     if suite == 'stamplite':
         cases = stamplite_cases(profile)
         return profile, cases, hashlib.sha256(raw).hexdigest()
@@ -686,6 +741,12 @@ def configure_peers(args, metadata):
         sources['stamplite'] = args.peer_dir / 'stamplite'
         args.stamplite = sources['stamplite'] / 'build'
         binaries.extend([args.stamplite / 'stamp_sender', args.stamplite / 'stamp_receiver'])
+    if args.suite == 'arcana':
+        sources['arcana'] = args.peer_dir / 'arcana'
+        obj = sources['arcana'] / 'obj'
+        args.arcana_sender = obj / 'usr.bin/stamp/stamp'
+        args.arcana_reflector = obj / 'usr.sbin/stampd/stampd'
+        binaries.extend([args.arcana_sender, args.arcana_reflector])
     pins = peer_pins(args.suite)
     metadata['peer_revisions'] = {name: verify_checkout(source, pins[name]['revision'])
                                   for name, source in sources.items()}
@@ -711,7 +772,7 @@ def main():
     parser.add_argument('--case-dir', type=Path, help='Stream individual case records to a new directory')
     suites = parser.add_mutually_exclusive_group()
     suites.add_argument('--cases', type=Path, help='Run explicit JSON case configurations')
-    suites.add_argument('--suite', choices=[*STABLE_SUITES, 'smoke', 'core', 'subsets', 'pairs', 'other', 'full'], default='full')
+    suites.add_argument('--suite', choices=[*CHECKED_SUITES, 'smoke', 'core', 'subsets', 'pairs', 'other', 'full'], default='full')
     args = parser.parse_args()
     args.stamp = args.stamp.resolve()
     args.twampy_source = Path('/tmp/stamp-interop-twampy')
@@ -720,9 +781,9 @@ def main():
     metadata = {'suite': 'custom' if args.cases else args.suite}
     if args.peer_dir:
         args.peer_dir = args.peer_dir.resolve()
-        if args.cases or args.suite not in (*STABLE_SUITES, 'full') or args.tea_source:
+        if args.cases or args.suite not in (*CHECKED_SUITES, 'full') or args.tea_source:
             parser.error('--peer-dir requires a checked suite or full and replaces --tea-source')
-    if args.suite in STABLE_SUITES or args.peer_dir:
+    if args.suite in CHECKED_SUITES or args.peer_dir:
         if args.tea or not (args.peer_dir or (args.suite == 'pinned' and args.tea_source)):
             parser.error('use --peer-dir for verified runs or --tea-source for --suite pinned')
         try:
