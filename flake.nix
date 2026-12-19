@@ -7,7 +7,11 @@
   };
 
   outputs = { self, nixpkgs, flake-utils }:
-    flake-utils.lib.eachDefaultSystem (system:
+    let
+      # flake-utils still includes x86_64-darwin, dropped by this nixpkgs.
+      systems = nixpkgs.lib.intersectLists flake-utils.lib.defaultSystems nixpkgs.lib.systems.flakeExposed;
+    in
+    flake-utils.lib.eachSystem systems (system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
         version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
@@ -16,9 +20,8 @@
         # by the check phase. Mirrors `cargo build/test --all-features`.
         allFeatures = [ "ttl-nix" "ttl-pnet" "metrics" "snmp" "hwtstamp" "control" ];
 
-        # Shared by the package and lint derivations. After a Cargo.lock change,
-        # temporarily use pkgs.lib.fakeHash, build, then copy the reported hash.
-        cargoDepsHash = "sha256-LHIAaKCrTmKnJLQnh4Y4L0VGACdXaLIzip9qBSIYDLA=";
+        # Share the vendor tree and verify each crate against Cargo.lock.
+        cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
       in
       {
         packages = {
@@ -28,7 +31,7 @@
 
             src = self;
 
-            cargoHash = cargoDepsHash;
+            inherit cargoDeps;
 
             buildFeatures = allFeatures;
             nativeBuildInputs = [ pkgs.python3 ];
@@ -72,7 +75,7 @@
             pname = "stamp-suite-clippy";
             inherit version;
             src = self;
-            cargoHash = cargoDepsHash;
+            inherit cargoDeps;
             buildFeatures = allFeatures;
             nativeBuildInputs = [ pkgs.clippy ];
             buildPhase = ''
