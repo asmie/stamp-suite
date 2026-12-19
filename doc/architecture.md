@@ -14,9 +14,10 @@ set of session admission rules is defined once. The
 below.
 
 Paths are relative to `src/`. Most modules are public (and hidden from
-rustdoc) so that tests, benchmarks and fuzz targets can use them; `net_policy`
-and `net_scope` are private. None of them is covered by the compatibility
-promise for the CLI, the configuration or the wire format.
+rustdoc) so that tests, benchmarks and fuzz targets can use them.
+The modules `net_policy`, `net_scope` and `sizing` are private. None of
+them is covered by the compatibility promise for the CLI, the configuration
+or the wire format.
 
 ### Entry points and configuration
 
@@ -32,6 +33,7 @@ promise for the CLI, the configuration or the wire format.
 | Module | Purpose |
 | --- | --- |
 | `packets.rs` | Base packet layouts (44-byte open, 112-byte authenticated), each declared once with `wire_packet!`, which generates the big-endian `to_bytes`/`from_bytes` and checks field offsets at compile time. `Extended<B>` is a base packet followed by TLVs. |
+| `sizing.rs` | Shared IP and UDP limits, STAMP and HMAC lengths, header trimming, Type 12 alignment and whole BER patterns. |
 | `tlv/core.rs` | `TlvError`, `TlvFlags`, `TlvType`, `RawTlv`, wire codepoints and size constants. |
 | `tlv/framing.rs` | Allocation-free framing inspection shared by the sender, the reflector and `--validate-tlv-framing`. |
 | `tlv/list/` | `TlvList`: parsing, ownership, HMAC placement and serialization; `processing.rs` holds the in-place reflector updates and `diagnostics.rs` the `peer_c_preserved` count. |
@@ -117,6 +119,27 @@ promise for the CLI, the configuration or the wire format.
 | `metrics/` | `metrics` | Prometheus `/metrics` endpoint; `reflector_metrics.rs` and `sender_metrics.rs` define the series. |
 | `snmp/` | `snmp` (Unix) | AgentX sub-agent for STAMP-SUITE-MIB: `agentx.rs` (protocol), `handler.rs` (MIB reads), `oids.rs`, `state.rs`. |
 | `control/` | `control` | Reflector REST API for sessions, keys, limits, status and shutdown. See [control plane](control-plane.md). |
+
+## Packet size accounting
+
+The sender and reflector start from an IP MTU in bytes. Link framing is
+outside that limit. For Linux route encapsulation, subtract the extra
+overhead from the underlying interface MTU before taking the smaller of
+that result and the known path MTU. A tunnel interface already reports its
+inner MTU.
+
+`UdpLayout` subtracts the IP header, any options or extension headers and
+the UDP header. It also enforces the ordinary IPv4 or IPv6 length limit.
+The resulting UDP payload budget covers the STAMP base, TLVs and any
+new TLV HMAC. The authenticated base already includes its own HMAC.
+Type 12 requests use UDP payload bytes and round up to a multiple of four
+before applying limits.
+
+The sender caches fixed header lengths and refits the original TLVs when
+tracking the route MTU. The reflector computes the budget for each send
+attempt, including the selected SRH. To shrink a reply, it reserves mandatory
+fields, keeps the longest fitting prefix of optional headers and compacts
+the bytes in place before signing.
 
 ## Receiver backends
 
@@ -811,7 +834,9 @@ windows are left out, and the current partial window never raises alarms. See
 
 On Linux, Windows and macOS (native IPv6) the sender shrinks its padding by
 whole pattern repetitions to fit the connected route MTU, and refits it when
-the MTU changes. The reflector removes optional reflected headers before
+the MTU changes. If keeping every header request would leave less than
+one full pattern, the sender drops header requests from the end until
+one pattern fits. The reflector removes optional reflected headers before
 shrinking padding. Standalone BER replies need room for at least one full
 pattern, and trimming sets C on BER.
 

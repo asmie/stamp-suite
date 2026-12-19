@@ -117,7 +117,7 @@ pub(super) struct SenderRun {
     /// Original TLVs for header reflection or BER on a known route; each
     /// probe fits this template to the current MTU, including after growth.
     probe_template: Option<Vec<RawTlv>>,
-    probe_fixed_overhead: usize,
+    probe_size: setup::ProbeSize,
     header_trimmed: usize,
     ber: Option<BerCollector>,
     report_timer: Option<tokio::time::Interval>,
@@ -243,18 +243,18 @@ impl SenderRun {
         let header_requests = !conf.attach_ext_hdr.is_empty()
             || !conf.reflected_fixed_hdr.is_empty()
             || !conf.reflected_ipv6_ext_hdr.is_empty();
-        let probe_fixed_overhead = setup::probe_fixed_overhead(
+        let probe_size = setup::probe_size(
             conf,
             use_auth,
             send_mode.tlv_key().is_some(),
             access_report_state.is_some(),
             scale_reflected_control,
-        );
+        )?;
         let (probe_template, header_trimmed) = setup::fit_to_route(
             conf,
             &socket,
             &mut extra_tlvs,
-            probe_fixed_overhead,
+            probe_size,
             header_requests,
             &ber_pattern,
         )?;
@@ -333,7 +333,7 @@ impl SenderRun {
             access_report_reply_deadline: None,
             extra_tlvs,
             probe_template,
-            probe_fixed_overhead,
+            probe_size,
             header_trimmed,
             ber,
             report_timer,
@@ -672,26 +672,13 @@ impl SenderRun {
         size: usize,
         route_mtu: Option<usize>,
     ) -> Result<Result<(), crate::StartupError>, crate::StartupError> {
-        let ipv6 = self.conf.remote_ip().is_ipv6();
-        let headers = if ipv6 {
-            self.conf
-                .attach_ext_hdrs()
-                .iter()
-                .map(|h| h.bytes.len())
-                .sum()
-        } else {
-            0
-        };
-        let (ip_header, max_payload) = if ipv6 {
-            (IPV6_FIXED_HEADER_SIZE, MAX_UDP_PAYLOAD_IPV6)
-        } else {
-            (IPV4_FIXED_HEADER_SIZE, MAX_UDP_PAYLOAD_IPV4)
-        };
-        let limit = max_payload.saturating_sub(headers);
-        validate_datagram_size(size, limit)?;
+        let layout = self.probe_size.layout;
+        validate_datagram_size(size, layout.payload_limit)?;
         if let Some(mtu) = route_mtu {
-            let full_size = size + headers + ip_header + UDP_HEADER_SIZE;
-            if full_size > mtu {
+            if size > layout.payload_cap(mtu) {
+                let full_size = layout
+                    .ip_len(size)
+                    .ok_or_else(|| crate::StartupError::config("Probe length overflow"))?;
                 return Ok(Err(crate::StartupError::config(format!(
                     "Probe is {full_size} bytes including IP/UDP headers; route MTU is {mtu} bytes after removing optional header TLVs"
                 ))));
@@ -1078,20 +1065,11 @@ impl SenderRun {
         match mtu {
             Some(mtu) => {
                 self.extra_tlvs.clone_from(template);
-                if let Some(ber) = &self.ber {
-                    crate::ber::fit_padding(
-                        &mut self.extra_tlvs,
-                        mtu as usize,
-                        self.probe_fixed_overhead,
-                        &ber.pattern,
-                    )
-                    .map_err(|e| crate::StartupError::io("Cannot fit the BER padding", e))?;
-                }
-                let removed = enforce_egress_mtu(
+                let removed = self.probe_size.fit(
                     &mut self.extra_tlvs,
                     mtu as usize,
-                    self.probe_fixed_overhead,
-                );
+                    self.ber.as_ref().map(|ber| &ber.pattern),
+                )?;
                 if removed != self.header_trimmed {
                     log_header_trim(removed, mtu as usize);
                     self.header_trimmed = removed;

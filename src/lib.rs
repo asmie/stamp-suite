@@ -40,6 +40,7 @@ pub mod configuration;
 pub mod cos_policy;
 mod net_policy;
 mod net_scope;
+mod sizing;
 
 #[doc(hidden)]
 pub mod crypto;

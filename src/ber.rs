@@ -509,21 +509,24 @@ pub(crate) fn fit_padding(
     overhead: usize,
     fallback: &Pattern,
 ) -> std::io::Result<bool> {
-    let wire: usize = tlvs.iter().map(RawTlv::wire_size).sum();
-    if overhead + wire <= cap {
-        return Ok(false);
-    }
     let fail = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "BER metadata and one pattern exceed the MTU",
         )
     };
-    let metadata: Vec<_> = tlvs.iter().filter(|t| is_ber(t.tlv_type)).collect();
-    if metadata.len() != 1 {
+    let total = crate::sizing::tlv_bytes(tlvs)
+        .and_then(|wire| overhead.checked_add(wire))
+        .ok_or_else(fail)?;
+    if total <= cap {
+        return Ok(false);
+    }
+    let mut metadata = tlvs.iter().filter(|t| is_ber(t.tlv_type));
+    let raw = metadata.next().ok_or_else(fail)?;
+    if metadata.next().is_some() {
         return Err(fail());
     }
-    let value = ResidualBerValue::decode_value(&metadata[0].value).map_err(|_| fail())?;
+    let value = ResidualBerValue::decode_value(&raw.value).map_err(|_| fail())?;
     let pattern_len = value
         .explicit_pattern(RESIDUAL_BER_PATTERN_SUBTLV_TYPE)
         .map_err(|_| fail())?
@@ -533,15 +536,13 @@ pub(crate) fn fit_padding(
         .iter_mut()
         .find(|t| t.tlv_type == TlvType::ExtraPadding)
         .ok_or_else(fail)?;
-    let fixed = overhead + wire - padding.value.len();
+    let fixed = total - padding.value.len();
     let available = cap.checked_sub(fixed).ok_or_else(fail)?;
-    let length = available / pattern_len * pattern_len;
+    let length = crate::sizing::whole_patterns(available, pattern_len).ok_or_else(fail)?;
     if length == 0 {
         return Err(fail());
     }
-    let mut resized = RawTlv::new(TlvType::ExtraPadding, padding.value[..length].to_vec());
-    resized.flags = padding.flags;
-    *padding = resized;
+    padding.value.truncate(length);
     Ok(true)
 }
 
@@ -1147,7 +1148,10 @@ mod tests {
                 .to_raw(),
             ];
             let fixed = 44 + tlvs[0].wire_size() + crate::tlv::TLV_HEADER_SIZE;
+            assert!(fit_padding(&mut tlvs, usize::MAX, usize::MAX, &pattern).is_err());
+            let buffer = tlvs[1].value.as_ptr();
             assert!(fit_padding(&mut tlvs, fixed + 12, 44, &pattern).unwrap());
+            assert_eq!(tlvs[1].value.as_ptr(), buffer);
             assert_eq!(tlvs[1].value, bytes.repeat(2));
             assert!(fit_padding(&mut tlvs, fixed + 4, 44, &pattern).is_err());
         }

@@ -965,17 +965,11 @@ fn apply_semantic_tlv_processing(
     // (ext-hdr-26 §§4.2, 6.2), reserving the base and keyed response HMAC.
     // The send path separately checks the actual route MTU, including
     // alternate destinations and SRH overhead, before each datagram.
+    let add_hmac = tlv_hmac_key.is_some() && tlvs.hmac_tlv().is_none();
+    let fixed = crate::sizing::stamp_len(base_bytes.len(), 0, add_hmac)?;
     {
-        // An existing HMAC is already in wire_size(); reserve only a new one.
-        let hmac_reserve = if tlv_hmac_key.is_some() && tlvs.hmac_tlv().is_none() {
-            TLV_HEADER_SIZE + crate::tlv::HMAC_TLV_VALUE_SIZE
-        } else {
-            0
-        };
-        let removed = tlvs.trim_reflected_headers_to_size(
-            base_bytes.len() + hmac_reserve,
-            ctx.reflected_control_max_size as usize,
-        );
+        let removed =
+            tlvs.trim_reflected_headers_to_size(fixed, ctx.reflected_control_max_size as usize);
         if removed > 0 && tlv_conformance.has_header_reasons() {
             tlv_conformance.retain_headers(tlvs.processed_reflected_header_count());
         }
@@ -1120,16 +1114,8 @@ fn apply_semantic_tlv_processing(
                     .find(|t| t.tlv_type == TlvType::ExtraPadding)
                     .map(|t| t.value.len());
                 tlvs.remove_extra_padding_tlvs();
-                // Reserve 20 bytes for the reflector's HMAC TLV when the request
-                // lacks one. If present, `wire_size()` already counts it.
-                // See `set_hmac_response` for RFC 8972 §4.8 handling.
-                let hmac_reserve = if tlv_hmac_key.is_some() && tlvs.hmac_tlv().is_none() {
-                    TLV_HEADER_SIZE + HMAC_TLV_VALUE_SIZE
-                } else {
-                    0
-                };
-                let current = base_bytes.len() + tlvs.wire_size() + hmac_reserve;
-                let aligned_req = (req.length_of_reflected_packet as usize).div_ceil(4) * 4;
+                let current = fixed.checked_add(tlvs.wire_size())?;
+                let aligned_req = crate::sizing::aligned_request(req.length_of_reflected_packet);
                 let cap = ctx.reflected_control_max_size as usize;
                 if aligned_req > cap {
                     non_conformant = true;

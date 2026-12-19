@@ -115,13 +115,12 @@ pub(super) fn route_mtu(key: &RouteKey) -> io::Result<u32> {
     // SAFETY: interface identifies the selected LUID/family and is writable
     // for its complete C structure size throughout the call.
     check(unsafe { GetIpInterfaceEntry(&mut interface) })?;
-    let mtu = path.PathMtu.min(interface.NlMtu);
-    if mtu == 0 {
+    let Some(mtu) = crate::sizing::effective_ip_mtu(interface.NlMtu, 0, Some(path.PathMtu)) else {
         return Err(super::super::transmit::local_send_error(io::Error::new(
             io::ErrorKind::InvalidData,
             "Windows returned a zero MTU",
         )));
-    }
+    };
     Ok(mtu)
 }
 

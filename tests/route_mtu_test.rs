@@ -779,6 +779,43 @@ async fn sender_ber_tracks_route_mtu(output: &StatsOutput) {
     }
 }
 
+async fn sender_ber_drops_headers_before_refusing_the_last_pattern(output: &StatsOutput) {
+    // IPv6 + HBH + UDP (56), authenticated base and TLV HMAC (132),
+    // CoS + DM + Type 12 (40), BER and padding headers (20), then one
+    // 516-byte pattern in both the metadata and the padding = 1280 bytes.
+    // The real HBH header stays on the probe at every MTU.
+    let budgets = [1280, 1324, 1336, 1280];
+    loopback_mtu(budgets[0]);
+    let peer = tokio::net::UdpSocket::bind(("::1", 0)).await.unwrap();
+    let mut conf = sender_mtu_conf(peer.local_addr().unwrap(), 3, 0, budgets.len() as u32);
+    conf.extra_padding = None;
+    conf.ber = true;
+    conf.ber_pattern = Some("12".repeat(516));
+    conf.ber_padding_size = 1032;
+    conf.validate().unwrap();
+    let mut observers = SenderObservers::new();
+    observers.push(Arc::new(SenderMtuSteps {
+        next: budgets[1..].to_vec(),
+        sent: AtomicUsize::new(0),
+    }));
+    let stats = sender::run_sender_with_output(&conf, output, observers, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(stats.packets_sent, 4);
+    for (seq, budget) in budgets.into_iter().enumerate() {
+        let mut bytes = [0; 1500];
+        let (size, _) = tokio::time::timeout(Duration::from_secs(3), peer.recv_from(&mut bytes))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(size + 56, budget);
+        let tlvs = sender_wire_tlvs(&bytes[..size], 3, seq as u32);
+        assert_eq!(tlvs.iter().any(|t| t.0 == 14), budget >= 1324);
+        assert_eq!(tlvs.iter().any(|t| t.0 == 13), budget >= 1336);
+        assert_eq!(tlvs.iter().find(|t| t.0 == 1).unwrap().1, [0x12; 516]);
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires STAMP_MTU_NETNS_TESTS=1 inside unshare -Urn"]
 async fn live_sender_trims_restores_and_refuses_oversized_probes() {
@@ -788,6 +825,7 @@ async fn live_sender_trims_restores_and_refuses_oversized_probes() {
     loopback_mtu(1500);
     let output = StatsOutput::new(OutputFormat::Json).unwrap();
     sender_ber_tracks_route_mtu(&output).await;
+    sender_ber_drops_headers_before_refusing_the_last_pattern(&output).await;
     for ip in ["127.0.0.1", "::1"] {
         for mode in 0..4 {
             let peer = tokio::net::UdpSocket::bind((ip, 0)).await.unwrap();

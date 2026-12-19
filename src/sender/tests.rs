@@ -141,7 +141,7 @@ fn enforce_egress_mtu_trims_header_tlvs_to_fit() {
     let mut tlvs: Vec<RawTlv> = (0..3)
         .map(|_| ReflectedFixedHdrTlv::request_with_capacity(40).to_raw())
         .collect();
-    enforce_egress_mtu(&mut tlvs, 150, 100);
+    enforce_egress_mtu(&mut tlvs, 150, 100, 0);
     let remaining = tlvs
         .iter()
         .filter(|t| t.tlv_type == TlvType::ReflectedFixedHdr)
@@ -158,7 +158,7 @@ fn enforce_egress_mtu_keeps_non_header_tlvs() {
         ExtraPaddingTlv::new_zeros(200).to_raw(),
         ReflectedFixedHdrTlv::request_with_capacity(40).to_raw(),
     ];
-    enforce_egress_mtu(&mut tlvs, 100, 50);
+    enforce_egress_mtu(&mut tlvs, 100, 50, 0);
     assert!(
         tlvs.iter().any(|t| t.tlv_type == TlvType::ExtraPadding),
         "non-header padding TLV is preserved"
@@ -175,7 +175,7 @@ fn enforce_egress_mtu_keeps_non_header_tlvs() {
 fn enforce_egress_mtu_noop_when_fits() {
     let mut tlvs = vec![ReflectedFixedHdrTlv::request_with_capacity(20).to_raw()];
     let before = tlvs.len();
-    enforce_egress_mtu(&mut tlvs, 1500, 100);
+    enforce_egress_mtu(&mut tlvs, 1500, 100, 0);
     assert_eq!(tlvs.len(), before, "no removal when the packet fits");
 }
 

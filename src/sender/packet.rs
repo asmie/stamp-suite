@@ -2,35 +2,25 @@
 
 use super::*;
 
-/// Remove Types 13/14 until the packet fits `mtu` (ext-hdr-26 §7.2).
-/// `fixed_overhead` includes IP, attached headers, UDP, the STAMP base and
-/// per-packet HMAC/DM/Access TLVs. Remove complete header TLVs from the end
-/// (§7.2), preserving every remaining TLV's relative order. Return the count removed.
+/// Drop Types 13/14 from the end without disturbing mandatory TLVs.
+/// All lengths here are UDP payload bytes. Flexible BER padding can shrink
+/// after header selection, down to one complete pattern.
 pub(super) fn enforce_egress_mtu(
-    extra_tlvs: &mut Vec<RawTlv>,
-    mtu: usize,
-    fixed_overhead: usize,
+    tlvs: &mut Vec<RawTlv>,
+    cap: usize,
+    fixed: usize,
+    flexible: usize,
 ) -> usize {
-    let wire = |tlvs: &[RawTlv]| -> usize {
-        tlvs.iter()
-            .map(|t| crate::tlv::TLV_HEADER_SIZE + t.value.len())
-            .sum()
+    let required = crate::sizing::tlv_bytes(tlvs)
+        .and_then(|wire| wire.checked_sub(flexible))
+        .and_then(|wire| fixed.checked_add(wire))
+        .unwrap_or(usize::MAX);
+    let Some(cutoff) = crate::sizing::header_cutoff(tlvs, required.saturating_sub(cap)) else {
+        return 0;
     };
-    let is_header_tlv = |t: &RawTlv| {
-        matches!(
-            t.tlv_type,
-            TlvType::ReflectedIpv6ExtHdr | TlvType::ReflectedFixedHdr
-        )
-    };
-    let mut removed = 0usize;
-    while fixed_overhead + wire(extra_tlvs) > mtu {
-        let Some(idx) = extra_tlvs.iter().rposition(is_header_tlv) else {
-            break; // No header TLV left; other oversize is not this rule's concern.
-        };
-        extra_tlvs.remove(idx);
-        removed += 1;
-    }
-    removed
+    let before = tlvs.len();
+    tlvs.retain(crate::sizing::keep_headers_before(cutoff));
+    before - tlvs.len()
 }
 
 pub(super) fn log_header_trim(removed: usize, mtu: usize) {

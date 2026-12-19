@@ -1246,6 +1246,40 @@ fn small_remainders_and_header_trimming_keep_valid_tlvs() {
 }
 
 #[test]
+fn clamp_keeps_header_prefix_and_compacts_before_hmac() {
+    let base = 112;
+    let mut data = vec![0; base];
+    // Two padding TLVs surround interleaved headers and mandatory fields.
+    // The final small header would fit on its own, but follows a dropped one.
+    for (kind, len) in [
+        (1, 4),
+        (13, 8),
+        (14, 20),
+        (12, 12),
+        (13, 8),
+        (1, 20),
+        (8, 16),
+    ] {
+        data.extend_from_slice(&[0, kind, 0, len]);
+        data.extend(vec![kind; usize::from(len)]);
+    }
+    let buffer = data.as_ptr();
+    let cap = base + 12 + 16 + 12 + 20;
+    assert!(fit_reply_for_test(&mut data, base, cap, true).unwrap());
+    assert_eq!(data.as_ptr(), buffer);
+    assert_eq!(data.len(), cap);
+    let list = crate::tlv::TlvList::parse(&data[base..]).unwrap();
+    let kinds: Vec<_> = list.iter().map(|t| t.tlv_type.to_byte()).collect();
+    assert_eq!(kinds, [13, 12, 1, 8]);
+    let fields = list.non_hmac_tlvs();
+    assert_eq!(fields[0].value, [13; 8]);
+    assert!(fields[1].flags.conformant_reflected);
+    assert_eq!(fields[1].value, [12; 12]);
+    assert_eq!(fields[2].value, [0; 8]);
+    assert_eq!(list.hmac_tlv().unwrap().value, [8; 16]);
+}
+
+#[test]
 fn queued_burst_checks_new_mtu_before_each_copy() {
     let mut t = sized_sample(false, 1500);
     let counters = ReflectorCounters::new();

@@ -47,7 +47,7 @@ use crate::{
         ExtendedReflectedPacketAuthenticated, ExtendedReflectedPacketUnauthenticated,
         PacketAuthenticated, PacketUnauthenticated, ReflectedPacketAuthenticated,
         ReflectedPacketUnauthenticated, AUTH_BASE_SIZE, AUTH_HMAC_OFFSET, MAX_UDP_PAYLOAD,
-        MAX_UDP_PAYLOAD_IPV4, MAX_UDP_PAYLOAD_IPV6, UDP_HEADER_SIZE, UNAUTH_BASE_SIZE,
+        UNAUTH_BASE_SIZE,
     },
     rate_control::{AimdController, AimdParams, AimdStats},
     session::Session,
@@ -61,8 +61,8 @@ use crate::{
         ExtraPaddingTlv, FollowUpTelemetryTlv, LocationTlv, MicroSessionIdTlv, RawTlv,
         ReflectedControlTlv, ReflectedFixedHdrTlv, ReflectedIpv6ExtHdrTlv, ResidualBerValue,
         ReturnPathTlv, TimestampInfoTlv, TlvList, TlvType, TypedTlv, ACCESS_REPORT_TLV_VALUE_SIZE,
-        DIRECT_MEASUREMENT_TLV_VALUE_SIZE, HMAC_TLV_VALUE_SIZE, IPV4_FIXED_HEADER_SIZE,
-        IPV6_FIXED_HEADER_SIZE, RESIDUAL_BER_PATTERN_SUBTLV_TYPE, TLV_HEADER_SIZE,
+        DIRECT_MEASUREMENT_TLV_VALUE_SIZE, IPV4_FIXED_HEADER_SIZE, IPV6_FIXED_HEADER_SIZE,
+        RESIDUAL_BER_PATTERN_SUBTLV_TYPE, TLV_HEADER_SIZE,
     },
 };
 

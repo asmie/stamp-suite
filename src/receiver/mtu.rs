@@ -101,7 +101,14 @@ impl MtuCache {
             let _ = refresh;
             route_mtu(&key)?
         };
-        Ok(usize::from(mtu_payload_cap(mtu, target.is_ipv6())).saturating_sub(overhead))
+        let layout = crate::sizing::UdpLayout::new(target.ip().to_canonical().is_ipv6(), overhead)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "reply headers exceed IP length limit",
+                )
+            })?;
+        Ok(layout.payload_cap(mtu as usize))
     }
 
     #[cfg(target_os = "linux")]
@@ -378,7 +385,7 @@ fn route_mtu(key: &RouteKey) -> io::Result<u32> {
     })?;
     // A tunnel device advertises its inner IP MTU. Lightweight route
     // encapsulation instead reserves overhead on the underlying device.
-    Ok(metric.unwrap_or(u32::MAX).min(mtu.saturating_sub(overhead)))
+    crate::sizing::effective_ip_mtu(mtu, overhead, metric).ok_or_else(invalid_route)
 }
 
 #[cfg(target_os = "linux")]
@@ -617,28 +624,11 @@ pub(crate) fn interface_mtu(_iface: &str) -> Option<u32> {
     None
 }
 
-/// Largest STAMP payload (UDP payload) that fits in `mtu` without fragmenting.
-///
-/// `--reflected-control-max-size` bounds the *STAMP packet*, while an MTU bounds
-/// the whole IP datagram, so the IP and UDP headers have to come off before the
-/// two are comparable.
-///
-/// No base-size floor: a reply whose mandatory fields cannot fit is dropped.
-#[must_use]
+#[cfg(test)]
 pub(crate) fn mtu_payload_cap(mtu: u32, is_ipv6: bool) -> u16 {
-    use crate::packets::{MAX_UDP_PAYLOAD_IPV4, MAX_UDP_PAYLOAD_IPV6, UDP_HEADER_SIZE};
-    use crate::tlv::{IPV4_FIXED_HEADER_SIZE, IPV6_FIXED_HEADER_SIZE};
-
-    let (ip_hdr, protocol_cap) = if is_ipv6 {
-        (IPV6_FIXED_HEADER_SIZE, MAX_UDP_PAYLOAD_IPV6)
-    } else {
-        (IPV4_FIXED_HEADER_SIZE, MAX_UDP_PAYLOAD_IPV4)
-    };
-    // Ordinary UDP/IP lengths exclude jumbograms.
-    let payload = (mtu as usize)
-        .saturating_sub(ip_hdr + UDP_HEADER_SIZE)
-        .min(protocol_cap);
-    payload as u16
+    crate::sizing::UdpLayout::new(is_ipv6, 0)
+        .unwrap()
+        .payload_cap(mtu as usize) as u16
 }
 
 #[cfg(test)]

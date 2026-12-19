@@ -778,10 +778,10 @@ impl TlvList {
     /// Add locally generated Type 12 padding, including an empty TLV when
     /// exactly the header fits. A smaller nonzero gap cannot encode a TLV.
     pub(crate) fn add_reply_padding(&mut self, budget: usize) -> bool {
-        let Some(len) = budget.checked_sub(TLV_HEADER_SIZE) else {
+        let Some(len) = crate::sizing::padding_value_len(budget) else {
             return budget == 0;
         };
-        let mut pad = crate::tlv::ExtraPaddingTlv::new_zeros(len).to_raw();
+        let mut pad = crate::tlv::ExtraPaddingTlv::new_zeros(usize::from(len)).to_raw();
         pad.clear_reflector_flags();
         self.push(pad).is_ok()
     }
@@ -819,10 +819,11 @@ impl TlvList {
             return None;
         }
         let pattern = pattern.map_or_else(|| fallback.bytes(), |r| &raw.value[r]);
-        let remainder = pad.value.len() % pattern.len();
-        pad.value.truncate(pad.value.len() - remainder);
+        let length = crate::sizing::whole_patterns(pad.value.len(), pattern.len())?;
+        let exact = length == pad.value.len();
+        pad.value.truncate(length);
         fill_with_pattern(&mut pad.value, pattern);
-        Some(remainder == 0)
+        Some(exact)
     }
 
     /// The forward counters describe the request. A successful Type 12
@@ -974,39 +975,15 @@ impl TlvList {
         if max_reply_bytes == 0 {
             return 0;
         }
-        let is_header = |t: &RawTlv| {
-            matches!(
-                t.tlv_type,
-                TlvType::ReflectedFixedHdr | TlvType::ReflectedIpv6ExtHdr
-            )
-        };
-        let Some(mut excess) = (base_len + self.wire_size()).checked_sub(max_reply_bytes) else {
+        let excess = base_len
+            .saturating_add(self.wire_size())
+            .saturating_sub(max_reply_bytes);
+        let Some(cutoff) = crate::sizing::header_cutoff(self.non_hmac_tlvs(), excess) else {
             return 0;
         };
-        // Choose from the end in one pass, then remove in one pass: removing
-        // and re-measuring one TLV at a time is quadratic in the TLV count,
-        // which a single datagram can make large.
-        let mut drop = vec![false; self.non_hmac_tlvs().len()];
-        let mut removed = 0usize;
-        for (index, tlv) in self.non_hmac_tlvs().iter().enumerate().rev() {
-            if excess == 0 {
-                break;
-            }
-            if is_header(tlv) {
-                drop[index] = true;
-                excess = excess.saturating_sub(tlv.wire_size());
-                removed += 1;
-            }
-        }
-        // Any oversize left after every header TLV is gone is out of scope.
-        if removed > 0 {
-            let mut index = 0;
-            self.retain_non_hmac(|_| {
-                index += 1;
-                !drop[index - 1]
-            });
-        }
-        removed
+        let before = self.non_hmac_tlvs().len();
+        self.retain_non_hmac(crate::sizing::keep_headers_before(cutoff));
+        before - self.non_hmac_tlvs().len()
     }
 
     fn apply_reflected_headers(

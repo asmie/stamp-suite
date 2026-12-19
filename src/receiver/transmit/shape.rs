@@ -18,10 +18,7 @@ pub(super) fn has_control_c(data: &[u8], base: usize) -> bool {
 }
 
 pub(super) fn is_reflected_header(tlv: &TlvSpan) -> bool {
-    matches!(
-        tlv.tlv_type,
-        TlvType::ReflectedIpv6ExtHdr | TlvType::ReflectedFixedHdr
-    )
+    crate::sizing::is_header(tlv.tlv_type)
 }
 
 /// True when the reply is a complete, well-formed TLV chain that includes a
@@ -94,73 +91,80 @@ pub(super) fn fit_reply(
     if ber && !has_reflected_headers(data, base) {
         return fit_ber_reply(data, base, cap, controlled, reasons, fallback);
     }
-    // Every byte after the base must belong to a well-formed TLV.
+    // Validate the entire chain before moving bytes. Reserve all mandatory
+    // spans, including the final HMAC. Controlled padding is regenerated.
+    let replace_padding =
+        |tlv: &TlvSpan| controlled && !ber && tlv.tlv_type == TlvType::ExtraPadding;
+    let optional = |tlv: &TlvSpan| is_reflected_header(tlv) && tlv.flags.processed();
+    let mut mandatory = base;
     let mut pos = base;
-    let mut tlvs = Vec::new();
     while pos < data.len() {
         let tlv = TlvSpan::at(data, pos).ok_or_else(cannot_fit)?;
         if tlv.flags.malformed {
             return Err(cannot_fit());
         }
-        if !controlled || ber || tlv.tlv_type != TlvType::ExtraPadding {
-            tlvs.push((tlv, data[tlv.start..tlv.end()].to_vec()));
+        if !replace_padding(&tlv) && !optional(&tlv) {
+            mandatory += tlv.end() - pos; // disjoint spans bounded by data.len()
         }
         pos = tlv.end();
     }
-    let mut size = base + tlvs.iter().map(|(_, bytes)| bytes.len()).sum::<usize>();
-    while size > cap {
-        let Some(index) = tlvs
-            .iter()
-            .rposition(|(tlv, _)| is_reflected_header(tlv) && tlv.flags.processed())
-        else {
-            // After exhausting optional headers, fit whole BER patterns.
-            if ber {
-                data.truncate(base);
-                for (_, bytes) in tlvs {
-                    data.extend_from_slice(&bytes);
-                }
-                return fit_reply(data, base, cap, controlled, reasons, fallback);
-            }
-            return Err(cannot_fit());
-        };
-        size -= tlvs.remove(index).1.len();
+    if mandatory > cap && !ber {
+        return Err(cannot_fit());
     }
-    if controlled && ber {
-        data.truncate(base);
-        for (_, bytes) in tlvs {
-            data.extend_from_slice(&bytes);
+
+    // Keep the longest prefix of optional headers that fits, exactly as if
+    // removing headers from the end. The write cursor never passes the read
+    // cursor, so even overlapping moves leave the next span intact.
+    let mut remaining = cap.saturating_sub(mandatory);
+    let mut write = base;
+    let mut hmac_at = None;
+    let mut control_at = None;
+    pos = base;
+    while pos < data.len() {
+        let tlv = TlvSpan::at(data, pos).ok_or_else(cannot_fit)?;
+        let end = tlv.end();
+        let len = end - pos;
+        let keep = if optional(&tlv) {
+            let fits = len <= remaining;
+            remaining = remaining.saturating_sub(len);
+            fits
+        } else {
+            !replace_padding(&tlv)
+        };
+        if keep {
+            if tlv.tlv_type.is_hmac() {
+                hmac_at.get_or_insert(write);
+            }
+            if tlv.tlv_type == TlvType::ReflectedControl && tlv.flags.processed() {
+                control_at.get_or_insert(write);
+            }
+            if write != pos {
+                data.copy_within(pos..end, write);
+            }
+            write += len;
         }
-        return fit_ber_reply(data, base, cap, true, reasons, fallback);
+        pos = end;
+    }
+    data.truncate(write);
+    if ber && (controlled || write > cap) {
+        return fit_ber_reply(data, base, cap, controlled, reasons, fallback);
     }
     if controlled {
-        // RFC 10052 §3: a reply clamped to the MTU carries C.
-        if let Some((_, control)) = tlvs
-            .iter_mut()
-            .find(|(tlv, _)| tlv.tlv_type == TlvType::ReflectedControl && tlv.flags.processed())
-        {
-            control[0] |= TlvFlags::C;
+        // RFC 10052 §3: a reply clamped to the MTU carries C. Leave a
+        // 1..3-byte remainder unused when a whole TLV cannot fit.
+        if let Some(at) = control_at {
+            data[at] |= TlvFlags::C;
         }
-    }
-    if controlled && !ber {
-        let padding = cap - size;
-        if padding >= TLV_HEADER_SIZE {
-            let pad = crate::tlv::ExtraPaddingTlv::new_zeros(padding - TLV_HEADER_SIZE);
-            let mut raw = crate::tlv::TypedTlv::to_raw(&pad);
-            raw.flags = TlvFlags::default();
-            let index = tlvs
-                .iter()
-                .position(|(tlv, _)| tlv.tlv_type.is_hmac())
-                .unwrap_or(tlvs.len());
-            let bytes = raw.to_bytes();
-            let span = TlvSpan::at(&bytes, 0).expect("serialized padding TLV");
-            tlvs.insert(index, (span, bytes));
+        let gap = cap - write;
+        if gap >= TLV_HEADER_SIZE {
+            let len = crate::sizing::padding_value_len(gap).ok_or_else(cannot_fit)?;
+            let insert = hmac_at.unwrap_or(write);
+            data.resize(cap, 0);
+            data.copy_within(insert..write, insert + gap);
+            data[insert..insert + gap].fill(0);
+            data[insert + 1] = TlvType::ExtraPadding.to_byte();
+            data[insert + 2..insert + TLV_HEADER_SIZE].copy_from_slice(&len.to_be_bytes());
         }
-        // A 1..3-octet remainder cannot encode a TLV; send the shorter valid
-        // packet with C=1, never a malformed tail or an over-MTU packet.
-    }
-    data.truncate(base);
-    for (_, bytes) in tlvs {
-        data.extend_from_slice(&bytes);
     }
     Ok(controlled)
 }
@@ -180,7 +184,8 @@ pub(super) fn fit_ber_reply(
         let old_size = list.wire_size();
         list.remove_extra_padding_tlvs();
         let budget = cap
-            .checked_sub(base + list.wire_size())
+            .checked_sub(base)
+            .and_then(|n| n.checked_sub(list.wire_size()))
             .ok_or_else(cannot_fit)?;
         // A 1..3 byte remainder cannot hold a header. An omitted or empty
         // padding TLV is legal in a controlled reply (§5.3.4).
