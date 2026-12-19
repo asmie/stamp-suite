@@ -137,7 +137,6 @@ pub(super) struct ReplyKey {
     pub reflector: u32,
     pub t3: u64,
 }
-#[derive(Clone, Copy)]
 struct Probe {
     packet: PendingPacket,
     ordinal: Option<u32>,
@@ -359,8 +358,8 @@ impl Measurements {
     pub(super) fn answered(&self, seq: u32) -> bool {
         self.probes.get(&seq).is_some_and(|p| p.answered)
     }
-    pub(super) fn probe(&self, seq: u32) -> Option<PendingPacket> {
-        self.probes.get(&seq).map(|p| p.packet)
+    pub(super) fn probe(&self, seq: u32) -> Option<&PendingPacket> {
+        self.probes.get(&seq).map(|p| &p.packet)
     }
     pub(super) fn unknown_reply(&mut self) {
         self.summary.unknown_replies += 1;
@@ -376,8 +375,8 @@ impl Measurements {
     pub(super) fn accept(
         &mut self,
         key: ReplyKey,
-        pending: Option<PendingPacket>,
-    ) -> Option<(PendingPacket, Option<u32>)> {
+        pending: Option<&PendingPacket>,
+    ) -> Option<(&PendingPacket, Option<u32>)> {
         if self.replies.contains(&key) {
             self.summary.duplicate_replies += 1;
             return None;
@@ -387,11 +386,11 @@ impl Measurements {
                 self.summary.unknown_replies += 1;
                 return None;
             };
-            self.remember(key.sender, packet, None);
+            self.remember(key.sender, packet.clone(), None);
         }
         let probe = self.probes.get_mut(&key.sender).unwrap();
         if let Some(packet) = pending {
-            probe.packet = packet;
+            probe.packet.send_timestamp = packet.send_timestamp;
         } // `pending` carries a T1 corrected by a kernel TX timestamp
         if probe.answered {
             self.summary.additional_replies += 1;
@@ -406,7 +405,7 @@ impl Measurements {
             self.satisfied += 1;
         }
         probe.replies = probe.replies.saturating_add(1);
-        let result = (probe.packet, probe.ordinal);
+        let result = (&probe.packet, probe.ordinal);
         if let Some(m) = self.monitor.as_mut() {
             m.reply(key.sender, std::time::Instant::now());
         }
@@ -583,6 +582,7 @@ mod tests {
     use std::time::Instant;
     fn packet() -> PendingPacket {
         PendingPacket {
+            reply_key: None,
             ber_padding: None,
             send_time: Instant::now(),
             send_timestamp: 0,
@@ -622,10 +622,10 @@ mod tests {
     fn burst_copies_duplicates_and_late_probes_have_distinct_accounting() {
         let mut m = Measurements::new(3);
         let p = packet();
-        m.sent(0, p, 1);
-        m.sent(1, p, 2);
+        m.sent(0, p.clone(), 1);
+        m.sent(1, p.clone(), 2);
         let first = key(0, 10, 100);
-        assert!(m.accept(first, Some(p)).is_some());
+        assert!(m.accept(first, Some(&p)).is_some());
         observe(&mut m, first, None);
         assert!(m.accept(first, None).is_none());
         for k in [key(0, 12, 102), key(0, 11, 101)] {
@@ -658,11 +658,11 @@ mod tests {
     fn excess_copies_do_not_satisfy_another_probes_burst() {
         let mut m = Measurements::new(2);
         let p = packet();
-        m.sent(0, p, 1);
-        m.sent(1, p, 2);
+        m.sent(0, p.clone(), 1);
+        m.sent(1, p.clone(), 2);
         for n in 0..4 {
             let k = key(0, n, u64::from(n));
-            m.accept(k, Some(p)).unwrap();
+            m.accept(k, Some(&p)).unwrap();
             observe(&mut m, k, None);
         }
         assert_eq!(m.snapshot().unobserved_requested_replies, 2);
@@ -701,11 +701,11 @@ mod tests {
     fn follow_up_correlates_previous_sequence_and_reports_ambiguity() {
         let mut m = Measurements::new(2);
         let p = packet();
-        m.sent(0, p, 1);
-        m.sent(1, p, 2);
-        m.sent(2, p, 3);
+        m.sent(0, p.clone(), 1);
+        m.sent(1, p.clone(), 2);
+        m.sent(2, p.clone(), 3);
         let a = key(0, 10, 1);
-        m.accept(a, Some(p)).unwrap();
+        m.accept(a, Some(&p)).unwrap();
         observe(&mut m, a, None);
         let follow = FollowUpTelemetryTlv {
             sequence_number: 10,
@@ -713,7 +713,7 @@ mod tests {
             timestamp_mode: TimestampMethod::HwAssist,
         };
         let b = key(1, 11, 2);
-        m.accept(b, Some(p)).unwrap();
+        m.accept(b, Some(&p)).unwrap();
         observe(&mut m, b, Some(follow));
         assert_eq!(m.snapshot().follow_up.matched, 1);
         assert_eq!(m.snapshot().follow_up.reverse_delay.avg_ms, Some(1000.0));
@@ -721,7 +721,7 @@ mod tests {
         m.accept(c, None).unwrap();
         observe(&mut m, c, None);
         let e = key(2, 12, 4);
-        m.accept(e, Some(p)).unwrap();
+        m.accept(e, Some(&p)).unwrap();
         observe(&mut m, e, Some(follow));
         assert_eq!(m.snapshot().follow_up.ambiguous, 1);
         let unknown = FollowUpTelemetryTlv {
@@ -737,10 +737,10 @@ mod tests {
     fn follow_up_uses_previous_packet_clock_format_and_rejects_placeholder() {
         let mut m = Measurements::new(1);
         let p = packet();
-        m.sent(0, p, 1);
-        m.sent(1, p, 2);
+        m.sent(0, p.clone(), 1);
+        m.sent(1, p.clone(), 2);
         let a = key(0, 10, 1);
-        m.accept(a, Some(p)).unwrap();
+        m.accept(a, Some(&p)).unwrap();
         m.observe(ReplyObservation {
             key: a,
             rtt_ns: 1,
@@ -757,7 +757,7 @@ mod tests {
             )),
         });
         let b = key(1, 11, 2);
-        m.accept(b, Some(p)).unwrap();
+        m.accept(b, Some(&p)).unwrap();
         // Current packet NTP does not change the earlier packet's PTP format.
         m.observe(ReplyObservation {
             key: b,
@@ -805,14 +805,14 @@ mod tests {
         for stateless in [false, true] {
             let mut m = Measurements::new(2);
             let p = packet();
-            m.sent(0, p, 1);
-            m.sent(1, p, 2);
+            m.sent(0, p.clone(), 1);
+            m.sent(1, p.clone(), 2);
             let a = key(0, if stateless { 0 } else { 10 }, 1);
-            m.accept(a, Some(p)).unwrap();
+            m.accept(a, Some(&p)).unwrap();
             observe(&mut m, a, None);
             for n in 0..2 {
                 let b = key(1, 11 + n, 2 + u64::from(n));
-                m.accept(b, Some(p)).unwrap();
+                m.accept(b, Some(&p)).unwrap();
                 observe(
                     &mut m,
                     b,
@@ -835,9 +835,9 @@ mod tests {
         let mut m = Measurements::new(1);
         let p = packet();
         for n in 0..=HISTORY_LIMIT as u32 {
-            m.sent(n, p, n + 1);
+            m.sent(n, p.clone(), n + 1);
         }
-        assert_eq!(m.accept(key(0, 10, 1), Some(p)).unwrap().1, None);
+        assert_eq!(m.accept(key(0, 10, 1), Some(&p)).unwrap().1, None);
         assert_eq!(m.snapshot().requested_replies, HISTORY_LIMIT as u64 + 1);
         assert_eq!(
             m.snapshot().unobserved_requested_replies,
@@ -857,9 +857,9 @@ mod tests {
         let p = packet();
         let mut d = Direct::default();
         for n in 0..(HISTORY_LIMIT as u32 + 20) {
-            m.sent(n, p, n + 1);
+            m.sent(n, p.clone(), n + 1);
             let k = key(n, n, u64::from(n));
-            m.accept(k, Some(p)).unwrap();
+            m.accept(k, Some(&p)).unwrap();
             observe(&mut m, k, None);
             d.record(dm(n + 1, n + 1, n), n + 1);
         }
@@ -877,10 +877,10 @@ mod tests {
     fn reflector_sequence_wrap_is_not_reordering() {
         let mut m = Measurements::new(2);
         let p = packet();
-        m.sent(0, p, 1);
+        m.sent(0, p.clone(), 1);
         for seq in [u32::MAX, 0] {
             let k = key(0, seq, u64::from(seq));
-            m.accept(k, Some(p)).unwrap();
+            m.accept(k, Some(&p)).unwrap();
             observe(&mut m, k, None);
         }
         assert_eq!(m.snapshot().reordered_replies, 0);

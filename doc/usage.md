@@ -768,11 +768,14 @@ queue rejection, and each cancelled request regardless of how many copies it
 still had, adds one to the total dropped packets. Startup notices go to
 stderr.
 
-**Key reload.** On Unix, SIGHUP reloads the HMAC keys from `--hmac-key-file`
-or `--hmac-key-dir` and replaces the reflector's keys. Keys added through the
-control API are discarded by the reload. If the reload fails, the reflector
-logs a warning and continues with its current keys. Provisioned sessions are
-not reloaded; they need a restart.
+**Key reload.** On Unix, SIGHUP rereads `--hmac-key-file` for either role
+or `--hmac-key-dir` for the reflector. A successful reflector reload replaces
+the entire keyset, including control API changes. Set the reflector's
+`--hmac-key-overlap-secs` (`hmac_key_overlap_secs` in TOML) to accept the
+previous key for that many seconds after a change. Zero, the default,
+replaces immediately. Senders change keys between probes and retain the
+original key for replies in flight. Failed reloads leave current keys in
+use. Provisioned sessions still need a restart. See [Rotation](security.md#rotation).
 
 ```bash
 sudo systemctl kill --signal=SIGHUP stamp-suite.service

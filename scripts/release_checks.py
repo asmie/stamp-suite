@@ -207,6 +207,24 @@ def control_case(binary, ip, tls, directory, events):
         http("DELETE", "/v1/keys/default", 204)
         for ssid in (42, 99):
             dropped(sock, target, packet(13, ssid, FALLBACK), events)
+
+        # Fresh sessions isolate sequence continuity across overlapping keys.
+        # Check both wire HMACs with the key that signed each request.
+        for scope, ssid in (("77", 77), ("default", 78)):
+            path = f"/v1/keys/{scope}"
+            http("PUT", path, 204, {"key_hex": OLD.hex()})
+            http("PUT", path, 204, {"key_hex": NEW.hex(), "overlap_secs": 60})
+            http("DELETE", path + "/previous", 401, token="wrong-token")
+            for sequence, key in enumerate((NEW, OLD, NEW)):
+                request = packet(sequence + 1, ssid, key)
+                send(sock, target, request, events)
+                receive(sock, target, request, key, sequence, events)
+            http("DELETE", path + "/previous", 204)
+            dropped(sock, target, packet(4, ssid, OLD), events)
+            request = packet(5, ssid, NEW)
+            send(sock, target, request, events)
+            receive(sock, target, request, NEW, 3, events)
+            http("DELETE", path, 204)
         http("GET", "/v1/status", 200)
         http("POST", "/v1/shutdown", 202)
         require(process.wait(timeout=5) == 0, "control shutdown failed")

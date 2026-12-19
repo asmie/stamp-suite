@@ -560,7 +560,7 @@ pub struct Configuration {
     )]
     pub hmac_key: Option<SecretString>,
 
-    /// Path to file containing HMAC key.
+    /// HMAC key file. On Unix, send SIGHUP to reload it in either role.
     #[clap(long, conflicts_with = "hmac_key", help_heading = "Authentication")]
     pub hmac_key_file: Option<PathBuf>,
 
@@ -569,6 +569,16 @@ pub struct Configuration {
     /// `--hmac-key-file`. Send SIGHUP to reload the keys after changing the files.
     #[clap(long, conflicts_with_all = ["hmac_key", "hmac_key_file"], help_heading = "Authentication", hide_short_help = true)]
     pub hmac_key_dir: Option<PathBuf>,
+
+    /// Reflector file reloads: accept the preceding key for this many seconds.
+    /// Zero replaces immediately. Control API updates specify their own overlap.
+    #[clap(
+        long,
+        default_value_t = 0,
+        help_heading = "Authentication",
+        hide_short_help = true
+    )]
+    pub hmac_key_overlap_secs: u32,
 
     /// Reflector: drop authenticated packets for which no HMAC key is
     /// configured. Authenticated mode already needs a key source at startup;
@@ -1753,6 +1763,13 @@ impl Configuration {
     /// HMAC key sources and the options that depend on them. Conflicts are
     /// checked again here because config-file values bypass clap.
     fn validate_keys(&self) -> Result<(), ConfigurationError> {
+        if self.hmac_key_overlap_secs > 0
+            && (!self.is_reflector || (self.hmac_key_file.is_none() && self.hmac_key_dir.is_none()))
+        {
+            return Err(invalid(
+                "--hmac-key-overlap-secs requires a reflector with --hmac-key-file or --hmac-key-dir",
+            ));
+        }
         // `--tlv-hmac on` promises an HMAC TLV on every packet, which is
         // impossible without a key. Fail at startup rather than silently
         // sending unauthenticated packets.
@@ -2491,6 +2508,7 @@ impl Configuration {
             clock_synchronized,
             hmac_key_file,
             hmac_key_dir,
+            hmac_key_overlap_secs,
             require_hmac,
             strict_packets,
             validate_base_fields,
@@ -2624,6 +2642,7 @@ impl Configuration {
         merge!(clock_synchronized);
         merge_opt!(hmac_key_file);
         merge_opt!(hmac_key_dir);
+        merge!(hmac_key_overlap_secs);
         merge!(require_hmac);
         merge!(strict_packets);
         merge!(validate_base_fields);
@@ -2828,6 +2847,7 @@ pub struct FileConfiguration {
     pub clock_synchronized: Option<bool>,
     pub hmac_key_file: Option<PathBuf>,
     pub hmac_key_dir: Option<PathBuf>,
+    pub hmac_key_overlap_secs: Option<u32>,
     pub require_hmac: Option<bool>,
     pub strict_packets: Option<bool>,
     pub validate_base_fields: Option<bool>,
@@ -2962,6 +2982,7 @@ pub const CONFIG_JSON_SCHEMA: &str = r##"{
     "clock_synchronized": { "type": "boolean" },
     "hmac_key_file": { "type": "string" },
     "hmac_key_dir":  { "type": "string" },
+    "hmac_key_overlap_secs": { "type": "integer", "minimum": 0, "maximum": 4294967295, "default": 0 },
     "require_hmac":  { "type": "boolean" },
     "strict_packets": { "type": "boolean" },
     "validate_base_fields": { "type": "boolean" },

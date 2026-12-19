@@ -137,6 +137,20 @@ async fn run_reflector(conf: &Configuration) -> Result<(), StartupError> {
     cancel_on_signal(shared.shutdown.clone());
     #[cfg(unix)]
     reload_keys_on_hangup(conf, &shared)?;
+    if conf.hmac_key_overlap_secs > 0 || conf.control {
+        // Lookup enforces the deadline. Reclaim expired handles off the
+        // packet path, including when session cleanup is disabled.
+        let keys = Arc::clone(&shared.hmac_keys);
+        let shutdown = shared.shutdown.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = shutdown.cancelled() => break,
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => keys.prune_expired(),
+                }
+            }
+        });
+    }
 
     // An operator who asked for the control API must not get a reflector
     // that silently runs without it. Design: doc/control-plane.md.
@@ -175,21 +189,57 @@ fn reload_keys_on_hangup(
     conf: &Configuration,
     shared: &Arc<receiver::ReceiverSharedState>,
 ) -> Result<(), StartupError> {
+    let conf = conf.clone();
+    let shared = Arc::clone(shared);
+    on_hangup(move || match receiver::reload_keys(&conf, &shared) {
+        Ok(count) => info!("SIGHUP: reloaded HMAC keys ({count} per-SSID)"),
+        Err(e) => log::warn!("SIGHUP: keeping the current HMAC keys: {e}"),
+    })
+}
+
+/// Keep filesystem reads off the async workers and serialize reloads so
+/// an earlier, slower read cannot publish after a later signal.
+#[cfg(unix)]
+fn on_hangup(reload: impl Fn() + Send + Sync + 'static) -> Result<(), StartupError> {
     use tokio::signal::unix::{signal, SignalKind};
 
     let mut hangup = signal(SignalKind::hangup())
         .map_err(|e| StartupError::io("Cannot install the SIGHUP handler", e))?;
-    let conf = conf.clone();
-    let shared = Arc::clone(shared);
+    let reload = Arc::new(reload);
     tokio::spawn(async move {
         while hangup.recv().await.is_some() {
-            match receiver::reload_keys(&conf, &shared) {
-                Ok(count) => info!("SIGHUP: reloaded HMAC keys ({count} per-SSID)"),
-                Err(e) => log::warn!("SIGHUP: keeping the current HMAC keys: {e}"),
+            let reload = Arc::clone(&reload);
+            if tokio::task::spawn_blocking(move || reload()).await.is_err() {
+                log::warn!("SIGHUP: HMAC reload worker failed");
             }
         }
     });
     Ok(())
+}
+
+#[cfg(unix)]
+fn sender_key_updates(
+    conf: &Configuration,
+) -> Result<Option<tokio::sync::watch::Receiver<stamp_suite::crypto::HmacKey>>, StartupError> {
+    let Some(path) = conf.hmac_key_file.clone() else {
+        return Ok(None);
+    };
+    let initial = conf
+        .key_source()
+        .load_key()?
+        .ok_or_else(|| StartupError::config("missing sender key"))?;
+    let (tx, rx) = tokio::sync::watch::channel(initial);
+    on_hangup(
+        move || match stamp_suite::crypto::HmacKey::from_file(&path) {
+            Ok(key) => {
+                if tx.send(key).is_ok() {
+                    info!("SIGHUP: reloaded sender HMAC key");
+                }
+            }
+            Err(e) => log::warn!("SIGHUP: keeping the current sender HMAC key: {e}"),
+        },
+    )?;
+    Ok(Some(rx))
 }
 
 async fn run_sender(conf: &Configuration) -> Result<(), StartupError> {
@@ -228,7 +278,13 @@ async fn run_sender(conf: &Configuration) -> Result<(), StartupError> {
 
     let output = stamp_suite::stats::StatsOutput::new(conf.output_format)
         .map_err(|e| StartupError::io("Cannot start measurement output", e))?;
-    for stats in sender::run_senders(conf, &output, observers, shutdown).await? {
+    #[cfg(unix)]
+    let updates = sender_key_updates(conf)?;
+    #[cfg(not(unix))]
+    let updates = None;
+    for stats in
+        sender::run_senders_with_key_updates(conf, &output, observers, shutdown, updates).await?
+    {
         output
             .print_final(stats)
             .await

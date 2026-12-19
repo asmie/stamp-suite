@@ -10,16 +10,41 @@ use super::schedule::{Schedule, SendTimeline};
 use super::*;
 use crate::shutdown::CancellationToken;
 
-/// How each probe is built; decided once at startup.
+/// Keep the signing and verification key together. A reload changes the
+/// key between probes without changing the configured authentication mode.
 enum SendMode {
-    /// Authenticated base packet with TLVs and the TLV HMAC.
-    AuthTlv { key: HmacKey },
-    /// Authenticated base packet only.
-    AuthBase { key: HmacKey },
-    /// Unauthenticated base packet with TLVs, signed when a key is given.
-    OpenTlv { tlv_key: Option<HmacKey> },
-    /// Unauthenticated base packet only.
-    OpenBase,
+    Auth {
+        key: HmacKey,
+    },
+    Open {
+        key: Option<HmacKey>,
+        sign_tlvs: bool,
+    },
+}
+
+impl SendMode {
+    fn key(&self) -> Option<&HmacKey> {
+        match self {
+            Self::Auth { key } => Some(key),
+            Self::Open { key, .. } => key.as_ref(),
+        }
+    }
+
+    fn tlv_key(&self) -> Option<&HmacKey> {
+        match self {
+            Self::Open {
+                sign_tlvs: false, ..
+            } => None,
+            _ => self.key(),
+        }
+    }
+
+    fn replace(&mut self, next: HmacKey) {
+        match self {
+            Self::Auth { key } => *key = next,
+            Self::Open { key, .. } => *key = Some(next),
+        }
+    }
 }
 
 /// What a receive wait ends on, besides its deadline.
@@ -64,7 +89,7 @@ pub(super) struct SenderRun {
     tx_id_to_seq: HashMap<u32, (u32, Instant, u64)>,
     error_estimate: ErrorEstimate,
     error_estimate_wire: u16,
-    hmac_key: Option<HmacKey>,
+    key_updates: Option<tokio::sync::watch::Receiver<HmacKey>>,
     sess: Session,
     pending: super::pending::PendingTable,
     pending_evictions: u64,
@@ -108,13 +133,23 @@ impl SenderRun {
         observers: SenderObservers,
         shutdown: CancellationToken,
     ) -> Result<Self, crate::StartupError> {
+        Self::open_with_updates(shared_conf, observers, shutdown, None).await
+    }
+
+    pub(super) async fn open_with_updates(
+        shared_conf: Arc<Configuration>,
+        observers: SenderObservers,
+        shutdown: CancellationToken,
+        mut key_updates: Option<tokio::sync::watch::Receiver<HmacKey>>,
+    ) -> Result<Self, crate::StartupError> {
         let conf = &*shared_conf;
         if conf.zero_udp_checksum {
             // Direct library callers must get the same restrictions as CLI
             // and TOML users, before key loading or network side effects.
             conf.validate().map_err(crate::StartupError::config)?;
         }
-        let (use_auth, hmac_key) = setup::load_key(conf)?;
+        let send_mode = setup::send_mode(conf, key_updates.as_mut())?;
+        let use_auth = matches!(send_mode, SendMode::Auth { .. });
 
         let local_addr: SocketAddr = conf.local_socket_addr();
         let remote_addr: SocketAddr = conf.remote_socket_addr();
@@ -203,16 +238,6 @@ impl SenderRun {
         let access_report_state = setup::access_report_state(conf);
         let (mut extra_tlvs, ber_pattern) = setup::static_tlvs(conf, scale_reflected_control)?;
 
-        // RFC 8972 §4.8 origination is separate from holding a key: --tlv-hmac
-        // off keeps the key for verifying replies without putting an HMAC TLV on
-        // the wire. Decided here, before the MTU budget below, so the 20-byte
-        // reserve matches what will actually be sent. `validate()` has already
-        // ensured `on` has a key and rejected `off` in authenticated mode.
-        let originate_tlv_hmac = match conf.tlv_hmac {
-            TlvHmacMode::Auto | TlvHmacMode::On => true,
-            TlvHmacMode::Off => false,
-        };
-
         // Fit BER padding and Types 13/14 to the egress MTU using the
         // worst-case packet size (ext-hdr-26 §§4.2, 6.2).
         let header_requests = !conf.attach_ext_hdr.is_empty()
@@ -221,7 +246,7 @@ impl SenderRun {
         let probe_fixed_overhead = setup::probe_fixed_overhead(
             conf,
             use_auth,
-            hmac_key.is_some() && (use_auth || originate_tlv_hmac),
+            send_mode.tlv_key().is_some(),
             access_report_state.is_some(),
             scale_reflected_control,
         );
@@ -261,8 +286,6 @@ impl SenderRun {
             log::info!("SSID enabled: {}", ssid);
         }
 
-        let send_mode = setup::send_mode(hmac_key.as_ref(), use_auth, use_tlvs, originate_tlv_hmac);
-
         let report_timer = (conf.report_interval > 0).then(|| {
             let period = Duration::from_secs(conf.report_interval as u64);
             // The first tick would fire immediately.
@@ -288,7 +311,7 @@ impl SenderRun {
             tx_id_to_seq,
             error_estimate,
             error_estimate_wire,
-            hmac_key,
+            key_updates,
             sess,
             pending: super::pending::PendingTable::new(conf.max_pending_probes),
             pending_evictions: 0,
@@ -688,6 +711,17 @@ impl SenderRun {
             ber.advance(Instant::now());
             ber.filter_requests(&mut self.extra_tlvs);
         }
+        // One watch version check per reloadable probe. No lock or file
+        // access on the steady path, and no switch between TLV and base signing.
+        if let Some(rx) = &mut self.key_updates {
+            if rx.has_changed().unwrap_or(true) {
+                // A closed channel may still contain one unseen update.
+                let next = rx.borrow_and_update();
+                if next.has_changed() {
+                    self.send_mode.replace(next.clone());
+                }
+            }
+        }
         let seq = self.sess.generate_sequence_number();
         let mut packet = self.build_probe(seq, attach_access_report);
         if let Err(refusal) = self.validate_probe_size(packet.len(), route_mtu)? {
@@ -829,11 +863,10 @@ impl SenderRun {
                 per_probe.push(control);
             }
         }
-        let (base_size, tlv_key) = match &self.send_mode {
-            SendMode::AuthTlv { key } => (AUTH_BASE_SIZE, Some(Some(key))),
-            SendMode::AuthBase { .. } => (AUTH_BASE_SIZE, None),
-            SendMode::OpenTlv { tlv_key } => (UNAUTH_BASE_SIZE, Some(tlv_key.as_ref())),
-            SendMode::OpenBase => (UNAUTH_BASE_SIZE, None),
+        let base_size = if self.use_auth {
+            AUTH_BASE_SIZE
+        } else {
+            UNAUTH_BASE_SIZE
         };
         let tlv_bytes: usize = self
             .extra_tlvs
@@ -844,8 +877,13 @@ impl SenderRun {
         // Room for the TLV HMAC and a `--malformed` TLV as well.
         let mut packet = Vec::with_capacity(base_size + tlv_bytes + 64);
         packet.resize(base_size, 0);
-        if let Some(key) = tlv_key {
-            write_probe_tlvs(&mut packet, seq, &[&self.extra_tlvs, &per_probe], key);
+        if self.use_tlvs {
+            write_probe_tlvs(
+                &mut packet,
+                seq,
+                &[&self.extra_tlvs, &per_probe],
+                self.send_mode.tlv_key(),
+            );
         }
         // `--malformed` appends one deliberately malformed TLV after
         // everything else, including the HMAC TLV, to exercise a reflector.
@@ -860,7 +898,7 @@ impl SenderRun {
     fn stamp_probe(&self, packet: &mut [u8], seq: u32, timestamp: u64) {
         let ssid = self.conf.ssid.unwrap_or(0);
         match &self.send_mode {
-            SendMode::AuthTlv { key } | SendMode::AuthBase { key } => {
+            SendMode::Auth { key } => {
                 let mut base = assemble_auth_packet(self.error_estimate_wire);
                 base.sequence_number = seq;
                 base.timestamp = timestamp;
@@ -870,7 +908,7 @@ impl SenderRun {
                 let hmac = compute_packet_hmac(key, bytes, AUTH_HMAC_OFFSET);
                 bytes[AUTH_HMAC_OFFSET..].copy_from_slice(&hmac);
             }
-            SendMode::OpenTlv { .. } | SendMode::OpenBase => {
+            SendMode::Open { .. } => {
                 let mut base = assemble_unauth_packet(self.error_estimate_wire);
                 base.sequence_number = seq;
                 base.timestamp = timestamp;
@@ -902,6 +940,7 @@ impl SenderRun {
             }
         });
         let probe = PendingPacket {
+            reply_key: self.key_updates.as_ref().and(self.send_mode.key()).cloned(),
             ber_padding,
             send_time,
             send_timestamp,
@@ -911,7 +950,7 @@ impl SenderRun {
         // never silently dropped from final loss accounting.
         let displaced = self
             .pending
-            .insert(seq, probe, self.packets_sent, self.timeout);
+            .insert(seq, probe.clone(), self.packets_sent, self.timeout);
         if displaced.sequence_reused {
             self.retire_pending("sequence reused");
         }
@@ -981,8 +1020,8 @@ impl SenderRun {
             print_stats: conf.print_stats,
             output: Some(output),
             output_format: conf.output_format,
-            hmac_key: self.hmac_key.as_ref(),
-            reply_tlv_hmac_expected: !matches!(self.send_mode, SendMode::OpenTlv { tlv_key: None }),
+            hmac_key: self.send_mode.key(),
+            reply_tlv_hmac_expected: !self.use_tlvs || self.send_mode.tlv_key().is_some(),
             expected_sender_msid: conf.micro_session_id,
             expected_reflector_msid: conf.reflector_member_link_id,
             latched_reflector_msid: &mut self.latched_reflector_msid,

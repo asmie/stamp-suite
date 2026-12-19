@@ -51,7 +51,6 @@ fn reply(run: &mut SenderRun, seq: u32, valid_ssid: bool) {
     if let Some(packet) = run
         .pending
         .get(&seq)
-        .copied()
         .or_else(|| run.measurements.probe(seq))
     {
         bytes[28..36].copy_from_slice(&packet.wire_timestamp.to_be_bytes());

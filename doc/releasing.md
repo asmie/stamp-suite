@@ -196,6 +196,9 @@ cases check that:
 
 - Without the right bearer token, a client can neither read the status nor
   change keys.
+- During overlap, dedicated and default keys accept both generations and
+  sign both reply HMACs with the matching key. Early revocation rejects
+  the previous key while preserving the active key and session sequence.
 - When a key is replaced over HTTP in the middle of a burst, new requests use
   the new key. Copies that were already queued keep the old key and still
   carry valid signatures after an SRv6 U-flag fallback. Their software T3 must

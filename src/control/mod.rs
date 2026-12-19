@@ -51,6 +51,14 @@ fn router(state: ControlState) -> Result<Router, std::io::Error> {
             put(put_default_key).delete(delete_default_key),
         )
         .route("/v1/keys/{ssid}", put(put_key).delete(delete_key))
+        .route(
+            "/v1/keys/default/previous",
+            axum::routing::delete(delete_previous_default),
+        )
+        .route(
+            "/v1/keys/{ssid}/previous",
+            axum::routing::delete(delete_previous_key),
+        )
         .route("/v1/caps", get(get_caps).patch(patch_caps))
         .route("/v1/drain", post(post_drain))
         .route("/v1/shutdown", post(post_shutdown))
@@ -227,34 +235,67 @@ async fn get_keys(State(s): State<ControlState>) -> Json<serde_json::Value> {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KeyRequest {
-    key_hex: String,
+    #[serde(deserialize_with = "read_secret")]
+    key_hex: zeroize::Zeroizing<String>,
+    #[serde(default)]
+    overlap_secs: u32,
 }
 
-impl KeyRequest {
-    /// Parses and zeroizes the request's key material. Never log the input.
-    fn take_key(mut self) -> Result<HmacKey, crate::crypto::HmacError> {
-        use zeroize::Zeroize;
-        let parsed = HmacKey::from_hex(&self.key_hex);
-        self.key_hex.zeroize();
-        parsed
+fn read_secret<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<zeroize::Zeroizing<String>, D::Error> {
+    use serde::Deserialize;
+    String::deserialize(d).map(zeroize::Zeroizing::new)
+}
+
+type KeyBody = Result<Json<KeyRequest>, axum::extract::rejection::JsonRejection>;
+
+fn set_key(s: &ControlState, scope: Option<u16>, body: KeyBody) -> Response {
+    // Extractor messages can include submitted values or unknown field names.
+    let req = match body {
+        Ok(Json(req)) => req,
+        Err(e) => return err(e.status(), "invalid key request"),
+    };
+    let Ok(key) = HmacKey::from_hex(&req.key_hex) else {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "invalid key: expected at least 16 bytes of hex",
+        );
+    };
+    let overlap = std::time::Duration::from_secs(req.overlap_secs.into());
+    if let Err(e) = s.hmac_keys.set(scope, key, overlap) {
+        return err(StatusCode::BAD_REQUEST, &e.to_string());
+    }
+    log::info!(
+        "control: key set for ssid={scope:?}, overlap_secs={}",
+        req.overlap_secs
+    );
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn put_key(State(s): State<ControlState>, Path(ssid): Path<u16>, body: KeyBody) -> Response {
+    set_key(&s, Some(ssid), body)
+}
+
+async fn put_default_key(State(s): State<ControlState>, body: KeyBody) -> Response {
+    set_key(&s, None, body)
+}
+
+fn revoke_previous(s: &ControlState, scope: Option<u16>) -> Response {
+    if s.hmac_keys.revoke_previous(scope) {
+        log::info!("control: previous key revoked for ssid={scope:?}");
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        err(StatusCode::NOT_FOUND, "no previous key for this scope")
     }
 }
 
-async fn put_key(
-    State(s): State<ControlState>,
-    Path(ssid): Path<u16>,
-    Json(req): Json<KeyRequest>,
-) -> Response {
-    match req.take_key() {
-        Ok(key) => {
-            if let Err(e) = s.hmac_keys.set(Some(ssid), key, std::time::Duration::ZERO) {
-                return err(StatusCode::BAD_REQUEST, &e.to_string());
-            }
-            log::info!("control: key set for ssid={ssid}");
-            StatusCode::NO_CONTENT.into_response()
-        }
-        Err(e) => err(StatusCode::BAD_REQUEST, &format!("invalid key: {e}")),
-    }
+async fn delete_previous_key(State(s): State<ControlState>, Path(ssid): Path<u16>) -> Response {
+    revoke_previous(&s, Some(ssid))
+}
+
+async fn delete_previous_default(State(s): State<ControlState>) -> Response {
+    revoke_previous(&s, None)
 }
 
 async fn delete_key(State(s): State<ControlState>, Path(ssid): Path<u16>) -> Response {
@@ -263,19 +304,6 @@ async fn delete_key(State(s): State<ControlState>, Path(ssid): Path<u16>) -> Res
         StatusCode::NO_CONTENT.into_response()
     } else {
         err(StatusCode::NOT_FOUND, "no key for that SSID")
-    }
-}
-
-async fn put_default_key(State(s): State<ControlState>, Json(req): Json<KeyRequest>) -> Response {
-    match req.take_key() {
-        Ok(key) => {
-            if let Err(e) = s.hmac_keys.set(None, key, std::time::Duration::ZERO) {
-                return err(StatusCode::BAD_REQUEST, &e.to_string());
-            }
-            log::info!("control: default key set");
-            StatusCode::NO_CONTENT.into_response()
-        }
-        Err(e) => err(StatusCode::BAD_REQUEST, &format!("invalid key: {e}")),
     }
 }
 

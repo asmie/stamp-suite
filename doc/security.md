@@ -209,9 +209,14 @@ configuration file can be 0640 because only write access is checked for it.
 
 ### Rotation
 
-Two mechanisms change a reflector's keys without a restart:
+On Unix, a sender using `--hmac-key-file` rereads its file on SIGHUP.
+Each target switches before building its next probe. A failed load leaves
+the current key in use. Inline and environment keys need a restart.
+Send SIGHUP only to senders configured with a key file.
 
-- SIGHUP (Unix, reflector only) rereads the key file or key directory and
+The reflector has two ways to update keys while running.
+
+- SIGHUP on Unix rereads the key file or key directory and
   replaces the whole keyset, including any keys added through the control
   API. If the reload fails, the reflector logs a warning and keeps the keys
   it had. A reload fails when the key file is unreadable, invalid or has
@@ -235,13 +240,44 @@ Two mechanisms change a reflector's keys without a restart:
   want to keep in the key file or directory. See
   [Endpoints](control-plane.md#endpoints).
 
-A restart also picks up the current files.
+#### Rolling out a new key
 
-Both ends of a session must use the same key, and a sender reads its key only
-at startup. Once the reflector switches keys, it drops packets signed with
-the old one. Change the sender and the reflector together, or use a key
-directory and rotate one SSID at a time. Replies that are already queued are
-signed with the key that was in use when their request was accepted.
+Immediate replacement is the default. To allow old and new probes during
+a rollout, choose a window long enough to switch all senders and drain
+in-flight traffic. For example, start a reflector with
+`--hmac-key-overlap-secs 120` or set `hmac_key_overlap_secs = 120` in its
+TOML file. The setting applies to file and directory reloads. Control
+requests set their own `overlap_secs`.
+
+1. **Rotate the reflector first.** Replace the key file atomically, retaining
+   owner-only permissions, then send the reflector SIGHUP. Check its reload
+   log before switching senders. Alternatively, PUT the new key with
+   `"overlap_secs": 120` to the [control API](control-plane.md#keys).
+2. **Switch the senders.** Replace each sender's key file and send that
+   sender SIGHUP. Confirm the sender reload log and successful measurements
+   before the window expires. A reload failure leaves that sender on its
+   previous key, so correct the file and retry while the overlap is live.
+3. **Drain old probes.** Allow for network delay, the reply timeout and
+   any requested burst interval. Queued replies keep the request's key.
+   The sender verifies each reply against the key for its original probe,
+   including late replies and later copies of a burst.
+4. **Retire the old key.** The reflector stops accepting it at the
+   monotonic deadline. To stop earlier, DELETE `/v1/keys/42/previous`
+   for SSID 42 or `/v1/keys/default/previous` for the default. To replace
+   immediately through the API, omit `overlap_secs` or set it to zero.
+
+Each SSID and the default retain at most one previous key. A second
+rotation displaces the older predecessor. Reloading unchanged material
+with positive overlap preserves the original deadline. Removing a scope
+revokes both generations immediately. A configured default then applies
+to an SSID whose dedicated key was removed. Adding a dedicated key stops
+that SSID from using either default generation.
+
+Revocation governs new requests. A sender retains key handles for pending
+probes and its 4,096-entry reply history. Old replies must still match a
+retained probe's sequence and original wire timestamp. To discard all
+in-flight state immediately, stop the affected sessions and restart with
+the replacement keys.
 
 ## Service account (`stamp`)
 

@@ -67,8 +67,11 @@ use crate::{
 };
 
 /// Internal structure to track packets awaiting responses.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct PendingPacket {
+    /// Only reloadable senders retain a key handle per probe. It follows
+    /// the probe into bounded history for late replies and burst copies.
+    reply_key: Option<HmacKey>,
     /// Monotonic time when the packet was sent.
     send_time: Instant,
     /// T1 used for forward OWD, corrected by kernel TX timestamps when available.
@@ -186,15 +189,29 @@ pub async fn run_senders(
     observers: SenderObservers,
     shutdown: crate::shutdown::CancellationToken,
 ) -> Result<Vec<StatsSnapshot>, crate::StartupError> {
+    run_senders_with_key_updates(conf, output, observers, shutdown, None).await
+}
+
+/// Runs all targets with an optional shared stream of validated file keys.
+/// Each target adopts updates only between probes. The initial watch value
+/// supplies the startup key when a stream is present.
+pub async fn run_senders_with_key_updates(
+    conf: &Configuration,
+    output: &crate::stats::StatsOutput,
+    observers: SenderObservers,
+    shutdown: crate::shutdown::CancellationToken,
+    updates: Option<tokio::sync::watch::Receiver<HmacKey>>,
+) -> Result<Vec<StatsSnapshot>, crate::StartupError> {
     let targets = conf.per_target();
     let labelled = targets.len() > 1;
     let mut runs = Vec::with_capacity(targets.len());
     for target in targets {
         let label = target.remote_ip().to_string();
-        let mut run = run::SenderRun::open(
+        let mut run = run::SenderRun::open_with_updates(
             std::sync::Arc::new(target),
             observers.clone(),
             shutdown.clone(),
+            updates.clone(),
         )
         .await?;
         if labelled {
@@ -240,12 +257,13 @@ pub fn fuzz_reply(
     for seq in 0..4u32 {
         let timestamp = generate_timestamp(ClockFormat::NTP);
         let probe = PendingPacket {
+            reply_key: None,
             ber_padding: Some(64),
             send_time: now,
             send_timestamp: timestamp,
             wire_timestamp,
         };
-        pending.insert(seq, probe, u64::from(seq), Duration::ZERO);
+        pending.insert(seq, probe.clone(), u64::from(seq), Duration::ZERO);
         measurements.sent(seq, probe, seq + 1);
     }
     let mut ber = BerCollector::new(
@@ -335,6 +353,19 @@ fn process_response(
     // possible (before parsing) for the reverse one-way-delay computation.
     let sender_recv_ts = kernel_t4.unwrap_or_else(|| generate_timestamp(clock_source));
 
+    // The echoed sequence selects one verification key, never a set of
+    // alternatives. The full wire T1 and session checks still gate admission.
+    let probe_for = |seq| {
+        let probe = ctx
+            .pending
+            .get(&seq)
+            .or_else(|| ctx.measurements.as_ref().and_then(|m| m.probe(seq)));
+        (
+            probe.map(|p| p.wire_timestamp),
+            probe.and_then(|p| p.reply_key.as_ref()).or(ctx.hmac_key),
+        )
+    };
+    let wire_timestamp;
     let mut ber_tlvs = None;
 
     // Parse the reply and, in extension mode, validate its TLVs. Lenient
@@ -356,6 +387,8 @@ fn process_response(
                 ExtendedReflectedPacketAuthenticated::from_bytes_lenient(data);
             let base = &ext_packet.base;
             let seq_num = base.sess_sender_seq_number;
+            let reply_key;
+            (wire_timestamp, reply_key) = probe_for(seq_num);
             let recv_ts = base.receive_timestamp;
             let send_ts = base.timestamp;
             let ttl = base.sess_sender_ttl;
@@ -363,7 +396,7 @@ fn process_response(
 
             // Verify the base packet HMAC over the canonical buffer before any
             // field is used (RFC 8762 §4.4).
-            if let Some(key) = ctx.hmac_key {
+            if let Some(key) = reply_key {
                 if !verify_packet_hmac(key, &canonical_buf, AUTH_HMAC_OFFSET, &hmac) {
                     crate::warn_throttled!(
                         "HMAC verification failed for reflected packet seq={}",
@@ -383,7 +416,7 @@ fn process_response(
                     &ext_packet.tlvs,
                     data,
                     AUTH_BASE_SIZE,
-                    ctx.hmac_key,
+                    reply_key,
                     ctx.reply_tlv_hmac_expected,
                     ctx.expected_sender_msid,
                     ctx.expected_reflector_msid,
@@ -404,14 +437,14 @@ fn process_response(
                             seq_num,
                             reason
                         );
+                        let info = reflected_tlv_telemetry(
+                            &ext_packet.tlvs,
+                            data,
+                            AUTH_BASE_SIZE,
+                            reply_key,
+                            ctx.reply_tlv_hmac_expected,
+                        );
                         if let Some(measurements) = ctx.measurements.as_mut() {
-                            let info = reflected_tlv_telemetry(
-                                &ext_packet.tlvs,
-                                data,
-                                AUTH_BASE_SIZE,
-                                ctx.hmac_key,
-                                ctx.reply_tlv_hmac_expected,
-                            );
                             measurements.record_tlv_validation(&ext_packet.tlvs, &info, true);
                         }
                         ctx.observers.reply_rejected();
@@ -439,6 +472,8 @@ fn process_response(
             let (packet, canonical_buf) =
                 ReflectedPacketAuthenticated::from_bytes_lenient_with_canonical(data);
             let seq_num = packet.sess_sender_seq_number;
+            let reply_key;
+            (wire_timestamp, reply_key) = probe_for(seq_num);
             let recv_ts = packet.receive_timestamp;
             let send_ts = packet.timestamp;
             let ttl = packet.sess_sender_ttl;
@@ -446,7 +481,7 @@ fn process_response(
 
             // Verify the base packet HMAC over the canonical buffer when a key
             // is present (RFC 8762 §4.4).
-            if let Some(key) = ctx.hmac_key {
+            if let Some(key) = reply_key {
                 if !verify_packet_hmac(key, &canonical_buf, AUTH_HMAC_OFFSET, &hmac) {
                     crate::warn_throttled!(
                         "HMAC verification failed for reflected packet seq={}",
@@ -472,6 +507,8 @@ fn process_response(
         let (mut ext_packet, _) = ExtendedReflectedPacketUnauthenticated::from_bytes_lenient(data);
         ext_packet.tlvs.validate_known_tlv_lengths();
         let base = &ext_packet.base;
+        let reply_key;
+        (wire_timestamp, reply_key) = probe_for(base.sess_sender_seq_number);
 
         // Validate TLVs if present
         let telemetry = if ext_packet.has_tlvs() || want_msid {
@@ -479,7 +516,7 @@ fn process_response(
                 &ext_packet.tlvs,
                 data,
                 UNAUTH_BASE_SIZE,
-                ctx.hmac_key,
+                reply_key,
                 ctx.reply_tlv_hmac_expected,
                 ctx.expected_sender_msid,
                 ctx.expected_reflector_msid,
@@ -500,14 +537,14 @@ fn process_response(
                         base.sess_sender_seq_number,
                         reason
                     );
+                    let info = reflected_tlv_telemetry(
+                        &ext_packet.tlvs,
+                        data,
+                        UNAUTH_BASE_SIZE,
+                        reply_key,
+                        ctx.reply_tlv_hmac_expected,
+                    );
                     if let Some(measurements) = ctx.measurements.as_mut() {
-                        let info = reflected_tlv_telemetry(
-                            &ext_packet.tlvs,
-                            data,
-                            UNAUTH_BASE_SIZE,
-                            ctx.hmac_key,
-                            ctx.reply_tlv_hmac_expected,
-                        );
                         measurements.record_tlv_validation(&ext_packet.tlvs, &info, true);
                     }
                     ctx.observers.reply_rejected();
@@ -533,6 +570,7 @@ fn process_response(
     } else {
         // Parse base packet only (lenient)
         let packet = ReflectedPacketUnauthenticated::from_bytes_lenient(data);
+        wire_timestamp = probe_for(packet.sess_sender_seq_number).0;
         (
             packet.sess_sender_seq_number,
             packet.receive_timestamp,
@@ -548,12 +586,7 @@ fn process_response(
     // Match the original wire T1 before deduplication, SSID policy, learning or
     // control feedback. A sequence number alone can name a newer probe after
     // wrap/reuse. Retained history permits valid late replies and burst copies.
-    let probe = ctx
-        .pending
-        .get(&seq_num)
-        .copied()
-        .or_else(|| ctx.measurements.as_ref().and_then(|m| m.probe(seq_num)));
-    let Some(probe) = probe else {
+    let Some(wire_timestamp) = wire_timestamp else {
         if let Some(m) = ctx.measurements.as_mut() {
             m.unknown_reply();
         }
@@ -561,7 +594,7 @@ fn process_response(
         return;
     };
     let echo = crate::packets::reflected_sender_timestamp_offset(use_auth);
-    if data.get(echo..echo + 8) != Some(probe.wire_timestamp.to_be_bytes().as_slice()) {
+    if data.get(echo..echo + 8) != Some(wire_timestamp.to_be_bytes().as_slice()) {
         log::debug!("Discarding reflected packet seq={seq_num}: missing or mismatched echoed sender timestamp");
         if let Some(m) = ctx.measurements.as_mut() {
             m.mismatched_reply();
@@ -620,19 +653,20 @@ fn process_response(
     if let Some(measurements) = ctx.measurements.as_mut() {
         let key = ReplyKey {
             sender: seq_num,
-            t1: probe.wire_timestamp,
+            t1: wire_timestamp,
             reflector: reflector_seq,
             t3: reflector_send_ts,
         };
-        let Some((probe, ordinal)) = measurements.accept(key, ctx.pending.get(&seq_num).copied())
-        else {
+        let Some((probe, ordinal)) = measurements.accept(key, ctx.pending.get(&seq_num)) else {
             return; // duplicate or outside retained sent-probe history
         };
+        let send_time = probe.send_time;
+        let ber_padding = probe.ber_padding;
         measurements.record_ecn(telemetry.as_ref().and_then(|t| t.cos), reply_ecn);
         let t4_ns = timestamp_to_unix_nanos(sender_recv_ts, clock_source, reference);
         measurements.observe(ReplyObservation {
             key,
-            rtt_ns: recv_time.duration_since(probe.send_time).as_nanos() as u64,
+            rtt_ns: recv_time.duration_since(send_time).as_nanos() as u64,
             t4_ns,
             format: remote_error.clock_format(),
             reference,
@@ -642,7 +676,7 @@ fn process_response(
             follow: telemetry.as_ref().and_then(|t| t.follow_up),
             quality: ctx.local_error_estimate.map(|e| (e, remote_error)),
         });
-        if let (Some(ber), Some(sent_padding)) = (ctx.ber.as_mut(), probe.ber_padding) {
+        if let (Some(ber), Some(sent_padding)) = (ctx.ber.as_mut(), ber_padding) {
             ber.received(recv_time);
             if ber.control_requested || ctx.pending.contains_key(&seq_num) {
                 let integrity_ok = telemetry

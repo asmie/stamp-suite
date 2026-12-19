@@ -918,3 +918,80 @@ async fn token_enforced_when_configured() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn rotation_requests_are_scoped_atomic_and_secret_free() {
+    let state = test_state();
+    let app = router(state.clone()).unwrap();
+    let put = |scope: &str, body: String| {
+        app.clone().oneshot(
+            Request::put(format!("/v1/keys/{scope}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+    };
+    let body = |byte: u8| {
+        serde_json::json!({"key_hex": hex::encode([byte;16]), "overlap_secs": 60}).to_string()
+    };
+    for byte in [1, 2] {
+        let (default, dedicated) =
+            tokio::join!(put("default", body(byte)), put("42", body(byte + 10)));
+        assert_eq!(default.unwrap().status(), StatusCode::NO_CONTENT);
+        assert_eq!(dedicated.unwrap().status(), StatusCode::NO_CONTENT);
+    }
+    let before = state.hmac_keys.snapshot();
+    let set = before.as_ref().unwrap();
+    for (ssid, byte) in [(0, 1), (42, 11)] {
+        let pair = set.candidates(ssid).unwrap();
+        assert_eq!(
+            pair.previous.unwrap().compute(b"x"),
+            HmacKey::new(vec![byte; 16]).unwrap().compute(b"x")
+        );
+        assert_eq!(
+            pair.active.compute(b"x"),
+            HmacKey::new(vec![byte + 1; 16]).unwrap().compute(b"x")
+        );
+    }
+    let secret = "deadbeef".repeat(4);
+    for invalid in [
+        serde_json::json!({"key_hex": &secret, "overlap_secs": -1}),
+        serde_json::json!({"key_hex": &secret, "overlap_secs": &secret}),
+        serde_json::json!({"key_hex": &secret, &secret: true}),
+        serde_json::json!({"key_hex": format!("{secret}XX")}),
+    ] {
+        let res = put("42", invalid.to_string()).await.unwrap();
+        assert!(res.status().is_client_error());
+        let bytes = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains(&secret));
+        assert!(Arc::ptr_eq(
+            set,
+            state.hmac_keys.snapshot().as_ref().unwrap()
+        ));
+    }
+    for scope in ["42", "default"] {
+        for status in [StatusCode::NO_CONTENT, StatusCode::NOT_FOUND] {
+            let res = app
+                .clone()
+                .oneshot(
+                    Request::delete(format!("/v1/keys/{scope}/previous"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), status);
+        }
+        let guard = state.hmac_keys.snapshot();
+        let keys = guard.as_ref().unwrap();
+        assert!(keys.candidates(42).unwrap().previous.is_none());
+        assert_eq!(
+            keys.candidates(0).unwrap().previous.is_some(),
+            scope == "42"
+        );
+    }
+    assert_eq!(
+        get_json(&app, "/v1/keys").await,
+        serde_json::json!({"default":true,"ssids":[42]})
+    );
+}

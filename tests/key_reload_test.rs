@@ -117,3 +117,46 @@ fn reload_without_a_key_source_is_an_error() {
     let shared = receiver::create_shared_state(&conf).unwrap();
     assert!(receiver::reload_keys(&conf, &shared).is_err());
 }
+
+#[test]
+fn file_reload_rotates_changed_scopes_and_removes_absent_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    write_key(dir.path(), 42, 0x11);
+    write_key(dir.path(), 43, 0x33);
+    let mut conf = Configuration::parse_from([
+        "stamp-suite",
+        "--is-reflector",
+        "--hmac-key-dir",
+        dir.path().to_str().unwrap(),
+        "--hmac-key-overlap-secs",
+        "120",
+    ]);
+    let shared = receiver::create_shared_state(&conf).unwrap();
+    fs::remove_file(dir.path().join("002a.key")).unwrap();
+    fs::remove_file(dir.path().join("002b.key")).unwrap();
+    write_key(dir.path(), 42, 0x22);
+    for _ in 0..2 {
+        assert_eq!(receiver::reload_keys(&conf, &shared).unwrap(), 1);
+        let snap = shared.hmac_keys.snapshot();
+        let keys = snap.as_ref().unwrap();
+        assert!(keys.candidates(43).is_none());
+        let pair = keys.candidates(42).unwrap();
+        for (key, byte) in [(pair.active, 0x22), (pair.previous.unwrap(), 0x11)] {
+            assert_eq!(
+                key.compute(b"x"),
+                HmacKey::new(vec![byte; 16]).unwrap().compute(b"x")
+            );
+        }
+    }
+    conf.hmac_key_overlap_secs = 0;
+    receiver::reload_keys(&conf, &shared).unwrap();
+    assert!(shared
+        .hmac_keys
+        .snapshot()
+        .as_ref()
+        .unwrap()
+        .candidates(42)
+        .unwrap()
+        .previous
+        .is_none());
+}

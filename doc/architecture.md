@@ -252,9 +252,10 @@ key for both the extension check and the reply. In open mode a valid TLV
 HMAC selects the reply key. Forced signing of an unsigned open request uses
 the active key. Both generations share the session's replay history.
 
-File reloads and the control API still replace keys immediately. Overlap is
-available through the Rust key store. Keyed state is wiped when its last
-owner releases it, including any queued replies.
+Reflector reloads use the configured file overlap. Each control PUT sets
+its own overlap. Both default to immediate replacement. A maintenance task
+releases expired key handles independently of session cleanup. Keyed state
+is wiped when its last owner releases it, including any queued replies.
 
 ### TLV ownership and signing
 
@@ -340,6 +341,14 @@ picks a random port from 49152 to 65535 and skips the peer's port. It then
 applies `--interface`, socket options and timestamping, builds the static
 request TLVs and fits BER padding and header requests to the route MTU. In open
 mode the sender adds a TLV HMAC when a key is given, unless `--tlv-hmac off`.
+
+For a reloadable sender, one Tokio watch channel distributes validated
+keys to all targets. Each target checks the channel version before building
+a probe and uses one key throughout construction and send accounting.
+Only these senders retain an HMAC handle with the pending probe and the
+bounded measurement history. The reply path borrows that key for both
+HMAC checks. It also checks the echoed wire timestamp before admitting
+the reply. TX timestamp corrections leave the key and wire timestamp intact.
 
 `SenderRun::run` then works in three phases:
 
@@ -448,9 +457,9 @@ it returns, so a signal during the rest of startup is not lost.
 - **Sender.** A signal cancels the token. The probe loop and the drain stop at
   once, unanswered probes count as lost, and the statistics so far are printed.
 
-SIGHUP on Unix is handled separately. It reloads the reflector's HMAC keys
-(`receiver::reload_keys`), and if the reload fails the current keys stay in
-use. The SNMP sub-agent uses a child of the role token, and dropping its
+On Unix the CLI handles SIGHUP separately for reflectors and file-backed
+senders. It serializes blocking reloads off the async workers. A failed
+reload preserves the current keys. The SNMP sub-agent uses a child of the role token, and dropping its
 handle cancels the worker, including on early returns. Blocking I/O checks for
 cancellation every 200 ms. Close acknowledgments have their own 200 ms
 deadline. See

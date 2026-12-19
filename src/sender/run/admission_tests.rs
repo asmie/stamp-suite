@@ -611,3 +611,54 @@ async fn ecn_directional_reports_pair_signed_cos_with_received_ip_markings() {
         }
     }
 }
+
+#[tokio::test]
+async fn rotation_verifies_the_probe_key_after_replacement_and_first_reply() {
+    for auth in [false, true] {
+        let (mut sender, peer) = open("127.0.0.1", auth, 4, ClockFormat::NTP).await;
+        let old = sender.send_mode.key().unwrap().clone();
+        let new = HmacKey::new(vec![0xcd; 16]).unwrap();
+        let (tx, rx) = tokio::sync::watch::channel(old.clone());
+        sender.key_updates = Some(rx);
+        let first = probe(&mut sender, &peer).await;
+        tx.send(new.clone()).unwrap();
+        sender.send_probe(true).await.unwrap();
+        let mut buf = [0; 2048];
+        let (n, _) = tokio::time::timeout(Duration::from_secs(2), peer.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let second = &buf[..n];
+        let reply = |request: &[u8], seq: u32, key: &HmacKey| {
+            let mut bytes = reply_fields(request, auth, seq);
+            bytes[..4].copy_from_slice(&seq.to_be_bytes());
+            let base = if auth { 112 } else { 44 };
+            let tag = key.compute_parts([&bytes[..4], &bytes[base..]]);
+            bytes.extend_from_slice(&[0, 8, 0, 16]);
+            bytes.extend_from_slice(&tag);
+            if auth {
+                let tag = key.compute(&bytes[..96]);
+                bytes[96..112].copy_from_slice(&tag);
+            }
+            bytes
+        };
+        // Valid signatures with the wrong generation must not acknowledge
+        // a report, learn an MSID or consume a pending probe.
+        receive(&mut sender, &reply(&first, 1, &new));
+        receive(&mut sender, &reply(second, 2, &old));
+        assert_eq!(sender.pending.len(), 2);
+        assert_eq!(sender.latched_reflector_msid, None);
+        assert_eq!(
+            sender.access_report_state.as_ref().unwrap().outcome(),
+            crate::stats::AccessReportOutcome::Pending
+        );
+        receive(&mut sender, &reply(second, 2, &new));
+        receive(&mut sender, &reply(&first, 1, &old));
+        assert_eq!(sender.packets_received, 2);
+        assert!(sender.pending.is_empty());
+        receive(&mut sender, &reply(&first, 3, &new));
+        assert_eq!(sender.measurements.snapshot().additional_replies, 0);
+        receive(&mut sender, &reply(&first, 3, &old));
+        assert_eq!(sender.measurements.snapshot().additional_replies, 1);
+    }
+}

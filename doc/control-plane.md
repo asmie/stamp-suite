@@ -35,10 +35,12 @@ send a body, also send `Content-Type: application/json`.
 | GET | `/v1/sessions/page?limit=100&cursor=...` | none | 200 | One page of tracked sessions, up to `limit` entries |
 | POST | `/v1/sessions/expire` | `{"client": "ip:port", "session_id": 3}` | 200 | Remove one tracked session |
 | GET | `/v1/keys` | none | 200 | SSIDs that have a key, and whether a default key exists |
-| PUT | `/v1/keys/{ssid}` | `{"key_hex": "..."}` | 204 | Add or replace the key for one SSID (decimal, 0 to 65535) |
+| PUT | `/v1/keys/{ssid}` | `{"key_hex": "...", "overlap_secs": 120}` | 204 | Add or replace the key for one SSID (decimal, 0 to 65535) |
 | DELETE | `/v1/keys/{ssid}` | none | 204 | Remove the key for one SSID |
-| PUT | `/v1/keys/default` | `{"key_hex": "..."}` | 204 | Set the default key |
+| PUT | `/v1/keys/default` | `{"key_hex": "...", "overlap_secs": 120}` | 204 | Set the default key |
 | DELETE | `/v1/keys/default` | none | 204 | Remove the default key |
+| DELETE | `/v1/keys/{ssid}/previous` | none | 204 | Revoke only the previous key for this SSID |
+| DELETE | `/v1/keys/default/previous` | none | 204 | Revoke only the previous default key |
 | GET | `/v1/caps` | none | 200 | Current runtime limits |
 | PATCH | `/v1/caps` | any subset of the limits | 200 | Change limits; returns all current limits |
 | POST | `/v1/drain` | `{"draining": true}` | 200 | Stop or resume admitting new sessions |
@@ -61,7 +63,9 @@ send a body, also send `Content-Type: application/json`.
 | 500 | The session expiry task failed | `{"error": "session expiry failed"}` |
 
 Request bodies reject unknown fields, so a misspelled limit name gets a 422
-instead of being ignored.
+instead of being ignored. For key PUTs only, malformed JSON, content type
+and schema errors use the same HTTP status codes with the JSON body
+`{"error": "invalid key request"}` to avoid echoing submitted values.
 
 ### Status
 
@@ -339,8 +343,19 @@ must decode to at least 16 bytes, the same rule as for `--hmac-key`.
 The API edits the reflector's keyset. A single key given at startup with
 `--hmac-key`, `STAMP_HMAC_KEY` or `--hmac-key-file` is the keyset's default
 key, so `PUT` and `DELETE` on `/v1/keys/default` replace or remove that key. A
-SIGHUP rereads the key file or directory and throws away changes made through
-the API.
+successful SIGHUP reload publishes the whole file or directory snapshot.
+Updates are serialized at publication. A later reload can replace an API
+change, so keep persistent files in sync with the desired active keys.
+
+`overlap_secs` is optional on each PUT. It accepts an unsigned 32-bit
+integer number of seconds. Zero or omission replaces immediately, even
+when the reflector uses a nonzero file reload window. A positive value
+allows the previous key for that scope until its deadline. Repeating the
+same PUT with positive overlap does not extend the deadline. A second
+change replaces the previous key with the outgoing active key. GET
+continues to list only active scopes. DELETE on the `/previous` path
+returns 404 if the store has no previous key for that scope. DELETE on the
+parent path removes both generations.
 
 Deleting a key revokes access. Once a keyset exists, an authenticated packet
 whose SSID has no key is dropped, and that stays true after you delete the
@@ -453,6 +468,6 @@ the endpoints and their error codes.
 `scripts/release_checks.py` runs a real reflector and talks to it over HTTP
 with a bearer token and over HTTPS with certificate verification, while
 sending UDP packets that the script signs with its own code. It checks that
-bad tokens are rejected, and tests key rotation during queued bursts, key
+bad tokens are rejected, and tests overlap, early revocation, queued bursts, key
 deletion, fallback to the default key, that the key list hides key material,
 and shutdown. See [release procedures](releasing.md).

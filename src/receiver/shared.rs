@@ -39,7 +39,9 @@ pub fn reload_keys(
         .reload_key_set()?
         .ok_or_else(|| crate::StartupError::config("no HMAC key source is configured"))?;
     let count = set.ssid_count();
-    shared.hmac_keys.replace(set, Duration::ZERO)?;
+    shared
+        .hmac_keys
+        .replace(set, Duration::from_secs(conf.hmac_key_overlap_secs.into()))?;
     Ok(count)
 }
 

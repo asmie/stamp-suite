@@ -220,6 +220,7 @@ mod tests {
             send_time,
             send_timestamp: 0,
             wire_timestamp: 0,
+            reply_key: None,
             ber_padding: None,
         }
     }

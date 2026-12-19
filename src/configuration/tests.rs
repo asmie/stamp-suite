@@ -3549,3 +3549,27 @@ fn per_session_ber_pattern_is_policy_not_part_of_the_identity() {
         assert!(conf.validate().is_err());
     }
 }
+
+#[test]
+fn hmac_overlap_requires_a_reflector_file_and_honors_cli_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stamp.toml");
+    std::fs::write(
+        &path,
+        "is_reflector = true\nhmac_key_file = 'keys'\nhmac_key_overlap_secs = 40\n",
+    )
+    .unwrap();
+    let args = ["test", "--config", path.to_str().unwrap()];
+    assert_eq!(load_from_args(&args).unwrap().hmac_key_overlap_secs, 40);
+    let mut args = args.to_vec();
+    args.extend(["--hmac-key-overlap-secs", "0"]);
+    assert_eq!(load_from_args(&args).unwrap().hmac_key_overlap_secs, 0);
+    for args in [
+        ["--hmac-key-file", "keys"],
+        ["--is-reflector", "--strict-packets"],
+    ] {
+        let conf =
+            Configuration::parse_from(["test", "--hmac-key-overlap-secs", "1", args[0], args[1]]);
+        assert!(conf.validate().unwrap_err().to_string().contains("overlap"));
+    }
+}

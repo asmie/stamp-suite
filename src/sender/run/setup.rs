@@ -2,25 +2,32 @@
 
 use super::*;
 
-/// Loads the HMAC key before touching the network. Returns whether the base
-/// packet is authenticated, and the key if one is configured.
-pub(super) fn load_key(
+/// Load before touching the network. A configured key must be usable in
+/// both modes, even when only received TLVs use it.
+pub(super) fn send_mode(
     conf: &Configuration,
-) -> Result<(bool, Option<HmacKey>), crate::StartupError> {
-    // Load the key before touching the network. It also signs the TLV
-    // HMAC in open mode, so a configured key that fails to load is an
-    // error in either mode. The key directory is reflector-only.
-    let use_auth = is_auth(conf.auth_mode);
-    let hmac_key = conf.key_source().load_key()?;
-    if use_auth && hmac_key.is_none() {
-        return Err(crate::StartupError::config(
-            "Authenticated mode (-A A) requires HMAC key (--hmac-key or --hmac-key-file)",
-        ));
-    }
-    if hmac_key.is_some() {
+    updates: Option<&mut tokio::sync::watch::Receiver<HmacKey>>,
+) -> Result<SendMode, crate::StartupError> {
+    let key = match updates {
+        Some(rx) => Some(rx.borrow_and_update().clone()),
+        None => conf.key_source().load_key()?,
+    };
+    if key.is_some() {
         log::info!("HMAC authentication enabled");
     }
-    Ok((use_auth, hmac_key))
+    if is_auth(conf.auth_mode) {
+        let key = key.ok_or_else(|| {
+            crate::StartupError::config(
+                "Authenticated mode (-A A) requires HMAC key (--hmac-key or --hmac-key-file)",
+            )
+        })?;
+        return Ok(SendMode::Auth { key });
+    }
+    let sign_tlvs = conf.tlv_hmac != TlvHmacMode::Off;
+    if !sign_tlvs && key.is_some() {
+        log::info!("--tlv-hmac off: the configured key still verifies reflected TLV HMACs");
+    }
+    Ok(SendMode::Open { key, sign_tlvs })
 }
 
 /// Binds, configures and connects the sender socket. Returns the socket and
@@ -558,32 +565,4 @@ pub(super) fn fit_to_route(
     let removed = enforce_egress_mtu(extra_tlvs, mtu, fixed_overhead);
     log_header_trim(removed, mtu);
     Ok((template, removed))
-}
-
-/// How probes are built, decided once from the key, mode and TLV use.
-pub(super) fn send_mode(
-    hmac_key: Option<&HmacKey>,
-    use_auth: bool,
-    use_tlvs: bool,
-    originate_tlv_hmac: bool,
-) -> SendMode {
-    if let Some(key) = hmac_key.cloned().filter(|_| use_auth) {
-        if use_tlvs {
-            SendMode::AuthTlv { key }
-        } else {
-            SendMode::AuthBase { key }
-        }
-    } else if use_tlvs {
-        if !originate_tlv_hmac && hmac_key.is_some() {
-            log::info!(
-                "not originating an HMAC TLV per --tlv-hmac off; the configured \
-                 key is still used to verify reflected TLV HMACs"
-            );
-        }
-        SendMode::OpenTlv {
-            tlv_key: hmac_key.cloned().filter(|_| originate_tlv_hmac),
-        }
-    } else {
-        SendMode::OpenBase
-    }
 }
