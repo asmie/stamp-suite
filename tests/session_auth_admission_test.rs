@@ -296,7 +296,11 @@ async fn unknown_ssid_and_revoked_keys_do_not_mutate_sessions() {
             let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
             let mut keys = HmacKeySet::new();
             keys.insert(42, HmacKey::new(vec![0xAB; 16]).unwrap());
-            *reflector.shared.hmac_keys.write().unwrap() = Some(keys);
+            reflector
+                .shared
+                .hmac_keys
+                .replace(keys, Duration::ZERO)
+                .unwrap();
             reflector.reject(&sender, &packet(1, 43, Some(0xAB))).await;
             assert_eq!(reflector.shared.session_manager.session_count(), 0);
             assert_eq!(
@@ -311,11 +315,19 @@ async fn unknown_ssid_and_revoked_keys_do_not_mutate_sessions() {
                 .session_summaries_extended()
                 .pop()
                 .unwrap();
-            *reflector.shared.hmac_keys.write().unwrap() = Some(HmacKeySet::new());
+            reflector
+                .shared
+                .hmac_keys
+                .replace(HmacKeySet::new(), Duration::ZERO)
+                .unwrap();
             reflector.reject(&sender, &packet(2, 42, Some(0xAB))).await;
             let mut keys = HmacKeySet::new();
             keys.insert(42, HmacKey::new(vec![0xCD; 16]).unwrap());
-            *reflector.shared.hmac_keys.write().unwrap() = Some(keys);
+            reflector
+                .shared
+                .hmac_keys
+                .replace(keys, Duration::ZERO)
+                .unwrap();
             reflector.reject(&sender, &packet(2, 42, Some(0xAB))).await;
             let after = reflector
                 .shared

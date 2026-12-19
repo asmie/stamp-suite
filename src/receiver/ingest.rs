@@ -58,11 +58,7 @@ impl ReflectorSettings {
         srv6: bool,
     ) -> Result<Self, crate::StartupError> {
         let use_auth = is_auth(conf.auth_mode);
-        let keyset_configured = shared
-            .hmac_keys
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some();
+        let keyset_configured = shared.hmac_keys.snapshot().is_some();
         // `create_shared_state` loads every configured source into the
         // keyset; the single key covers callers that built the state without it.
         let hmac_key = if keyset_configured {
@@ -180,7 +176,7 @@ pub(super) struct ReflectorCore {
     pub(super) counters: Arc<ReflectorCounters>,
     pub(super) rate_limiter: Arc<RateLimiter>,
     pub(super) session_manager: Arc<SessionManager>,
-    pub(super) hmac_keys: Arc<std::sync::RwLock<Option<crate::crypto::HmacKeySet>>>,
+    pub(super) hmac_keys: Arc<crate::crypto::HmacKeyStore>,
     pub(super) caps: Arc<RuntimeCaps>,
     pub(super) budget: Arc<ReplyBudget>,
 }
@@ -220,12 +216,12 @@ impl ReflectorCore {
         let settings = &self.settings;
         // The keyset guard covers authentication and assembly; the queued
         // reply owns the key it selected, so rotation cannot change it later.
-        let keys = self.hmac_keys.read().unwrap_or_else(|e| e.into_inner());
+        let keys = self.hmac_keys.snapshot();
         let ctx = ProcessingContext::for_packet(
             settings,
             packet,
             &self.caps,
-            keys.as_ref(),
+            keys.as_deref(),
             &self.session_manager,
         );
         let transmission = process_session_packet_isolated(

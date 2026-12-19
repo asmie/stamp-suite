@@ -164,8 +164,9 @@ SSID has none. In authenticated mode, a packet whose SSID has no key and no
 default to fall back on is dropped. Deleting a per-SSID key therefore does not
 lock that SSID out while a default key exists.
 
-Invalid key files, and files with names that do not fit the scheme, are
-logged and skipped. If no usable key is left in the directory, startup fails.
+At startup the reflector logs and skips invalid key files and unrecognized
+names. Startup fails if the directory holds no usable key. Reloads use the
+stricter checks described under [Rotation](#rotation).
 
 ### File permissions
 
@@ -207,10 +208,14 @@ Two mechanisms change a reflector's keys without a restart:
   API. If the reload fails, the reflector logs a warning and keeps the keys
   it had. A reload fails when the key file is unreadable, invalid or has
   unsafe permissions, or when the directory is unreadable, writable by group
-  or other, or holds no usable key. An invalid file inside a directory is
-  skipped, just as at startup, so its SSID ends up with no key after the
-  reload. A key given with `--hmac-key` or `STAMP_HMAC_KEY` is kept as it
-  is.
+  or other, or holds no usable key. Any invalid entry named for a key
+  rejects the entire reload. This includes broken symlinks, non-regular
+  files and duplicate names for one SSID or the default. For example,
+  `2a.bin` and `002A.key` both designate SSID 42. Unrecognized names are
+  ignored. Removing a file deliberately removes that key on the next
+  successful reload, so stage replacements outside the directory and
+  rename them into place. A key given with `--hmac-key` or `STAMP_HMAC_KEY`
+  stays unchanged.
 
   ```sh
   sudo systemctl kill --signal=HUP stamp-suite

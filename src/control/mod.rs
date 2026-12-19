@@ -14,7 +14,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use tokio_util::sync::CancellationToken;
 
-use crate::crypto::{HmacKey, HmacKeySet};
+use crate::crypto::{HmacKey, HmacKeyStore};
 use crate::receiver::{RateLimiter, ReflectorCounters, RuntimeCaps};
 use crate::session::{SessionManager, SessionPageError, SessionSummary};
 
@@ -26,7 +26,7 @@ pub struct ControlState {
     pub session_manager: Arc<SessionManager>,
     pub start_time: std::time::Instant,
     pub rate_limiter: Arc<RateLimiter>,
-    pub hmac_keys: Arc<std::sync::RwLock<Option<HmacKeySet>>>,
+    pub hmac_keys: Arc<HmacKeyStore>,
     pub caps: Arc<RuntimeCaps>,
     pub shutdown: CancellationToken,
     /// Bearer token required on every request when `Some`.
@@ -215,7 +215,7 @@ async fn post_expire_session(
 }
 
 async fn get_keys(State(s): State<ControlState>) -> Json<serde_json::Value> {
-    let guard = s.hmac_keys.read().unwrap_or_else(|e| e.into_inner());
+    let guard = s.hmac_keys.snapshot();
     let (has_default, mut ssids) = match guard.as_ref() {
         Some(set) => (set.has_default(), set.ssids()),
         None => (false, Vec::new()),
@@ -247,8 +247,9 @@ async fn put_key(
 ) -> Response {
     match req.take_key() {
         Ok(key) => {
-            let mut guard = s.hmac_keys.write().unwrap_or_else(|e| e.into_inner());
-            guard.get_or_insert_with(HmacKeySet::new).insert(ssid, key);
+            if let Err(e) = s.hmac_keys.set(Some(ssid), key, std::time::Duration::ZERO) {
+                return err(StatusCode::BAD_REQUEST, &e.to_string());
+            }
             log::info!("control: key set for ssid={ssid}");
             StatusCode::NO_CONTENT.into_response()
         }
@@ -257,9 +258,7 @@ async fn put_key(
 }
 
 async fn delete_key(State(s): State<ControlState>, Path(ssid): Path<u16>) -> Response {
-    let mut guard = s.hmac_keys.write().unwrap_or_else(|e| e.into_inner());
-    let removed = guard.as_mut().is_some_and(|set| set.remove_ssid(ssid));
-    if removed {
+    if s.hmac_keys.remove(Some(ssid)) {
         log::info!("control: key removed for ssid={ssid}");
         StatusCode::NO_CONTENT.into_response()
     } else {
@@ -270,8 +269,9 @@ async fn delete_key(State(s): State<ControlState>, Path(ssid): Path<u16>) -> Res
 async fn put_default_key(State(s): State<ControlState>, Json(req): Json<KeyRequest>) -> Response {
     match req.take_key() {
         Ok(key) => {
-            let mut guard = s.hmac_keys.write().unwrap_or_else(|e| e.into_inner());
-            guard.get_or_insert_with(HmacKeySet::new).set_default(key);
+            if let Err(e) = s.hmac_keys.set(None, key, std::time::Duration::ZERO) {
+                return err(StatusCode::BAD_REQUEST, &e.to_string());
+            }
             log::info!("control: default key set");
             StatusCode::NO_CONTENT.into_response()
         }
@@ -280,9 +280,7 @@ async fn put_default_key(State(s): State<ControlState>, Json(req): Json<KeyReque
 }
 
 async fn delete_default_key(State(s): State<ControlState>) -> Response {
-    let mut guard = s.hmac_keys.write().unwrap_or_else(|e| e.into_inner());
-    let removed = guard.as_mut().is_some_and(HmacKeySet::clear_default);
-    if removed {
+    if s.hmac_keys.remove(None) {
         log::info!("control: default key removed");
         StatusCode::NO_CONTENT.into_response()
     } else {

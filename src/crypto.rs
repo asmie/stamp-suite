@@ -11,6 +11,9 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 use zeroize::Zeroize;
 
+mod rotation;
+pub use rotation::{HmacKeyStore, KeyCandidates};
+
 type HmacSha256 = Hmac<Sha256>;
 
 /// Minimum key length in bytes for HMAC operations.
@@ -115,6 +118,14 @@ pub enum KeyLoadError {
     },
     #[error("--hmac-key-dir {} contains no usable keys", path.display())]
     EmptyDir { path: std::path::PathBuf },
+    #[error("HMAC key overlap exceeds the monotonic clock range")]
+    OverlapOverflow,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoadMode {
+    Startup,
+    Reload,
 }
 
 impl KeySource<'_> {
@@ -153,10 +164,18 @@ impl KeySource<'_> {
     /// Fails when the configured source cannot be read or parsed, or when
     /// the directory holds no usable keys.
     pub fn load_key_set(&self) -> Result<Option<HmacKeySet>, KeyLoadError> {
+        self.load_set(LoadMode::Startup)
+    }
+
+    pub(crate) fn reload_key_set(&self) -> Result<Option<HmacKeySet>, KeyLoadError> {
+        self.load_set(LoadMode::Reload)
+    }
+
+    fn load_set(&self, mode: LoadMode) -> Result<Option<HmacKeySet>, KeyLoadError> {
         let Some(dir) = self.dir else {
             return Ok(self.load_key()?.map(HmacKeySet::with_default));
         };
-        let set = HmacKeySet::from_dir(dir).map_err(|source| KeyLoadError::Dir {
+        let set = HmacKeySet::read_dir(dir, mode).map_err(|source| KeyLoadError::Dir {
             path: dir.to_path_buf(),
             source,
         })?;
@@ -346,10 +365,12 @@ impl HmacKey {
 ///
 /// `for_ssid` checks the per-SSID entry, then the default, then returns `None`.
 /// Single-key configurations populate only the default, serving every SSID.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct HmacKeySet {
     default: Option<HmacKey>,
     per_ssid: HashMap<u16, HmacKey>,
+    // Only rotating scopes need additional storage. None is the default.
+    previous: HashMap<Option<u16>, rotation::PreviousKey>,
 }
 
 impl HmacKeySet {
@@ -366,28 +387,32 @@ impl HmacKeySet {
     pub fn with_default(key: HmacKey) -> Self {
         Self {
             default: Some(key),
-            per_ssid: HashMap::new(),
+            ..Self::default()
         }
     }
 
     /// Inserts (or replaces) the per-SSID key for `ssid`.
     pub fn insert(&mut self, ssid: u16, key: HmacKey) {
+        self.previous.remove(&Some(ssid));
         self.per_ssid.insert(ssid, key);
     }
 
     /// Sets the fallback key used when no per-SSID entry matches.
     pub fn set_default(&mut self, key: HmacKey) {
+        self.previous.remove(&None);
         self.default = Some(key);
     }
 
     /// Removes the per-SSID key. Returns true if a key was present.
-    /// The removed key zeroizes on drop.
+    /// Both generations are wiped when their last owners drop them.
     pub fn remove_ssid(&mut self, ssid: u16) -> bool {
+        self.previous.remove(&Some(ssid));
         self.per_ssid.remove(&ssid).is_some()
     }
 
     /// Removes the default (fallback) key. Returns true if one was set.
     pub fn clear_default(&mut self) -> bool {
+        self.previous.remove(&None);
         self.default.take().is_some()
     }
 
@@ -402,6 +427,10 @@ impl HmacKeySet {
     #[must_use]
     pub fn ssids(&self) -> Vec<u16> {
         self.per_ssid.keys().copied().collect()
+    }
+
+    pub(crate) fn ssid_count(&self) -> usize {
+        self.per_ssid.len()
     }
 
     /// Returns true when no keys are configured.
@@ -426,6 +455,10 @@ impl HmacKeySet {
     /// Returns `HmacError::Io` if the directory cannot be listed, or
     /// `HmacError::InsecurePermissions` if group/other can write it (Unix).
     pub fn from_dir(dir: &Path) -> Result<Self, HmacError> {
+        Self::read_dir(dir, LoadMode::Startup)
+    }
+
+    fn read_dir(dir: &Path, mode: LoadMode) -> Result<Self, HmacError> {
         // The directory may be group-readable (the recommended layout is
         // `0750 root:stamp`), but it must not be group/other *writable*, or an
         // attacker could drop in or replace per-SSID key files.
@@ -445,37 +478,46 @@ impl HmacKeySet {
 
         let entries = fs::read_dir(dir)?;
         let mut set = HmacKeySet::new();
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = entry?;
             let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
+            let scope = if stem.eq_ignore_ascii_case("default") {
+                None
+            } else if let Ok(ssid) = u16::from_str_radix(stem, 16) {
+                Some(ssid)
+            } else {
+                log::warn!(
+                    "Skipping unrecognized HMAC key filename {:?}",
+                    path.display()
+                );
+                continue;
+            };
+            // A broken symlink or invalid replacement must not silently
+            // remove an SSID and enable fallback to the default on reload.
+            if mode == LoadMode::Reload {
+                if !path.metadata()?.is_file() || set.exact(scope).is_some() {
+                    return Err(HmacError::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("duplicate or non-regular HMAC key file {}", path.display()),
+                    )));
+                }
+            } else if !path.is_file() {
+                continue;
+            }
             let key = match HmacKey::from_file(&path) {
                 Ok(k) => k,
+                Err(e) if mode == LoadMode::Reload => return Err(e),
                 Err(e) => {
                     log::warn!("Skipping HMAC key file {:?}: {}", path.display(), e);
                     continue;
                 }
             };
-            if stem.eq_ignore_ascii_case("default") {
-                set.default = Some(key);
-                continue;
-            }
-            match u16::from_str_radix(stem, 16) {
-                Ok(ssid) => {
-                    set.insert(ssid, key);
-                }
-                Err(_) => {
-                    log::warn!(
-                        "Skipping HMAC key file {:?}: filename stem {:?} is \
-                         not a hex u16 SSID or 'default'",
-                        path.display(),
-                        stem
-                    );
-                }
+            match scope {
+                Some(ssid) => set.insert(ssid, key),
+                None => set.set_default(key),
             }
         }
         Ok(set)

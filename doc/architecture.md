@@ -202,7 +202,7 @@ kernel or NIC receive timestamp with its method. `ReflectorCore::ingest` then:
    A limited packet is counted and dropped.
 2. Counts the packet and reserves one `ReplyBudget` slot. A full budget rejects
    the packet before any session state changes (`reply_queue_rejected`).
-3. Takes a read guard on the keyset and builds the `ProcessingContext`. Each
+3. Borrows one atomic keyset snapshot and builds the `ProcessingContext`. Each
    runtime cap is loaded once. The loads are separate atomic reads, so they
    can see different control updates. Changing several caps at once is not
    transactional.
@@ -232,11 +232,23 @@ and sending, until every copy has been sent or discarded.
    bytes.
 7. A successful send updates the session's transmit and Follow-Up state.
 
-The keyset read guard is held through authentication and assembly. The queued
+The [key store](../src/crypto/rotation.rs) publishes immutable snapshots.
+Writers serialize updates and share the keyed HMAC state across snapshots.
+Packet processing holds a snapshot through authentication and assembly
+without taking the writer lock. An empty snapshot after revocation keeps
+authentication enforced. The queued
 reply owns the key it selected, so a key rotation cannot swap the key between
 acceptance and signing. When a send falls back to another path, the reply keeps
 its sequence number, and the timestamps and signatures are refreshed after the
 change. T2 and the echoed sender fields stay those of the original request.
+
+The store can retain one previous key per dedicated SSID or default.
+Lookup chooses the scope first and excludes its previous key at the
+monotonic deadline. Replacing an unchanged key during an overlap preserves
+the original deadline. A second change displaces the older predecessor.
+The CLI and control API currently replace keys immediately and packet
+processing uses the active key. Keyed state is wiped when its last owner
+releases it, including any queued replies.
 
 ### TLV ownership and signing
 

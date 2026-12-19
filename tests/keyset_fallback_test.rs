@@ -207,11 +207,8 @@ async fn check(auth: bool) {
         reflector
             .shared
             .hmac_keys
-            .write()
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .insert(42, key(0x12));
+            .set(Some(42), key(0x12), Duration::ZERO)
+            .unwrap();
         if controlled_replies {
             for _ in 0..2 {
                 verify(&reflector.recv(&socket).await, auth, 0xAB, true);
@@ -223,12 +220,8 @@ async fn check(auth: bool) {
             .unwrap();
         verify(&reflector.recv(&socket).await, auth, 0x12, true);
         // Revocation without a default leaves no matching key for new auth traffic.
-        {
-            let mut guard = reflector.shared.hmac_keys.write().unwrap();
-            let keys = guard.as_mut().unwrap();
-            keys.remove_ssid(42);
-            keys.clear_default();
-        }
+        assert!(reflector.shared.hmac_keys.remove(Some(42)));
+        assert!(reflector.shared.hmac_keys.remove(None));
         if auth {
             socket
                 .send_to(&request(true, 42, 0x12, 4, true, false), reflector.target)

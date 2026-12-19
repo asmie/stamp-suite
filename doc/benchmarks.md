@@ -412,6 +412,7 @@ skipped benchmark.
 ```bash
 cargo bench --locked --bench reflector_hotpath
 cargo bench --locked --bench reflector_hotpath -- unauth_full_chain
+cargo bench --locked --bench reflector_hotpath -- key_lookup
 cargo test --locked --example live_udp_bench
 ```
 
@@ -421,6 +422,12 @@ predict end-to-end UDP packets per second. The example's unit tests check reply
 validation and the loss, duplicate and reordering accounting without needing
 sockets. Linux CI runs these accounting tests but does not enforce throughput
 thresholds on shared runners.
+
+The `key_lookup` group measures borrowing an atomic snapshot and resolving
+key candidates with 1,024 dedicated SSIDs and a default. It covers fallback,
+a dedicated key alone, and a dedicated key with a live predecessor. Only
+the last case reads the monotonic clock. Key updates and HMAC computation
+are outside the timed loop.
 
 `auth_full_chain` includes valid base and TLV HMACs, Location requests and
 observed address and counter metadata. Before timing, setup checks the

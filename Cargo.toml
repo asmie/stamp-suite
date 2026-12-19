@@ -46,6 +46,7 @@ snmp = []
 hwtstamp = []
 
 [dependencies]
+arc-swap = "1.9.2"
 getrandom = "0.4"
 socket2 = { version = "0.6", features = ["all"] }
 clap = { version = "4.6", features = ["derive", "env"] }

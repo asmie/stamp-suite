@@ -12,7 +12,7 @@ fn test_state() -> ControlState {
         session_manager: Arc::new(crate::session::SessionManager::new(None, None)),
         start_time: std::time::Instant::now(),
         rate_limiter: Arc::new(crate::receiver::RateLimiter::with_burst(0, 0)),
-        hmac_keys: Arc::new(std::sync::RwLock::new(None)),
+        hmac_keys: Arc::default(),
         caps: Arc::new(crate::receiver::RuntimeCaps::from_defaults()),
         shutdown: crate::shutdown::CancellationToken::new(),
         token: None,
@@ -521,7 +521,7 @@ async fn key_lifecycle() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
     {
-        let keys = state.hmac_keys.read().unwrap();
+        let keys = state.hmac_keys.snapshot();
         assert!(
             keys.as_ref().unwrap().for_ssid(42).is_some(),
             "key must be visible to the packet path"

@@ -55,7 +55,7 @@ in [release procedures](../doc/releasing.md#procedures).
 | `ext_hdr_nix_test.rs` | Type 13 reflection from ancillary data on the nix backend. | Linux, nix; ignored, see [User-namespace tests](#user-namespace-tests) |
 | `ext_hdr_revision13_test.rs` | draft-ietf-ippm-stamp-ext-hdr-26 sender rules: random source ports, TTL/Hop Limit 255 (including IPv4-mapped), session state notifications and their deadlines. | Linux, macOS |
 | `idle_cpu_test.rs` | A real reflector process returns to idle after traffic and still receives the next packet; IPv4, IPv6 and kernel timestamps. Reads child CPU time from `/proc`. | Linux, nix |
-| `key_reload_test.rs` | `receiver::reload_keys` (the SIGHUP path) picks up new key files and keeps the current keys on error. | Unix |
+| `key_reload_test.rs` | `receiver::reload_keys` (the SIGHUP path) publishes a whole keyset or preserves the current snapshot on invalid, duplicate, inaccessible or missing symlink targets. | Unix |
 | `keyset_fallback_test.rs` | Per-SSID and default keys through source and SRv6 fallback replies, queued burst rotation and revocation; IPv4/IPv6, open/authenticated. | Unix, nix |
 | `loopback_ipv6_test.rs` | IPv6 through `process_stamp_packet`: authentication, CoS, Location, Destination Node Address, Micro-session ID, BER and unknown TLVs. | always |
 | `loopback_test.rs` | Sender and reflector over loopback: single and multiple packets, authentication, timestamp order, stateful multi-client, IPv6, Location TLV. | always |

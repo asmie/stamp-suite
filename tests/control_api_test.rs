@@ -15,7 +15,7 @@ fn test_state() -> ControlState {
         session_manager: Arc::new(SessionManager::new(None, None)),
         start_time: std::time::Instant::now(),
         rate_limiter: Arc::new(RateLimiter::with_burst(0, 0)),
-        hmac_keys: Arc::new(std::sync::RwLock::new(None)),
+        hmac_keys: Arc::default(),
         caps: Arc::new(RuntimeCaps::from_defaults()),
         shutdown: stamp_suite::shutdown::CancellationToken::new(),
         token: None,

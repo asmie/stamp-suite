@@ -10,10 +10,8 @@ pub struct ReceiverSharedState {
     /// Always constructed; `rate() == 0` means unlimited, so limiting can
     /// be enabled at runtime via the control plane.
     pub rate_limiter: Arc<RateLimiter>,
-    /// Per-SSID HMAC keyset; runtime-mutable via the control plane. The
-    /// legacy single `--hmac-key` stays startup-immutable and backend-local.
-    /// Packet loops take short read guards that never cross an `.await`.
-    pub hmac_keys: Arc<std::sync::RwLock<Option<crate::crypto::HmacKeySet>>>,
+    /// Atomic snapshots shared by the packet loops, reload and control API.
+    pub hmac_keys: Arc<crate::crypto::HmacKeyStore>,
     /// Runtime-adjustable reflector caps (see [`RuntimeCaps`]).
     pub caps: Arc<RuntimeCaps>,
     /// Cancelled by a signal (see [`crate::shutdown::cancel_on_signal`]) or
@@ -36,15 +34,12 @@ pub fn reload_keys(
     conf: &Configuration,
     shared: &ReceiverSharedState,
 ) -> Result<usize, crate::StartupError> {
-    let source = conf.key_source();
-    if !source.is_configured() {
-        return Err(crate::StartupError::config(
-            "no HMAC key source is configured",
-        ));
-    }
-    let set = source.load_key_set()?;
-    let count = set.as_ref().map_or(0, |set| set.ssids().len());
-    *shared.hmac_keys.write().unwrap_or_else(|e| e.into_inner()) = set;
+    let set = conf
+        .key_source()
+        .reload_key_set()?
+        .ok_or_else(|| crate::StartupError::config("no HMAC key source is configured"))?;
+    let count = set.ssid_count();
+    shared.hmac_keys.replace(set, Duration::ZERO)?;
     Ok(count)
 }
 
@@ -109,7 +104,7 @@ pub fn create_shared_state(
         )),
         start_time,
         rate_limiter,
-        hmac_keys: Arc::new(std::sync::RwLock::new(hmac_keys)),
+        hmac_keys: Arc::new(crate::crypto::HmacKeyStore::new(hmac_keys)),
         caps: Arc::new(RuntimeCaps::from_conf(conf)),
         shutdown: crate::shutdown::CancellationToken::new(),
         listen_port: Arc::new(std::sync::atomic::AtomicU16::new(conf.local_port)),

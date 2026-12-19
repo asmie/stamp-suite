@@ -1515,6 +1515,7 @@ dependencies = [
 name = "stamp-suite"
 version = "1.2.0"
 dependencies = [
+ "arc-swap",
  "axum",
  "axum-server",
  "clap",

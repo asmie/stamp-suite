@@ -17,7 +17,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use criterion::{criterion_group, criterion_main, Criterion};
 
 use stamp_suite::configuration::{ClockFormat, TlvHandlingMode};
-use stamp_suite::crypto::HmacKey;
+use stamp_suite::crypto::{HmacKey, HmacKeySet, HmacKeyStore};
 use stamp_suite::packets::{PacketAuthenticated, PacketUnauthenticated};
 use stamp_suite::receiver::{process_stamp_packet, ProcessingContext};
 use stamp_suite::tlv::{
@@ -193,6 +193,31 @@ fn bench_unauth_full_chain(c: &mut Criterion) {
     });
 }
 
+fn bench_key_lookup(c: &mut Criterion) {
+    let mut keys = HmacKeySet::with_default(HmacKey::new(vec![1; 32]).unwrap());
+    for ssid in 0..1024 {
+        keys.insert(ssid, HmacKey::new(vec![2; 32]).unwrap());
+    }
+    let store = HmacKeyStore::new(Some(keys));
+    for (name, ssid) in [("default", 1024), ("dedicated", 42), ("overlap", 42)] {
+        if name == "overlap" {
+            store
+                .set(
+                    Some(ssid),
+                    HmacKey::new(vec![3; 32]).unwrap(),
+                    std::time::Duration::from_secs(3600),
+                )
+                .unwrap();
+        }
+        c.bench_function(&format!("key_lookup/{name}"), |b| {
+            b.iter(|| {
+                let keys = store.snapshot();
+                black_box(keys.as_deref().unwrap().candidates(black_box(ssid)));
+            });
+        });
+    }
+}
+
 fn bench_auth_no_tlvs(c: &mut Criterion) {
     let key = HmacKey::new(vec![0xAA; 16]).unwrap();
     // Sign the packet so verification succeeds: this measures the success
@@ -288,6 +313,7 @@ criterion_group!(
     bench_unauth_no_tlvs,
     bench_unauth_one_tlv,
     bench_unauth_full_chain,
+    bench_key_lookup,
     bench_auth_no_tlvs,
     bench_auth_full_chain,
     bench_unauth_stateful_sessions,
