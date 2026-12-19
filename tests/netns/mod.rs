@@ -34,6 +34,7 @@ pub const PNET_BIN_ENV: &str = "STAMP_NETNS_PNET_BIN";
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
+mod bond;
 mod mpls;
 #[path = "../privileged/mod.rs"]
 mod privileged;
@@ -212,6 +213,13 @@ impl NetnsFixture {
     /// failure returns `Err`. The caller treats that as SKIP: it means the
     /// environment can't host the tier, not that the product is wrong.
     pub fn new() -> Result<Self, String> {
+        let fx = Self::endpoints()?;
+        fx.setup()?;
+        Ok(fx)
+    }
+
+    /// Just the namespaces, so a topology can replace the default IP link.
+    fn endpoints() -> Result<Self, String> {
         let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
         let n = (std::process::id().wrapping_mul(131)).wrapping_add(counter);
         let oct2 = ((n >> 8) & 0xff) as u8;
@@ -238,12 +246,12 @@ impl NetnsFixture {
             port: 20000 + (n % 20000) as u16,
         };
 
-        fx.setup().map(|()| fx)
+        ip(&["netns", "add", &fx.ns_refl])?;
+        ip(&["netns", "add", &fx.ns_send])?;
+        Ok(fx)
     }
 
     fn setup(&self) -> Result<(), String> {
-        ip(&["netns", "add", &self.ns_refl])?;
-        ip(&["netns", "add", &self.ns_send])?;
         ip(&[
             "link",
             "add",

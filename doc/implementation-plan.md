@@ -125,6 +125,10 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     both endpoints. Capture each lower interface independently. Require proof
     that identical UDP tuples can use either chosen member before selecting a
     production mechanism. Detect unsupported drivers and bond modes explicitly.
+    [Scenario 9](testing-netns.md#bond-member-experiment) verified per-message
+    transmit marks and lower-interface receive marks on Linux `balance-xor`
+    bonds with veth members. Carry this candidate into mapping work. Dynamic
+    aggregation and physical drivers still need separate qualification.
 17. **Map identities.** Provision unique nonzero local member IDs per session
     and map them to verified bond members. Track interface replacement, link
     loss and recovery. Reject stale or ambiguous mappings. Reassess the two

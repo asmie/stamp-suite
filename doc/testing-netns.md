@@ -3,7 +3,8 @@
 `tests/netns_conformance.rs` starts real reflectors and senders in Linux
 network namespaces joined by veth links, and records the traffic with tcpdump.
 It covers CoS marking, TTL/Hop Limit, SRv6, SR-MPLS, header reflection, Address Groups,
-BER and Type 12 bursts. Most scenarios use two namespaces. The routed tests
+BER and Type 12 bursts. A separate transport experiment uses synthetic
+STAMP traffic to test bond member selection. Most scenarios use two namespaces. The routed tests
 add one or two transit routers. Every scenario is `#[ignore]`d, so
 ordinary Cargo runs skip them. Other tests that need namespaces or capabilities
 are listed in [tests/README.md](../tests/README.md#tests-that-need-privileges-or-namespaces).
@@ -22,12 +23,12 @@ privileges. Build the pnet reflector first (see
 
 ```sh
 cargo test --locked --test netns_conformance --no-run --message-format=json > /tmp/netns-artifacts.json
-python3 scripts/run_privileged_test.py /tmp/netns-artifacts.json netns_conformance 13 \
+python3 scripts/run_privileged_test.py /tmp/netns-artifacts.json netns_conformance 14 \
   sudo env STAMP_NETNS_TESTS=1 STAMP_NETNS_PNET_BIN="$PWD/target/pnet/debug/stamp-suite"
 ```
 
 `scripts/run_privileged_test.py` picks exactly one test executable from the
-Cargo JSON and checks that it lists the expected number of ignored tests (13
+Cargo JSON and checks that it lists the expected number of ignored tests (14
 here). It sets `STAMP_REQUIRE_PRIVILEGED=1` after the prefix command and runs
 the tests serially with their output shown. The count check stops a build with
 the wrong features from passing with an empty suite. Effective root can be
@@ -83,6 +84,7 @@ Extra prerequisites per scenario:
 | 3 and 3b, SRv6 return path | `net.ipv6.conf.all.seg6_enabled` not 0 (kernel SRv6 support) |
 | 3d, SR-MPLS return path | Linux MPLS routing and IP encapsulation. Load `mpls_router` and `mpls_iptunnel` on the host before entering a user namespace. |
 | 4b, pnet header capture | `STAMP_NETNS_PNET_BIN` set to a reflector built with `ttl-pnet` |
+| 9, bond members | `tc` (iproute2), Linux bonding, `sch_ingress`, `cls_fw`, `cls_matchall`, `act_mirred`, `act_skbedit`, per-message `SO_MARK` and `SO_RCVMARK` |
 
 Set `STAMP_NETNS_CAPTURE_DIR` to a directory to keep each completed pcap (see
 [Retaining successful SRv6 evidence](#retaining-successful-srv6-evidence)).
@@ -104,6 +106,7 @@ Set `STAMP_NETNS_CAPTURE_DIR` to a directory to keep each completed pcap (see
 | 6b | `scenario_6b_type12_limits` | RFC 10052 §3. Verify zero replies or a single C reply in IPv4 and IPv6 captures. Check the 1500-byte egress MTU, a 1399-byte payload cap, complete five-byte BER patterns and independent count, byte-rate and volume limits. |
 | 7 | `scenario_7_ber_onwire` | draft-ietf-bpm-stamp-ber-02 §5: the bit pattern (0xFF00FF00) fills the Extra Padding TLV on the wire, and the reflector's Bit Error Count is 0 on a clean link. |
 | 8 | `scenario_8_ttl_egress_marking` | draft-ietf-ippm-stamp-ext-hdr-26 §3.1: outgoing test packets carry IP TTL 255. |
+| 9 | `scenario_9_bond_member_control` | [Bond member experiment](#bond-member-experiment) with independent selection and ingress checks on each end of two virtual links. |
 
 ### Reading the routed captures
 
@@ -156,6 +159,61 @@ fill the reduced 1280-byte MTU. Sequence 8 has an opaque TLV that cannot fit.
 No link may show a reply for it. Sequence 9 confirms continued forwarding.
 The test compares every delivered payload with the captures and independently
 checks both HMACs on authenticated extended replies.
+
+### Bond member experiment
+
+`tests/netns/bond.rs` creates a Linux `balance-xor` bond in each of two
+private namespaces. Each bond uses the `layer3+4` hash. Only the bonds have
+the test addresses. The two veth pairs connect sender `tx0` to reflector
+`rx0` and sender `tx1` to reflector `rx1`. The test reads the kernel link
+descriptions back and rejects other drivers, modes or membership.
+
+Run just the experiment on a Linux host with the prerequisites above.
+Use a fresh output directory for each run.
+
+```sh
+evidence=$(mktemp -d)
+cargo test --locked --all-features --test netns_conformance --no-run --message-format=json > "$evidence/build.json"
+testbin=$(python3 -B -c 'import sys; from scripts.run_privileged_test import select_artifact; print(select_artifact(sys.argv[1], "netns_conformance"))' "$evidence/build.json")
+sudo env STAMP_NETNS_TESTS=1 STAMP_REQUIRE_PRIVILEGED=1 STAMP_NETNS_CAPTURE_DIR="$evidence" \
+  "$testbin" netns::bond::scenario_9_bond_member_control --exact --ignored --nocapture
+```
+
+The two test peers use a single connected UDP socket each per family.
+The synthetic Type 11 requests use sender ID 7 and unknown peer ID 0.
+The test replies echo 7 and supply reflector ID 9.
+Transmit selection uses a per-datagram mark. A `tc` filter on bond egress
+[redirects](https://man7.org/linux/man-pages/man8/tc-mirred.8.html) mark
+101 to member 0 and 102 to member 1. Each lower interface independently
+[sets a receive mark](https://man7.org/linux/man-pages/man8/tc-skbedit.8.html)
+of 201 or 202 before the bond receives the frame. The receiving peer reads
+the mark from the same `recvmsg` as the payload. Missing or unexpected
+metadata fails the test.
+
+| Sequence | Request link | Reply link |
+| --- | --- | --- |
+| 0 | Ordinary hash | Ordinary hash |
+| 1, first copy | 0 | 0 |
+| 1, identical copy | 1 | 1 |
+| 2 | Original hash | Original hash |
+| 3, first copy | 1 | 0 |
+| 3, identical copy | 0 | 1 |
+| 4 | Original hash | Original hash |
+
+The test records four captures per family in the order `tx0`, `tx1`, `rx0`,
+`rx1`. Check the filenames and the unmarked link pair in the log. Each
+capture must match the expected packet count, order, UDP endpoints and
+payload bytes. Both ends of a link must agree. The crossed cases distinguish
+observed ingress from the member chosen for the preceding send.
+
+This establishes a candidate for static Linux bonds. The kernel's
+[native queue override](https://github.com/torvalds/linux/blob/master/include/net/bonding.h)
+is limited to round-robin and active-backup. Direct redirection bypasses
+bond transmit selection, including checks a dynamic aggregator needs.
+Keep 802.3ad, other modes and physical drivers outside the tested profile.
+These rules live only in disposable namespaces. Production use still needs
+verified member identity, link-state checks, protection against missing
+rules and a mark allocation that cannot collide with SR-MPLS routing.
 
 ## Building the pnet reflector for scenario 4b
 

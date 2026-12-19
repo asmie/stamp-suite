@@ -178,14 +178,20 @@ jobs:
         run: python3 scripts/run_privileged_test.py netns-artifacts.json header_request_wire_test 1 sudo -n unshare --net --fork env STAMP_HEADER_NETNS_TESTS=1 TOKIO_WORKER_THREADS=2
       - name: Require nix header reflection policy and control
         run: python3 scripts/run_privileged_test.py netns-artifacts.json header_reflection_wire_test 1 sudo -n unshare --net --fork env STAMP_HEADER_NETNS_TESTS=1 TOKIO_WORKER_THREADS=2
-      - name: Load MPLS routing and IP encapsulation
+      - name: Load MPLS, bonding and traffic control modules
         run: |
-          if ! sudo modprobe mpls_router || ! sudo modprobe mpls_iptunnel; then
+          load_wire_test_modules() {
+            # Create bonds only inside the fixture namespaces.
+            sudo modprobe bonding max_bonds=0 || return 1
+            for module in mpls_router mpls_iptunnel sch_ingress cls_fw cls_matchall act_mirred act_skbedit; do
+              sudo modprobe "$module" || return 1
+            done
+          }
+          if ! load_wire_test_modules; then
             sudo apt-get install -y "linux-modules-extra-$(uname -r)"
-            sudo modprobe mpls_router
-            sudo modprobe mpls_iptunnel
+            load_wire_test_modules
           fi
-      - name: Require namespace, SRv6 and SR-MPLS transit scenarios
+      - name: Require namespace, segment routing and bond member scenarios
         shell: bash
         # Private mount/network namespaces isolate /run/netns and sysctls.
         run: |
@@ -195,7 +201,7 @@ jobs:
             mount -t tmpfs tmpfs /run/netns
             ip link set lo up
             sysctl -w net.ipv6.conf.all.seg6_enabled=1
-            STAMP_NETNS_CAPTURE_DIR="$PWD/netns-captures" STAMP_REQUIRE_PRIVILEGED=1 STAMP_NETNS_TESTS=1 STAMP_NETNS_PNET_BIN="$PWD/target/pnet/debug/stamp-suite" TOKIO_WORKER_THREADS=2 python3 scripts/run_privileged_test.py netns-artifacts.json netns_conformance 13
+            STAMP_NETNS_CAPTURE_DIR="$PWD/netns-captures" STAMP_REQUIRE_PRIVILEGED=1 STAMP_NETNS_TESTS=1 STAMP_NETNS_PNET_BIN="$PWD/target/pnet/debug/stamp-suite" TOKIO_WORKER_THREADS=2 python3 scripts/run_privileged_test.py netns-artifacts.json netns_conformance 14
           ' 2>&1 | tee netns.log
       - name: Require sender and reply-route MTU tests
         run: python3 scripts/run_privileged_test.py netns-artifacts.json route_mtu_test 2 sudo -n unshare --net --fork env STAMP_REQUIRE_PRIVILEGED=1 STAMP_MTU_NETNS_TESTS=1 TOKIO_WORKER_THREADS=2
