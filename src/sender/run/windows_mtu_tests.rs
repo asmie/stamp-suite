@@ -272,7 +272,7 @@ async fn windows_mtu_trims_restores_and_refuses_oversize_before_send() {
             // Losing the connected budget must skip further probes too.
             // Native loopback can bypass datagram MTU enforcement, so the
             // policy is read back above rather than treating it as wire proof.
-            sender.socket = UdpSocket::bind((ip, 0)).await.unwrap();
+            sender.socket = Arc::new(UdpSocket::bind((ip, 0)).await.unwrap());
             sender.send_probe(false).await.unwrap();
             assert_eq!(sender.packets_sent, 3);
             assert_eq!(sender.pending.len(), pending);

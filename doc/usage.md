@@ -346,7 +346,8 @@ valid later reply can still satisfy the probe before its timeout.
 IDs must be nonzero. On a sender, `--reflector-member-link-id` sets the
 expected reflector ID and requires `--micro-session-id`. Without it, the
 sender learns the reflector ID from the first accepted reply to a pending probe
-and rejects any later change. Unsolicited replies are never used for learning.
+and sends that ID on subsequent probes. It rejects later changes and ignores
+unsolicited replies for learning.
 Sessions without micro-session options accept replies that carry no
 Micro-session ID TLV.
 
@@ -369,6 +370,27 @@ does not support RFC 9534; the sender logs that cause too.
 These options do not bind IDs to interfaces, steer packets over a specific LAG
 member or identify the physical ingress member. Per-member LAG measurement is
 not supported. See the [RFC 9534 scope and gaps](conformance/rfc9534.md).
+
+### Sharing a UDP port pair
+
+Rust callers can use `stamp_suite::sender::run_micro_sessions` to probe one
+reflector with several numeric IDs on a single connected UDP socket. Set one
+remote address and leave `micro_session_id` and `reflector_member_link_id`
+unset on the common configuration. Supply a slice of
+`stamp_suite::tlv::MicroSessionIdTlv` values. For example,
+`[MicroSessionIdTlv::new(7, 0), MicroSessionIdTlv::new(8, 18)]` lets sender 7
+learn its peer and requires sender 8 to receive reflector ID 18.
+
+Each sender ID must be unique and nonzero. The count, pacing, pending limit,
+loss and duplicate tracking apply separately to each member. Snapshots follow
+the supplied order and use labels such as `192.0.2.1#7`. One reader timestamps
+replies before dispatch. A member with 64 queued replies drops further
+arrivals until it has capacity, so other members can keep receiving.
+Kernel receive timestamps remain available with `hwtstamp`. Shared sessions
+use userspace transmit timestamps because kernel transmit IDs are socket-wide.
+
+This library API measures numeric sessions. The CLI still runs one ID per
+target. Physical member steering and ingress validation remain open.
 
 ### Checking a Linux bond inventory
 

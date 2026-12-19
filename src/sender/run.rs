@@ -3,8 +3,10 @@
 
 use std::sync::Arc;
 
+mod multiplex;
 #[path = "run/setup.rs"]
 mod setup;
+pub use multiplex::run_micro_sessions;
 
 use super::schedule::{Schedule, SendTimeline};
 use super::*;
@@ -12,6 +14,7 @@ use crate::shutdown::CancellationToken;
 
 /// Keep the signing and verification key together. A reload changes the
 /// key between probes without changing the configured authentication mode.
+#[derive(Clone)]
 enum SendMode {
     Auth {
         key: HmacKey,
@@ -61,12 +64,51 @@ enum Wait<'a> {
     AccessReport,
 }
 
+/// Socket options belong to the port pair. Configure them once, even
+/// when several independent schedules use the same connected socket.
+#[derive(Clone)]
+struct Transport {
+    socket: Arc<UdpSocket>,
+    configured_egress_ecn: Option<u8>,
+    #[cfg(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos")))]
+    kernel_ts: crate::hwtstamp::EnabledTimestamping,
+}
+
+impl Transport {
+    async fn open(conf: &Configuration, shared: bool) -> Result<Self, crate::StartupError> {
+        let (socket, configured_egress_ecn) =
+            setup::open_socket(conf, conf.local_socket_addr(), conf.remote_socket_addr()).await?;
+        // OPT_ID is socket-wide. Never apply another member's TX correction.
+        #[cfg(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos")))]
+        let kernel_ts = setup::kernel_timestamping(conf, &socket, !shared);
+        let _ = shared;
+        Ok(Self {
+            socket: Arc::new(socket),
+            configured_egress_ecn,
+            #[cfg(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos")))]
+            kernel_ts,
+        })
+    }
+
+    fn kernel_rx(&self) -> bool {
+        #[cfg(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos")))]
+        {
+            self.kernel_ts.rx_kernel
+        }
+        #[cfg(not(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos"))))]
+        {
+            false
+        }
+    }
+}
+
 /// State of one sender run.
 pub(super) struct SenderRun {
     conf: Arc<Configuration>,
     /// Labels reports when several targets run at once.
     label: Option<String>,
-    socket: UdpSocket,
+    socket: Arc<UdpSocket>,
+    inbox: Option<tokio::sync::mpsc::Receiver<multiplex::Reply>>,
     /// The connected peer, kept to refresh the route (see `refresh_route`).
     #[cfg(target_os = "linux")]
     remote_addr: SocketAddr,
@@ -148,24 +190,33 @@ impl SenderRun {
             conf.validate().map_err(crate::StartupError::config)?;
         }
         let send_mode = setup::send_mode(conf, key_updates.as_mut())?;
+        let transport = Transport::open(conf, false).await?;
+        Self::from_transport(
+            shared_conf,
+            observers,
+            shutdown,
+            key_updates,
+            send_mode,
+            transport,
+            None,
+        )
+        .await
+    }
+
+    async fn from_transport(
+        shared_conf: Arc<Configuration>,
+        observers: SenderObservers,
+        shutdown: CancellationToken,
+        key_updates: Option<tokio::sync::watch::Receiver<HmacKey>>,
+        send_mode: SendMode,
+        transport: Transport,
+        inbox: Option<tokio::sync::mpsc::Receiver<multiplex::Reply>>,
+    ) -> Result<Self, crate::StartupError> {
+        let conf = &*shared_conf;
         let use_auth = matches!(send_mode, SendMode::Auth { .. });
-
-        let local_addr: SocketAddr = conf.local_socket_addr();
-        let remote_addr: SocketAddr = conf.remote_socket_addr();
-
-        // Enable AIMD for `--cos` with ECT0/ECT1 (draft-ietf-bpm-stamp-cos-ecn-00 §3.4).
-        // `conf.ecn` sets both the egress ECN and the requested reply EC1.
         let ecn_response_active = conf.cos && matches!(conf.ecn, 1 | 2);
-
-        let (socket, configured_egress_ecn) =
-            setup::open_socket(conf, local_addr, remote_addr).await?;
-
-        #[cfg(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos")))]
-        let sender_kernel_ts = setup::kernel_timestamping(conf, &socket);
-        #[cfg(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos")))]
-        let kernel_rx_enabled = sender_kernel_ts.rx_kernel;
-        #[cfg(not(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos"))))]
-        let kernel_rx_enabled = false;
+        let kernel_rx_enabled = transport.kernel_rx();
+        let socket = transport.socket;
         // OPT_ID correlation state: counter mirrors the kernel's per-send
         // counter (the sender uses exactly one send site), map pairs it with
         // the STAMP sequence number.
@@ -194,7 +245,7 @@ impl SenderRun {
         let sess = Session::new(0);
         let mut measurements = Measurements::new();
         if conf.cos {
-            measurements.enable_ecn(conf.ecn, configured_egress_ecn);
+            measurements.enable_ecn(conf.ecn, transport.configured_egress_ecn);
         }
         measurements.monitor = Some(session_state::Monitor::new(
             conf.session_loss_threshold,
@@ -210,9 +261,12 @@ impl SenderRun {
         // `--reflector-member-link-id` was not given; persists for the whole
         // session so later replies are checked for self-consistency.
         let latched_reflector_msid: Option<u16> = None;
-        // Allow the maximum UDP payload so padded replies are not truncated.
-        // Allocate once per run.
-        let recv_buf = vec![0u8; MAX_UDP_PAYLOAD];
+        // Multiplexed runs receive owned datagrams from a single reader.
+        let recv_buf = if inbox.is_none() {
+            vec![0; MAX_UDP_PAYLOAD]
+        } else {
+            Vec::new()
+        };
         let timeout = Duration::from_secs(conf.timeout as u64);
 
         let reflected_control_requested =
@@ -293,15 +347,16 @@ impl SenderRun {
             conf: Arc::clone(&shared_conf),
             label: None,
             socket,
+            inbox,
             #[cfg(target_os = "linux")]
-            remote_addr,
+            remote_addr: conf.remote_socket_addr(),
             consecutive_send_errors: 0,
             use_auth,
             use_tlvs,
             send_mode,
             kernel_rx_enabled,
             #[cfg(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos")))]
-            kernel_ts: sender_kernel_ts,
+            kernel_ts: transport.kernel_ts,
             #[cfg(all(feature = "hwtstamp", target_os = "linux"))]
             tx_counter: sender_tx_counter,
             #[cfg(all(feature = "hwtstamp", target_os = "linux"))]
@@ -512,6 +567,7 @@ impl SenderRun {
         output: &crate::stats::StatsOutput,
     ) -> Result<bool, crate::StartupError> {
         enum Event {
+            Routed(Option<multiplex::Reply>),
             Datagram(std::io::Result<(usize, Option<u64>, Option<u8>)>),
             MonitorDue,
             AccessReportDue,
@@ -564,14 +620,19 @@ impl SenderRun {
             // Unbiased: under a steady stream of replies a biased select
             // would starve the send deadline.
             let event = tokio::select! {
-                result = recv_packet(
-                    &self.socket,
-                    &mut self.recv_buf,
-                    &mut self.cmsg_buf,
-                    self.kernel_rx_enabled,
-                    self.conf.cos,
-                    self.conf.clock_source,
-                ), if receive_enabled => Event::Datagram(result),
+                event = async {
+                    match &mut self.inbox {
+                        Some(rx) => Event::Routed(rx.recv().await),
+                        None => Event::Datagram(recv_packet(
+                            &self.socket,
+                            &mut self.recv_buf,
+                            &mut self.cmsg_buf,
+                            self.kernel_rx_enabled,
+                            self.conf.cos,
+                            self.conf.clock_source,
+                        ).await),
+                    }
+                }, if receive_enabled => event,
                 _ = async {
                     match monitor_due {
                         Some(at) => tokio::time::sleep_until(at.into()).await,
@@ -602,6 +663,15 @@ impl SenderRun {
                 _ = self.shutdown.cancelled() => Event::Shutdown,
             };
             match event {
+                Event::Routed(None) => {
+                    return Err(crate::StartupError::config(
+                        "micro-session reader stopped before sender completion",
+                    ))
+                }
+                Event::Routed(Some(reply)) => {
+                    self.recv_buf = reply.data;
+                    self.on_reply_at(output, self.recv_buf.len(), reply.arrival);
+                }
                 Event::Datagram(Ok((len, kernel_t4, reply_ecn))) => {
                     // Apply kernel TX timestamps first so a corrected T1 is
                     // in place before one-way delay is computed.
@@ -998,7 +1068,16 @@ impl SenderRun {
         kernel_t4: Option<u64>,
         reply_ecn: Option<u8>,
     ) {
-        let conf = Arc::clone(&self.conf);
+        self.on_reply_at(
+            output,
+            len,
+            Arrival::new(self.conf.clock_source, kernel_t4, reply_ecn),
+        );
+    }
+
+    fn on_reply_at(&mut self, output: &crate::stats::StatsOutput, len: usize, arrival: Arrival) {
+        let conf = &self.conf;
+        let previous_peer = self.latched_reflector_msid;
         let mut ctx = SenderRecvContext {
             local_error_estimate: Some(self.error_estimate),
             measurements: Some(&mut self.measurements),
@@ -1023,15 +1102,31 @@ impl SenderRun {
             zero_ssid_seen: &mut self.zero_ssid_seen,
             observers: &self.observers,
         };
-        process_response(
+        process_response_at(
             &self.recv_buf[..len],
             self.use_auth,
             self.use_tlvs,
             conf.clock_source,
-            kernel_t4,
-            reply_ecn,
+            arrival,
             &mut ctx,
         );
+        // Commit learning only after normal admission. Keep both copies
+        // consistent so route MTU changes cannot restore the unknown ID.
+        if let (None, Some(peer), Some(id)) = (
+            previous_peer,
+            self.latched_reflector_msid,
+            conf.micro_session_id,
+        ) {
+            for tlv in self
+                .extra_tlvs
+                .iter_mut()
+                .chain(self.probe_template.iter_mut().flatten())
+            {
+                if tlv.tlv_type == TlvType::MicroSessionId {
+                    *tlv = micro_session_request_tlv(id, Some(peer));
+                }
+            }
+        }
     }
 
     /// Counts probes whose reply timeout has passed as lost. The queue is in

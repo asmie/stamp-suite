@@ -19,6 +19,7 @@ pub(crate) use access_report::*;
 use congestion::*;
 pub use observer::{SenderObserver, SenderObservers};
 pub use packet::*;
+pub use run::run_micro_sessions;
 use socket::*;
 use validate::*;
 
@@ -222,6 +223,13 @@ pub async fn run_senders_with_key_updates(
         }
         runs.push(run);
     }
+    run_group(runs, output).await
+}
+
+async fn run_group(
+    runs: Vec<run::SenderRun>,
+    output: &crate::stats::StatsOutput,
+) -> Result<Vec<StatsSnapshot>, crate::StartupError> {
     let mut tasks = tokio::task::JoinSet::new();
     for (index, run) in runs.into_iter().enumerate() {
         let output = output.clone();
@@ -328,6 +336,23 @@ pub fn fuzz_reply(
     );
 }
 
+/// Capture both clocks at socket read time, before any dispatch or queueing.
+struct Arrival {
+    at: Instant,
+    t4: u64,
+    ecn: Option<u8>,
+}
+
+impl Arrival {
+    fn new(clock: ClockFormat, kernel_t4: Option<u64>, ecn: Option<u8>) -> Self {
+        Self {
+            at: Instant::now(),
+            t4: kernel_t4.unwrap_or_else(|| generate_timestamp(clock)),
+            ecn,
+        }
+    }
+}
+
 fn process_response(
     data: &[u8],
     use_auth: bool,
@@ -338,6 +363,24 @@ fn process_response(
     // draft-ietf-bpm-stamp-cos-ecn-00 §3.4), from `recv_packet`'s
     // `extract_reply_ecn_from_cmsgs`. `None` when not requested/available.
     reply_ecn: Option<u8>,
+    ctx: &mut SenderRecvContext,
+) {
+    process_response_at(
+        data,
+        use_auth,
+        use_tlvs,
+        clock_source,
+        Arrival::new(clock_source, kernel_t4, reply_ecn),
+        ctx,
+    );
+}
+
+fn process_response_at(
+    data: &[u8],
+    use_auth: bool,
+    use_tlvs: bool,
+    clock_source: ClockFormat,
+    arrival: Arrival,
     ctx: &mut SenderRecvContext,
 ) {
     let want_msid = ctx.expected_sender_msid.is_some()
@@ -351,11 +394,11 @@ fn process_response(
     let use_tlvs = use_tlvs || want_msid || data.len() > base_size;
     // Learning is committed only when the entire reply is accepted for a pending probe.
     let mut next_reflector_msid = *ctx.latched_reflector_msid;
-    let recv_time = Instant::now();
-    // T4: prefer the kernel receive timestamp (taken at packet arrival);
-    // otherwise the sender's wall-clock timestamp, captured as early as
-    // possible (before parsing) for the reverse one-way-delay computation.
-    let sender_recv_ts = kernel_t4.unwrap_or_else(|| generate_timestamp(clock_source));
+    let Arrival {
+        at: recv_time,
+        t4: sender_recv_ts,
+        ecn: reply_ecn,
+    } = arrival;
 
     // The echoed sequence selects one verification key, never a set of
     // alternatives. The full wire T1 and session checks still gate admission.

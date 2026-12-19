@@ -230,6 +230,7 @@ pub(super) async fn open_socket(
 pub(super) fn kernel_timestamping(
     conf: &Configuration,
     socket: &UdpSocket,
+    tx: bool,
 ) -> crate::hwtstamp::EnabledTimestamping {
     // Kernel timestamping (feature "hwtstamp"): kernel RX timestamps give a
     // precise T4; TX timestamps from the error queue retroactively correct
@@ -258,7 +259,7 @@ pub(super) fn kernel_timestamping(
             #[cfg(not(target_os = "linux"))]
             let want_hw = false;
             let enabled =
-                hwtstamp::enable_socket_timestamping(socket.as_raw_fd(), true, true, want_hw);
+                hwtstamp::enable_socket_timestamping(socket.as_raw_fd(), true, tx, want_hw);
             log::info!(
                 "sender kernel timestamping: rx_kernel={} rx_hw={} tx_kernel={} tx_hw={}",
                 enabled.rx_kernel,

@@ -705,3 +705,40 @@ async fn type12_growth_requires_distinct_signed_copies_and_restarts_after_c_or_c
     assert_eq!(summary.duplicate_replies, 1);
     assert_eq!(summary.requested_replies, 12);
 }
+
+#[tokio::test]
+async fn learned_peer_is_carried_by_subsequent_signed_probes_after_mtu_refit() {
+    for auth in [false, true] {
+        let (mut sender, peer) =
+            open_profile("127.0.0.1", auth, 2, ClockFormat::NTP, 2, true).await;
+        #[cfg(target_os = "linux")]
+        assert!(sender.probe_template.is_some());
+        let base = if auth {
+            AUTH_BASE_SIZE
+        } else {
+            UNAUTH_BASE_SIZE
+        };
+        let request_id = |wire: &[u8]| {
+            let tlvs = TlvList::parse(&wire[base..]).unwrap();
+            let id = tlvs
+                .non_hmac_tlvs()
+                .iter()
+                .find(|raw| raw.tlv_type == TlvType::MicroSessionId)
+                .unwrap();
+            MicroSessionIdTlv::from_raw(id).unwrap()
+        };
+        let first = probe(&mut sender, &peer).await;
+        assert_eq!(request_id(&first), MicroSessionIdTlv::new(7, 0));
+        receive(&mut sender, &reflected(&first, auth, 1));
+        let next = probe(&mut sender, &peer).await;
+        assert_eq!(request_id(&next), MicroSessionIdTlv::new(7, 9));
+        // BER places the extra padding after the signature.
+        let mut span = crate::tlv::TlvSpan::at(&next, base).unwrap();
+        while span.tlv_type != TlvType::Hmac {
+            span = crate::tlv::TlvSpan::at(&next, span.end()).unwrap();
+        }
+        let mut covered = next[..4].to_vec();
+        covered.extend_from_slice(&next[base..span.start]);
+        assert_eq!(sign(&covered), &next[span.value()]);
+    }
+}
