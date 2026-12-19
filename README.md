@@ -86,8 +86,9 @@ Error Estimate multiplier or an invalid PTP nanoseconds value; see
 - Open and authenticated (HMAC) modes, stateless and stateful reflection, and
   RFC 8972 TLVs.
 - RFC 9503 return-path control, numeric RFC 9534 Micro-session IDs, and
-  RFC 10052 reflected test packet control. Physical LAG member association
-  and steering remain open. Linux reflectors can use
+  RFC 10052 reflected test packet control. Linux can
+  [check a bond inventory](doc/usage.md#checking-a-linux-bond-inventory).
+  Measurement traffic still lacks member steering. Linux reflectors can use
   [provisioned SR-MPLS routes](doc/usage.md#sr-mpls-return-paths).
 - Three IETF drafts: reflected IP headers (draft-ietf-ippm-stamp-ext-hdr-26,
   [Types 13/14](doc/conformance/README.md#header-reflection-codepoints)),

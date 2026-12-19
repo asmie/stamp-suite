@@ -370,6 +370,46 @@ These options do not bind IDs to interfaces, steer packets over a specific LAG
 member or identify the physical ingress member. Per-member LAG measurement is
 not supported. See the [RFC 9534 scope and gaps](conformance/rfc9534.md).
 
+### Checking a Linux bond inventory
+
+Run `stamp-suite --check-lag-members members.toml` on each endpoint in
+the network namespace that owns its bond. The command checks the local
+mapping, prints one line per member and exits. It opens no measurement
+sockets. An error in any session gives a nonzero exit with no success rows.
+
+This is a separate inventory file. The example uses two sessions that share
+an IPv4 address and port pair.
+
+```toml
+bond = "bond0"
+
+[[session]]
+key = "7,192.0.2.1:49152,192.0.2.2:862"
+members = [
+  { id = 11, interface = "enp1s0" },
+  { id = 42, interface = "enp2s0" },
+]
+
+[[session]]
+key = "8,192.0.2.1:49152,192.0.2.2:862"
+members = [{ id = 11, interface = "enp2s0" }]
+```
+
+- Write the key as `SSID,SENDER_IP:PORT,REFLECTOR_IP:PORT` on both hosts.
+  Use concrete addresses of the same family, nonzero ports and brackets for
+  IPv6. Omit the sender micro-session ID from the key.
+- Assign IDs from 1 through 65535. Each ID and interface must occur once
+  at most in a session. Different sessions can reuse them. The other host
+  supplies its own bond name, member interfaces and local IDs.
+- The check requires an operational Linux `balance-xor` bond with the
+  `layer3+4` transmit hash and active members with carrier. It reads kernel
+  state without changing the links or installing traffic control rules.
+
+A successful check describes the current interfaces. It does not validate
+address ownership, routing, physical cabling or steering rules. Interface
+indexes can be reused. The sender and reflector still use the numeric options
+above during measurements. See [bond inventory and link changes](testing-netns.md#bond-inventory-and-link-changes).
+
 ### TLV-driven sender features
 
 **Probe identity.** The sender first matches the echoed sequence number and

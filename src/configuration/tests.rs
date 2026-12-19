@@ -1262,6 +1262,21 @@ fn test_print_config_schema_flag_parses() {
 }
 
 #[test]
+fn check_lag_members_is_a_standalone_linux_command() {
+    let conf = Configuration::parse_from(["test", "--check-lag-members", "inventory.toml"]);
+    assert_eq!(conf.validate().is_ok(), cfg!(target_os = "linux"));
+    for arg in ["--is-reflector", "--print-config-schema", "--ber"] {
+        assert!(Configuration::try_parse_from([
+            "test",
+            "--check-lag-members",
+            "inventory.toml",
+            arg
+        ])
+        .is_err());
+    }
+}
+
+#[test]
 fn test_print_config_schema_default_false() {
     let args = vec!["test"];
     let conf = Configuration::parse_from(args);
@@ -3145,6 +3160,7 @@ fn every_cli_option_has_a_config_file_key() {
         "hmac_key",
         "config",
         "print_config_schema",
+        "check_lag_members",
         "verbose",
         "help",
         "version",

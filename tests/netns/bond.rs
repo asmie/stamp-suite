@@ -11,6 +11,8 @@ use std::{
     time::Duration,
 };
 
+mod inventory;
+
 const BOND: &str = "lag0";
 const SENDER: [&str; 2] = ["tx0", "tx1"];
 const REFLECTOR: [&str; 2] = ["rx0", "rx1"];

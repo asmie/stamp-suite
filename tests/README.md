@@ -120,6 +120,7 @@ Shared helpers and data:
 | `common/hops.rs` | Independent reception of IPv4 TTL and IPv6 Hop Limit metadata on Linux and macOS. |
 | `netns/mod.rs` | Namespace fixture for `netns_conformance.rs`: namespaces, veth links, tcpdump capture and pcap parsing. |
 | `netns/bond.rs` | Linux transport experiment with synthetic STAMP traffic. Checks per-datagram selection and receive marks against four independent lower-interface captures. |
+| `netns/bond/inventory.rs` | Linux bond inventory preflight and session lookups under link loss, recovery, detachment and replacement with the same interface index. |
 | `netns/mpls.rs` | Two MPLS routers with captures of label imposition, each pop, final delivery and unmarked fallback. |
 | `netns/return_path.rs` | Two reflector links and a transit router for RFC 9503 source, interface, alternate destination, SRH, MTU and fallback captures. |
 | `ecn_path_test/evidence.rs` | Optional pcap and report output for `ecn_path_test.rs`, written when `STAMP_ECN_CAPTURE_DIR` is set. |
@@ -205,7 +206,7 @@ a corrupted checksum gets no reply.
 `netns_conformance.rs` needs `STAMP_NETNS_TESTS=1`, effective root (host root
 or mapped root in a user namespace), `ip`, `tcpdump` and `ethtool`. Scenario 3d
 needs Linux MPLS support. Scenario 4b requires `STAMP_NETNS_PNET_BIN`, which
-also runs scenario 3d with pnet. Scenario 9 requires `tc`, Linux bonding and
+also runs scenario 3d with pnet. Scenarios 9 and 10 use `tc`, Linux bonding and
 support for sending and receiving packet marks. Commands, prerequisites and what each
 scenario proves are in [testing-netns.md](../doc/testing-netns.md).
 
@@ -335,7 +336,7 @@ number of ignored tests per target:
 | --- | --- |
 | pnet only (`ttl-pnet`) | `pnet_loopback_test` (3), `pnet_endpoint_test` (5), `pnet_nested_headers_test` (1), `header_request_wire_test` (1), `header_reflection_wire_test` (1), `sender_zero_checksum_test` (1) |
 | default | `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1) |
-| all-features (nix) | `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (1), `header_reflection_wire_test` (1), `netns_conformance` (14), `route_mtu_test` (2) |
+| all-features (nix) | `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (1), `header_reflection_wire_test` (1), `netns_conformance` (15), `route_mtu_test` (2) |
 
 The script rejects an executable whose ignored-test count is wrong or zero, so
 a build with the wrong backend cannot pass with an empty suite.

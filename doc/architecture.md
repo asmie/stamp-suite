@@ -737,9 +737,24 @@ the learned ID unchanged.
 The reflector validates the sender ID and fills in its own ID from
 `--reflector-member-link-id`. Without that option it sends Reflector ID 0 and
 logs a warning, and the sender rejects the reply, naming the missing option.
-Neither endpoint maps
-these IDs to physical LAG members, selects egress members, or verifies ingress
-members. See [RFC 9534 gaps](conformance/rfc9534.md).
+Packet processing still uses numeric IDs. Egress steering and physical
+ingress validation remain [open](conformance/rfc9534.md).
+
+The Linux [inventory check](usage.md#checking-a-linux-bond-inventory) uses
+`lag::Inventory`. Each base session has two indexes, from local ID to
+interface index and back. Sessions share the verified state of each link.
+A sender micro-session ID in a packet key cannot change which inventory
+applies. The endpoint pair and SSID select the base session.
+
+`lag::linux::Links` subscribes to link notifications before resolving names.
+It uses a separate route netlink socket for queries. Each lookup drains
+pending notifications without blocking. When nothing changed, lookup
+reuses the existing buffers and maps. Repeated changes to one device
+require only one fresh query after the queue drains. Link loss suspends
+lookups until recovery. Deletion, renaming or detachment invalidates the
+binding even if the same name and index reappear. A lost event stream
+invalidates the entire inventory. A link can change after a lookup, so
+future transmit and receive paths must still enforce the selected member.
 
 ### Reflected Test Packet Control TLV (RFC 10052)
 

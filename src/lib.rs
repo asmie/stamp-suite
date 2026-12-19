@@ -55,6 +55,9 @@ pub mod error_estimate;
 /// and `doc/architecture.md` for platform support and PHC requirements.
 #[doc(hidden)]
 pub mod hwtstamp;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub mod lag;
 #[doc(hidden)]
 pub mod log_throttle;
 /// STAMP packet structures and serialization.

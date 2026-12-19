@@ -23,12 +23,12 @@ privileges. Build the pnet reflector first (see
 
 ```sh
 cargo test --locked --test netns_conformance --no-run --message-format=json > /tmp/netns-artifacts.json
-python3 scripts/run_privileged_test.py /tmp/netns-artifacts.json netns_conformance 14 \
+python3 scripts/run_privileged_test.py /tmp/netns-artifacts.json netns_conformance 15 \
   sudo env STAMP_NETNS_TESTS=1 STAMP_NETNS_PNET_BIN="$PWD/target/pnet/debug/stamp-suite"
 ```
 
 `scripts/run_privileged_test.py` picks exactly one test executable from the
-Cargo JSON and checks that it lists the expected number of ignored tests (14
+Cargo JSON and checks that it lists the expected number of ignored tests (15
 here). It sets `STAMP_REQUIRE_PRIVILEGED=1` after the prefix command and runs
 the tests serially with their output shown. The count check stops a build with
 the wrong features from passing with an empty suite. Effective root can be
@@ -84,7 +84,7 @@ Extra prerequisites per scenario:
 | 3 and 3b, SRv6 return path | `net.ipv6.conf.all.seg6_enabled` not 0 (kernel SRv6 support) |
 | 3d, SR-MPLS return path | Linux MPLS routing and IP encapsulation. Load `mpls_router` and `mpls_iptunnel` on the host before entering a user namespace. |
 | 4b, pnet header capture | `STAMP_NETNS_PNET_BIN` set to a reflector built with `ttl-pnet` |
-| 9, bond members | `tc` (iproute2), Linux bonding, `sch_ingress`, `cls_fw`, `cls_matchall`, `act_mirred`, `act_skbedit`, per-message `SO_MARK` and `SO_RCVMARK` |
+| 9 and 10, bond members | `tc` (iproute2), Linux bonding, `sch_ingress`, `cls_fw`, `cls_matchall`, `act_mirred`, `act_skbedit`, per-message `SO_MARK` and `SO_RCVMARK` |
 
 Set `STAMP_NETNS_CAPTURE_DIR` to a directory to keep each completed pcap (see
 [Retaining successful SRv6 evidence](#retaining-successful-srv6-evidence)).
@@ -107,6 +107,7 @@ Set `STAMP_NETNS_CAPTURE_DIR` to a directory to keep each completed pcap (see
 | 7 | `scenario_7_ber_onwire` | draft-ietf-bpm-stamp-ber-02 §5: the bit pattern (0xFF00FF00) fills the Extra Padding TLV on the wire, and the reflector's Bit Error Count is 0 on a clean link. |
 | 8 | `scenario_8_ttl_egress_marking` | draft-ietf-ippm-stamp-ext-hdr-26 §3.1: outgoing test packets carry IP TTL 255. |
 | 9 | `scenario_9_bond_member_control` | [Bond member experiment](#bond-member-experiment) with independent selection and ingress checks on each end of two virtual links. |
+| 10 | `scenario_10_lag_member_inventory` | [Member inventory](#bond-inventory-and-link-changes) on both endpoints. Check session isolation, link recovery and stale identity rejection. |
 
 ### Reading the routed captures
 
@@ -214,6 +215,27 @@ Keep 802.3ad, other modes and physical drivers outside the tested profile.
 These rules live only in disposable namespaces. Production use still needs
 verified member identity, link-state checks, protection against missing
 rules and a mark allocation that cannot collide with SR-MPLS routing.
+
+### Bond inventory and link changes
+
+Scenario 10 reuses the two namespaces and links from scenario 9. It checks
+the [inventory command](usage.md#checking-a-linux-bond-inventory) on each
+endpoint and keeps the library mappings open across topology changes. Use
+`netns::bond::inventory::scenario_10_lag_member_inventory` as the exact
+test name in the [preceding command](#bond-member-experiment).
+
+The same local ID resolves to different devices under two SSIDs on one
+UDP tuple. A reflector lookup uses the observed interface even when a
+packet key contains the peer's ID. Taking a sender member down makes the
+corresponding reflector member lose carrier. The unaffected link remains
+usable and both affected mappings recover when the original link returns.
+
+The test then deletes the link and recreates it with the original name
+and sender interface index before either inventory is queried. Both old
+bindings must fail. Detaching and reattaching a member between lookups also
+invalidates its binding. A new inventory verifies the replacement afresh.
+This test records the result in the namespace log and generates no STAMP
+traffic. Scenario 9 supplies the separate packet captures.
 
 ## Building the pnet reflector for scenario 4b
 

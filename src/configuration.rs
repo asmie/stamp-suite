@@ -362,6 +362,12 @@ pub struct Configuration {
     /// TOML input to JSON first.
     #[clap(long, exclusive = true, hide_short_help = true)]
     pub print_config_schema: bool,
+
+    /// Check local RFC 9534 IDs against Linux bond members in a separate
+    /// TOML inventory, print the interface indexes and exit without sending.
+    #[clap(long, exclusive = true, value_name = "PATH", hide_short_help = true)]
+    pub check_lag_members: Option<PathBuf>,
+
     /// Session-Reflector address.
     ///
     /// Repeat the option or separate addresses with commas to measure several
@@ -1615,6 +1621,9 @@ impl Configuration {
     /// # Errors
     /// Returns the first invalid or conflicting setting found.
     pub fn validate(&self) -> Result<(), ConfigurationError> {
+        if self.check_lag_members.is_some() && !cfg!(target_os = "linux") {
+            return Err(invalid("--check-lag-members requires Linux"));
+        }
         self.validate_features()?;
         self.validate_zero_udp_checksum()?;
         self.validate_sender_run()?;

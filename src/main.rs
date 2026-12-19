@@ -64,6 +64,22 @@ async fn main() {
         return;
     }
 
+    #[cfg(target_os = "linux")]
+    if let Some(path) = conf.check_lag_members.as_ref() {
+        let result = std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| stamp_suite::lag::Inventory::bind(&text))
+            .and_then(|mut inventory| inventory.report());
+        match result {
+            Ok(report) => println!("{report}"),
+            Err(e) => {
+                eprintln!("{}: {e}", path.display());
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     init_logging(conf.log_format, conf.verbose);
     for warning in load_warnings {
         log::warn!("{warning}");

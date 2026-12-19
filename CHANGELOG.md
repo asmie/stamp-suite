@@ -25,6 +25,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Added
 
+- On Linux, `--check-lag-members PATH` checks [per-session member IDs](doc/usage.md#checking-a-linux-bond-inventory)
+  against the current bond and reports local interface indexes without
+  starting a measurement.
 - Linux reflectors can use [SR-MPLS return paths](doc/usage.md#sr-mpls-return-paths)
   for IPv4 and IPv6. Each `--sr-mpls-route` authorizes one destination and
   stack on a preconfigured route. Forwarding is off by default.
