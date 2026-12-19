@@ -767,6 +767,24 @@ option changes and sends, and caches sticky settings that succeeded separately
 for each address family. Rate limiting or a send failure can stop the rest of
 a burst.
 
+The first successful dispatch anchors the burst to a monotonic clock.
+`next_deadline` advances the previous target by one interval. The next
+dispatch must also respect the greater of the configured minimum interval
+and the payload transmission time at the configured maximum byte rate,
+rounded up to a whole nanosecond. A delay of a full interval or more starts
+a new timeline at the actual dispatch. Each successful attempt keeps its
+own time sample from immediately before calling the datagram sender.
+Retries, signing and queue bookkeeping cannot move the anchor to a failed
+attempt. Equal deadlines retain enqueue order.
+
+The Linux nix backend lazily opens a nonblocking monotonic timerfd and shares
+it across all sessions on the socket. An earlier deadline replaces the
+alarm. Unrelated socket readiness leaves it armed. The receive loop checks
+the queue between datagrams. If the timer fails, the reflector uses the
+Tokio timer, as on other nix platforms. The pnet worker waits for either a
+handoff or the earliest deadline. Both backends keep queued work cancellable
+until dispatch.
+
 An attempt that needs no trimming reuses the current copy's buffer. Shaping
 uses a separate buffer, so a retry over another route can send the full reply
 without inheriting a clamp's C flag or padding. Every attempt refreshes T3 and

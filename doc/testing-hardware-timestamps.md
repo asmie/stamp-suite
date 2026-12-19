@@ -81,3 +81,64 @@ for how stamp-suite uses them.
    methods, sample counts, failures and fallbacks, the synchronization
    evidence, and the raw artifacts with their hashes.
 
+## Measuring Type 12 pacing
+
+Use the testbed, capture and cleanup procedure above. Use one Linux nix
+reflector socket per log, one fixed egress NIC and one continuous PHC clock.
+Build with `hwtstamp`. For step 4, run the reflector with the dedicated
+pacing log enabled and allow a bounded authenticated burst.
+
+```sh
+sudo env RUST_LOG=info,stamp_suite::pacing=debug ./target/release/stamp-suite \
+  --is-reflector --local-addr 192.0.2.2 --local-port 20862 \
+  --auth-mode A --hmac-key-file /tmp/stamp-test.key --verify-tlv-hmac \
+  --reflected-control-max-count 8 --hwtstamp on --log-format json \
+  > reflector.stdout 2> pacing.jsonl
+```
+
+On the sender use the same addresses, ports, SSID and authentication as in
+step 4. Add `--reflected-control-count 8 --reflected-control-length 256`
+and `--reflected-control-interval-ns 2000000`. Use a probe delay long
+enough for the round trip and all copies. The sender grows from one copy
+after clean feedback. Only admitted multi-copy bursts produce pacing
+records. Allow the last TX reports to arrive before stopping the reflector.
+
+```sh
+python3 scripts/type12_pacing.py pacing.jsonl --source hardware
+python3 scripts/type12_pacing.py software-control.jsonl --source software
+```
+
+For the second command repeat the run with `--hwtstamp auto` and save
+stderr to `software-control.jsonl`. Logging can perturb timing. Record
+the load and compare the external capture with tracing on and off.
+
+Each send records the socket OPT_ID, first copy's OPT_ID, zero-based
+ordinal, count and interval. A timestamp record carries the actual
+software or raw hardware source, seconds and nanoseconds. Keep each log
+shorter than one OPT_ID wrap. The analyzer rejects reused IDs, duplicate
+reports for the selected clock and regressing adjacent timestamps.
+Missing timestamps never borrow the other clock or bridge a gap. A report
+with missing gaps exits with status 1. Invalid or empty input exits with 2.
+Check the capture separately for entire requests with no send record.
+
+Gap error is the time between adjacent copies minus the requested interval.
+Phase error is elapsed time from copy zero minus ordinal times interval,
+including any restart after a stall. The report gives signed nearest-rank
+percentiles in nanoseconds. A whole-interval miss means a gap at least
+twice the requested interval. The summary counts bursts by requested
+interval and pools the signed errors. Use a separate log for each target
+interval when comparing percentiles across test conditions.
+
+### Linux transmit scheduling evaluation
+
+Linux [ETF](https://man7.org/linux/man-pages/man8/tc-etf.8.html) can queue
+datagrams with `SO_TXTIME` and `SCM_TXTIME`. An isolated loopback trial
+with `CLOCK_TAI`, a 200 µs delta and ten 20 ms targets delivered all ten
+packets. Software receive gap errors ranged from −29,439 to +39,235 ns.
+The trial used no NIC offload and measured a standalone UDP socket.
+
+The reflector keeps deadlines in userspace. Submitting future copies to ETF
+would move the final route, session and cancellation checks ahead of their
+deadlines. ETF can also discard expired submissions after the send call
+succeeds. Accounting for these drops and validating NIC launch-time offload
+remain prerequisites for using ETF in the reflector.

@@ -2,6 +2,9 @@
 //!
 //! Preferred on Linux systems. No special privileges required for regular UDP sockets.
 
+#[cfg(target_os = "linux")]
+mod deadline;
+
 use std::{
     io::IoSliceMut,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -25,6 +28,13 @@ use super::{
     transmit::{DatagramSender, ReplyQueue, ShutdownDrain},
     ReceiverSharedState,
 };
+
+#[cfg(all(feature = "hwtstamp", target_os = "linux"))]
+struct TxCorrelation {
+    session: std::sync::Weak<crate::session::Session>,
+    sequence: u32,
+    trace: bool,
+}
 
 /// Datagrams handled per readiness wakeup.
 const RECV_BATCH: usize = 32;
@@ -361,6 +371,8 @@ pub async fn run_receiver_with_socket(
 
     // One loop owns every send and its OPT_ID assignment, including burst copies.
     let mut replies = ReplyQueue::default();
+    #[cfg(target_os = "linux")]
+    let mut timer = deadline::DeadlineTimer::default();
     let budget = Arc::clone(&core.budget);
     let grace = Duration::from_millis(u64::from(conf.reflector_shutdown_grace_ms));
     let mut drain = ShutdownDrain::default();
@@ -368,10 +380,7 @@ pub async fn run_receiver_with_socket(
     #[cfg(all(feature = "hwtstamp", target_os = "linux"))]
     let mut tx_counter = 0u32;
     #[cfg(all(feature = "hwtstamp", target_os = "linux"))]
-    let mut tx_id_map: std::collections::HashMap<
-        u32,
-        (std::sync::Weak<crate::session::Session>, u32),
-    > = std::collections::HashMap::new();
+    let mut tx_id_map = std::collections::HashMap::<u32, TxCorrelation>::new();
     #[cfg(all(feature = "hwtstamp", target_os = "linux"))]
     let mut errqueue_suspect = false;
 
@@ -395,6 +404,8 @@ pub async fn run_receiver_with_socket(
         ($queued:expr) => {{
             let mut queued = $queued;
             let transmission = &mut queued.transmission;
+            #[cfg(all(feature = "hwtstamp", target_os = "linux"))]
+            let before = transmission.remaining;
             let sent = transmission.send_next_with_mtu(
                 &counters,
                 &shared.rate_limiter,
@@ -407,7 +418,11 @@ pub async fn run_receiver_with_socket(
             if let (Some(sequence), true) = (sent, kernel_ts.tx_kernel) {
                 tx_id_map.insert(
                     tx_counter,
-                    (Arc::downgrade(&transmission.session), sequence),
+                    TxCorrelation {
+                        session: Arc::downgrade(&transmission.session),
+                        sequence,
+                        trace: transmission.trace_paced_send(tx_counter, before),
+                    },
                 );
                 tx_counter = tx_counter.wrapping_add(1);
             }
@@ -435,24 +450,32 @@ pub async fn run_receiver_with_socket(
         // leftover error-queue messages.
         if kernel_ts.tx_kernel && (!tx_id_map.is_empty() || errqueue_suspect) {
             errqueue_suspect = false;
-            for report in
-                crate::hwtstamp::drain_tx_timestamps(tokio_socket.as_raw_fd(), conf.clock_source)
-            {
-                if let Some((session, seq)) = tx_id_map.get(&report.opt_id).cloned() {
-                    let updated = session.upgrade().is_some_and(|session| {
+            crate::hwtstamp::visit_tx_timestamps(
+                tokio_socket.as_raw_fd(),
+                conf.clock_source,
+                |report, raw| {
+                    let Some(entry) = tx_id_map.get(&report.opt_id) else {
+                        return;
+                    };
+                    if entry.trace {
+                        tracing::debug!(target: "stamp_suite::pacing",
+                            id = report.opt_id, hardware = raw.hardware,
+                            secs = raw.secs, nanos = raw.nanos, "type12_stamp");
+                    }
+                    let updated = entry.session.upgrade().is_some_and(|session| {
                         session.correct_reflection_timestamp_with_method(
-                            seq,
+                            entry.sequence,
                             report.timestamp,
                             report.method(),
                         )
                     });
-                    // Software and hardware reports can arrive separately. Keep
-                    // correlation after software while a hardware report is pending.
-                    if report.hardware || !kernel_ts.tx_hw || !updated {
+                    // A later hardware report still measures this copy even
+                    // when a subsequent send has replaced its Follow-Up record.
+                    if report.hardware || !kernel_ts.tx_hw || !(updated || entry.trace) {
                         tx_id_map.remove(&report.opt_id);
                     }
-                }
-            }
+                },
+            );
             if tx_id_map.len() > 4096 {
                 // Defensive: timestamps stopped arriving (e.g. qdisc drops);
                 // don't let the correlation map grow unbounded.
@@ -466,6 +489,9 @@ pub async fn run_receiver_with_socket(
         tokio::select! {
             _ = async {
                 if let Some(deadline) = replies.deadline() {
+                    #[cfg(target_os = "linux")]
+                    timer.wait_until(deadline).await;
+                    #[cfg(not(target_os = "linux"))]
                     tokio::time::sleep_until(deadline.into()).await;
                 } else {
                     std::future::pending::<()>().await;
@@ -500,6 +526,15 @@ pub async fn run_receiver_with_socket(
         // Drain a bounded batch per wakeup; the bound keeps timers, shutdown
         // and queued burst copies serviced under sustained load.
         for received in 0..RECV_BATCH {
+            // Complete at least one receive on this turn, but don't spend
+            // the rest of the batch processing past a burst deadline.
+            if received > 0
+                && replies
+                    .deadline()
+                    .is_some_and(|at| at <= std::time::Instant::now())
+            {
+                break;
+            }
             // Keep ancillary metadata while letting Tokio clear cached readiness
             // when recvmsg reaches EAGAIN. Calling the raw syscall alone leaves
             // readable() ready forever after the first datagram is consumed.

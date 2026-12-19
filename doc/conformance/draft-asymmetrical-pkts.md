@@ -39,7 +39,7 @@ trimmed with `...`.
 | asym-3-08 | "If the calculated length ... exceeds the MTU ..., the Session-Reflector MUST set the C flag ... and MUST transmit a single reflected packet of the length equal to MTU" | MUST | Reflector | Partial | `src/receiver/mtu.rs`, `src/receiver/transmit/shape.rs::fit_reply`; Linux, Windows and supported macOS IPv6 adapters; see [route MTU](#reply-size-and-route-mtu). Tests: `tests/netns_conformance.rs::scenario_6b_type12_limits`, `tests/route_mtu_test.rs`, `a1_reflected_control_length_request_exceeds_cap_sets_c_flag`, [namespace test](../testing-netns.md#reply-route-mtu-regression). |
 | asym-3-09 | "Otherwise, the Session-Reflector MUST set the C flag to 0 in each reflected test packet" [MTU context] | MUST | Reflector | Compliant | `src/receiver/mod.rs::apply_semantic_tlv_processing` sets C only on the non-conformant branch. Tests in `tests/tlv_flag_semantics.rs`: `a1_reflected_control_length_padding_within_cap`, `c_flag_clear_when_reflected_control_request_within_caps`. |
 | asym-3-10 | "The number of reflected test packets in the sequence MUST equal the value of the Number of the Reflected Packets field." | MUST | Reflector | Compliant | `Transmission::send_next` (`src/receiver/transmit.rs`) and `ReplyQueue::schedule_next` (`src/receiver/transmit/queue.rs`) send the first reply plus the admitted copies. Test: `tests/burst_transmission_test.rs`. A send failure ends a burst early. |
-| asym-3-11 | "the interval between the transmission of two consecutive reflected packets ... MUST be equal to the value in the Interval Between the Reflected Packets field" | MUST | Reflector | Partial | `src/receiver/transmit/queue.rs::ReplyQueue::schedule_next` schedules each copy one configured interval after the preceding successful send completes; OS scheduling and finalization can extend the wire gap. `tests/burst_transmission_test.rs` exercises burst dispatch, without proving nanosecond equality. See [Burst timing](#burst-timing). |
+| asym-3-11 | "the interval between the transmission of two consecutive reflected packets ... MUST be equal to the value in the Interval Between the Reflected Packets field" | MUST | Reflector | Partial | `src/receiver/transmit/queue.rs::next_deadline` advances absolute targets with a pacing floor and discards whole-slot backlog. `tests/netns_conformance.rs::scenario_6_type12_multi_reply` reports captured spacing errors. `tests/type12_policy_test.rs::concurrent_bursts_report_distinct_software_tx_timestamps` checks kernel timestamp correlation. See [Burst timing](#burst-timing). |
 | asym-3-12 | "a Session-Reflector that supports the Reflected Test Control TLV MUST enforce limits on both the data rate (bytes per second) and the total data volume (bytes) of the STAMP payload it generates ..." | MUST | Reflector | Compliant | `src/receiver/mod.rs::apply_semantic_tlv_processing`; see [Type 12 limits](#type-12-limits). Test: `reflected_control_rate_and_volume_limits_set_c`. Exact-boundary tests: `tests/tlv_flag_semantics.rs::reflected_control_rate_boundary_does_not_round_down_excess_traffic`, `tests/type12_policy_test.rs::exact_rate_volume_and_zero_count_decisions_reach_the_wire` cover equality and fractional excess without truncation. |
 | asym-3-13 | "If a test packet ... would generate traffic that exceeds either of these limits, the Session-Reflector MUST set the C flag to 1, and MUST transmit a single reflected packet" | MUST | Reflector | Compliant | `src/receiver/mod.rs::apply_semantic_tlv_processing` sends one padded reply with C. Tests: `reflected_control_rate_and_volume_limits_set_c`, `reflected_control_count_above_cap_collapses_to_single_reply`, `reflected_control_interval_below_floor_collapses_to_single_reply`, `reflected_control_duration_limit_sets_c`. Wire test: `tests/type12_policy_test.rs::exact_rate_volume_and_zero_count_decisions_reach_the_wire` checks one 500-byte C reply for fractional rate excess and volume excess, including final signatures. |
 | asym-3-14 | "Otherwise, the Session-Reflector MUST set the C flag to 0 in each reflected test packet." [rate/volume context] | MUST | Reflector | Compliant | Same branch as asym-3-09: one non-conformant flag covers the MTU and rate/volume triggers. Test: `tests/tlv_flag_semantics.rs::c_flag_clear_when_reflected_control_request_within_caps`. Wire test: `tests/type12_policy_test.rs::exact_rate_volume_and_zero_count_decisions_reach_the_wire` checks clear C at exact rate/volume equality in all six family/key profiles. |
@@ -175,12 +175,19 @@ Limits behind the Partial score of asym-3-08:
 
 ### Burst timing
 
-`ReplyQueue::schedule_next` (`src/receiver/transmit/queue.rs`) schedules each
-copy one interval after the previous successful send, on both backends; the
-pnet capture loop does not sleep between copies. OS scheduling and reply
-finalization can lengthen the gap on the wire. The interval is a software
-target, and neither the code nor the loopback tests show nanosecond equality
-on the wire, so asym-3-11 is Partial.
+Both backends use [absolute deadlines](../architecture.md) from the first
+successful dispatch. A late copy can shorten the next gap, subject to the
+administrative pacing limits. A full interval of lateness resets the
+schedule. The queue retains its reservation through the last copy.
+`tests/reply_queue_test.rs` covers saturation, recovery and shutdown.
+`burst_deadlines_preserve_phase_respect_limits_and_discard_backlog` checks
+late decisions against synthetic times.
+
+Scheduling, finalization and egress queues can change the measured spacing.
+The [TX measurement procedure](../testing-hardware-timestamps.md#measuring-type-12-pacing)
+reports hardware and software observations separately. A scheduling
+tolerance, a virtual-link capture or a software timestamp cannot establish
+nanosecond equality at a physical interface. Asym-3-11 remains Partial.
 
 ### Replay handling
 

@@ -855,8 +855,14 @@ request. Direct Measurement and Follow-Up fields describe the session at the
 time each copy is sent, and the counters advance after each successful send.
 Requests that arrive during a burst do not change its CoS, source address or
 return path. All copies are signed with the key selected when the request was
-accepted. Copy timing is best effort and can exceed the requested interval
-under load. Rate limiting or a send failure can end a burst early.
+accepted. Rate limiting or a send failure can end a burst early.
+
+The reflector schedules copies against absolute deadlines starting at the
+first successful dispatch. A small delay can shorten the next gap within
+the configured interval and byte-rate limits. After a whole interval of
+lateness the reflector restarts the schedule from that dispatch. Copy
+timing remains best effort. See [measuring Type 12 pacing](testing-hardware-timestamps.md#measuring-type-12-pacing)
+for TX gap distributions and missing timestamp reports.
 
 ### Reply size and route MTU
 

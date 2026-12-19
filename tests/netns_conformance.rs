@@ -694,6 +694,7 @@ fn scenario_6_type12_multi_reply() {
     let probes = requests(&pkts, port);
     assert_eq!(probes.len(), 4);
     assert_eq!(reps.len(), 10);
+    let mut errors = Vec::new();
     for (i, request) in probes.iter().enumerate() {
         let control = &request.payload[44..];
         assert_eq!(&control[..4], &[0x80, 12, 0, 12]);
@@ -710,28 +711,28 @@ fn scenario_6_type12_multi_reply() {
         assert!(copies
             .iter()
             .all(|r| r.payload.len() == usize::from(length).max(60)));
+        // Compare adjacent copies of this specific request in capture
+        // order. Gaps between requests are not pacing observations.
+        for pair in copies.windows(2) {
+            let actual = pair[1]
+                .ts_ns
+                .checked_sub(pair[0].ts_ns)
+                .expect("pcap clock regressed");
+            errors.push(actual as i128 - i128::from(gap));
+        }
     }
-    // Measure only the final burst, excluding the gap between probes.
-    let mut ts: Vec<u128> = reps
-        .iter()
-        .filter(|r| r.payload[24..28] == probes[3].payload[..4])
-        .map(|r| r.ts_ns)
-        .collect();
-    ts.sort_unstable();
-    let max_gap = ts.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
+    assert_eq!(errors.len(), 6);
+    // Keep the gross regression check on the final burst. The distribution
+    // reports every discrepancy, including those within this tolerance.
     assert!(
-        max_gap >= 15_000_000,
-        "inter-reply pacing {max_gap} ns is far below the requested 20 ms"
+        errors[3..].iter().any(|e| *e >= -5_000_000),
+        "all final burst gaps fell below 15 ms: {errors:?}"
     );
-
-    netns::emit_pass(
-        scen,
-        &format!(
-            "{} replies, max gap {:.1} ms, padded payloads",
-            reps.len(),
-            max_gap as f64 / 1e6
-        ),
-    );
+    let late = errors.iter().filter(|e| **e > 0).count();
+    let missed = errors.iter().filter(|e| **e >= 20_000_000).count();
+    netns::emit_pass(scen, &format!(
+        "10 replies, 20 ms target, veth capture gap errors (ns) {errors:?}, late={late}, whole-interval misses={missed}"
+    ));
 }
 
 /// RFC 10052 §3. Bypass sender backoff to exercise rejected bursts. Use

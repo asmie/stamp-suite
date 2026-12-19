@@ -370,12 +370,25 @@ pub fn drain_tx_timestamps(
     fd: std::os::fd::RawFd,
     cs: crate::configuration::ClockFormat,
 ) -> Vec<TxTimestampReport> {
+    let mut out = Vec::new();
+    visit_tx_timestamps(fd, cs, |report, _| out.push(report));
+    out
+}
+
+/// Process each correlated report without allocating a result vector.
+/// Keep the original seconds and nanoseconds for pacing measurements,
+/// independent of STAMP timestamp rounding, format and era.
+#[cfg(all(feature = "hwtstamp", target_os = "linux"))]
+pub(crate) fn visit_tx_timestamps(
+    fd: std::os::fd::RawFd,
+    cs: crate::configuration::ClockFormat,
+    mut visit: impl FnMut(TxTimestampReport, KernelTimestamp),
+) {
     use std::io::IoSliceMut;
 
     use ::nix::errno::Errno;
     use ::nix::sys::socket::{recvmsg, ControlMessageOwned, MsgFlags, SockaddrStorage};
 
-    let mut out = Vec::new();
     // Reused for every message in this drain.
     let mut cmsg_buf = vec![0u8; 512];
     loop {
@@ -419,14 +432,20 @@ pub fn drain_tx_timestamps(
             }
         }
         if let (Some((secs, nanos, hardware)), Some(opt_id)) = (stamp, opt_id) {
-            out.push(TxTimestampReport {
-                opt_id,
-                timestamp: crate::time::timestamp_from_parts(secs, nanos, cs),
-                hardware,
-            });
+            visit(
+                TxTimestampReport {
+                    opt_id,
+                    timestamp: crate::time::timestamp_from_parts(secs, nanos, cs),
+                    hardware,
+                },
+                KernelTimestamp {
+                    secs,
+                    nanos,
+                    hardware,
+                },
+            );
         }
     }
-    out
 }
 
 #[cfg(all(feature = "hwtstamp", target_os = "linux"))]

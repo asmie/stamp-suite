@@ -234,17 +234,23 @@ impl ReflectorCore {
             settings.drop_replayed,
         )
         .map(|(response, session, signing_key)| {
-            reservation.attach(Transmission::new(
-                response,
-                session,
-                packet.src,
-                settings.clock_source,
-                settings.use_auth,
-                settings.stateful_reflector,
-                signing_key,
-                packet.dscp,
-                settings.srv6,
-            ))
+            reservation.attach(
+                Transmission::new(
+                    response,
+                    session,
+                    packet.src,
+                    settings.clock_source,
+                    settings.use_auth,
+                    settings.stateful_reflector,
+                    signing_key,
+                    packet.dscp,
+                    settings.srv6,
+                )
+                .with_pacing_limits(
+                    ctx.reflected_control_min_interval_ns,
+                    ctx.reflected_control_max_rate,
+                ),
+            )
         });
         if transmission.is_none() {
             self.counters.record_drop("processing_rejected");

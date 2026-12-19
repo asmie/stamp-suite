@@ -127,6 +127,24 @@ impl Ord for Pending {
     }
 }
 
+/// Advance from the previous target, independent of send completion or
+/// queue housekeeping. After missing a whole slot, restart at dispatch
+/// rather than sending several overdue copies back to back.
+pub(super) fn next_deadline(
+    previous: Option<Instant>,
+    dispatch: Instant,
+    interval_ns: u32,
+    min_gap_ns: u32,
+) -> Instant {
+    let interval = Duration::from_nanos(u64::from(interval_ns));
+    let target = previous.unwrap_or(dispatch) + interval;
+    if target <= dispatch {
+        dispatch + interval
+    } else {
+        target.max(dispatch + Duration::from_nanos(u64::from(min_gap_ns)))
+    }
+}
+
 #[derive(Default)]
 pub(in crate::receiver) struct ReplyQueue {
     pub(super) pending: BinaryHeap<Pending>,
@@ -146,12 +164,18 @@ impl ReplyQueue {
     }
     pub fn schedule_next(&mut self, transmission: QueuedTransmission) {
         if transmission.transmission.remaining > 0 {
-            let at = Instant::now() + transmission.transmission.interval;
+            let at = transmission
+                .transmission
+                .deadline
+                .expect("successful burst dispatch");
             self.push_at(transmission, at);
         }
     }
     pub fn pop_due(&mut self) -> Option<QueuedTransmission> {
-        if self.deadline().is_some_and(|at| at <= Instant::now()) {
+        self.pop_due_at(Instant::now())
+    }
+    pub(super) fn pop_due_at(&mut self, now: Instant) -> Option<QueuedTransmission> {
+        if self.deadline().is_some_and(|at| at <= now) {
             self.pending.pop().map(|p| p.transmission)
         } else {
             None

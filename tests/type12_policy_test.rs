@@ -415,3 +415,73 @@ fn sender_control_defaults_and_static_or_scaled_requests_clear_c() {
         }
     }
 }
+
+/// Correlate kernel timestamps by socket OPT_ID even when both senders use
+/// identical sequence numbers. No scheduling tolerance is assumed here.
+#[cfg(feature = "hwtstamp")]
+#[test]
+fn concurrent_bursts_report_distinct_software_tx_timestamps() {
+    let mut command = Reflector::command("127.0.0.1");
+    command.args(["--hwtstamp", "auto", "--reflected-control-max-count", "4"]);
+    let reflector = Reflector::spawn_with_filter(
+        command,
+        Duration::from_secs(5),
+        "info,stamp_suite::pacing=debug",
+    )
+    .unwrap();
+    let sockets = [
+        UdpSocket::bind("127.0.0.1:0").unwrap(),
+        UdpSocket::bind("127.0.0.1:0").unwrap(),
+    ];
+    for (s, interval) in sockets.iter().zip([10_000_000, 15_000_000]) {
+        s.send_to(
+            &request(Mode::Open, 1, 4, interval, false),
+            reflector.address,
+        )
+        .unwrap();
+    }
+    for _ in 0..4 {
+        for s in &sockets {
+            let bytes = receive(s, reflector.address, Mode::Open, 1);
+            assert_eq!(bytes[44], 0);
+        }
+    }
+
+    let until = Instant::now() + Duration::from_secs(2);
+    let events = loop {
+        let log = reflector.diagnostics();
+        let events: Vec<serde_json::Value> = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|event| event["target"] == "stamp_suite::pacing")
+            .map(|event| event["fields"].clone())
+            .collect();
+        if events.len() >= 16 {
+            break events;
+        }
+        assert!(Instant::now() < until, "missing TX reports: {log}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let mut bursts = std::collections::BTreeMap::new();
+    for id in 0..8 {
+        let find = |name: &str| {
+            events
+                .iter()
+                .find(|e| e["message"] == name && e["id"] == id)
+                .unwrap()
+        };
+        let send = find("type12_send");
+        let stamp = find("type12_stamp");
+        assert_eq!(stamp["hardware"], false);
+        assert!(stamp["secs"].as_i64().unwrap() > 0);
+        assert!(stamp["nanos"].as_u64().unwrap() < 1_000_000_000);
+        let burst = send["burst"].as_u64().unwrap();
+        let interval = send["interval_ns"].as_u64().unwrap();
+        assert!(matches!(interval, 10_000_000 | 15_000_000));
+        let copies = bursts.entry(burst).or_insert(0);
+        assert_eq!(send["copy"], *copies);
+        assert_eq!(send["count"], 4);
+        *copies += 1;
+    }
+    assert_eq!(bursts.values().copied().collect::<Vec<_>>(), vec![4, 4]);
+}

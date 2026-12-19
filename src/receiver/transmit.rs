@@ -134,7 +134,15 @@ pub(super) struct Transmission {
     received_dscp: u8,
     srv6: bool,
     pub remaining: u16,
-    pub interval: Duration,
+    /// Target for the next copy. The first successful attempt anchors it.
+    deadline: Option<Instant>,
+    min_gap_ns: u32,
+    #[cfg(all(
+        feature = "hwtstamp",
+        target_os = "linux",
+        any(feature = "ttl-nix", not(feature = "ttl-pnet"))
+    ))]
+    trace_burst: Option<u32>,
     first: bool,
     /// A target an earlier copy could not mark (option-setting failed for
     /// both the request and the Not-ECT fallback). Later copies to it start
@@ -156,8 +164,6 @@ impl Transmission {
         srv6: bool,
     ) -> Self {
         let extra = response.reflected_control.map_or(0, |b| b.extra_copies);
-        let interval =
-            Duration::from_nanos(response.reflected_control.map_or(0, |b| b.interval_ns) as u64);
         Self {
             response,
             plan: None,
@@ -170,10 +176,54 @@ impl Transmission {
             received_dscp,
             srv6,
             remaining: extra.saturating_add(1),
-            interval,
+            deadline: None,
+            min_gap_ns: 0,
+            #[cfg(all(
+                feature = "hwtstamp",
+                target_os = "linux",
+                any(feature = "ttl-nix", not(feature = "ttl-pnet"))
+            ))]
+            trace_burst: None,
             first: true,
             marking_unavailable_for: None,
         }
+    }
+
+    /// One reflector socket per trace. OPT_ID identifies each successful
+    /// send, including interleaved bursts and stateless sequence reuse.
+    #[cfg(all(
+        feature = "hwtstamp",
+        target_os = "linux",
+        any(feature = "ttl-nix", not(feature = "ttl-pnet"))
+    ))]
+    pub fn trace_paced_send(&mut self, id: u32, before: u16) -> bool {
+        if before == 1 && self.trace_burst.is_none() {
+            return false;
+        }
+        if !tracing::enabled!(target: "stamp_suite::pacing", tracing::Level::DEBUG) {
+            return false;
+        }
+        let Some(control) = self.response.reflected_control else {
+            return false;
+        };
+        let burst = *self.trace_burst.get_or_insert(id);
+        let count = control.extra_copies + 1;
+        tracing::debug!(target: "stamp_suite::pacing", id, burst, count,
+            copy = count - before, interval_ns = control.interval_ns, "type12_send");
+        true
+    }
+
+    /// Keep a late wakeup from compressing the next gap past either
+    /// configured limit. An admitted burst already fits both ceilings.
+    pub fn with_pacing_limits(mut self, min_interval_ns: u32, max_rate: u64) -> Self {
+        if self.remaining > 1 {
+            // Admitted payloads fit the u16 administrative cap. Round up
+            // rather than losing a fractional nanosecond to division.
+            let bytes = self.response.data.len() as u64;
+            let rate_gap = (bytes * 1_000_000_000).div_ceil(max_rate.max(1));
+            self.min_gap_ns = min_interval_ns.max(rate_gap.try_into().unwrap_or(u32::MAX));
+        }
+        self
     }
 
     #[cfg(test)]
@@ -379,12 +429,15 @@ impl Transmission {
                         sign_tlvs(attempt, base, key);
                     }
                 }
+                // Sample only paced copies, immediately before the syscall.
+                // A failed attempt cannot anchor the burst or move its phase.
+                let dispatch = (self.remaining > 1 && !clamped).then(Instant::now);
                 send(attempt, target, options).and_then(|sent| {
                     if sent == attempt.len() {
                         if let Some(control) = self.response.reflected_control {
                             counters.record_type12_size(control.calculated_size, route_cap, sent);
                         }
-                        Ok(timestamp)
+                        Ok((timestamp, dispatch))
                     } else {
                         Err(io::Error::new(
                             io::ErrorKind::WriteZero,
@@ -394,7 +447,15 @@ impl Transmission {
                 })
             });
             match result {
-                Ok(timestamp) => {
+                Ok((timestamp, dispatch)) => {
+                    if let (Some(at), Some(control)) = (dispatch, self.response.reflected_control) {
+                        self.deadline = Some(queue::next_deadline(
+                            self.deadline,
+                            at,
+                            control.interval_ns,
+                            self.min_gap_ns,
+                        ));
+                    }
                     if clamped {
                         self.remaining = 1;
                     }

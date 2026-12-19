@@ -9,6 +9,75 @@ mod windows_tests;
 mod macos_tests;
 
 #[test]
+fn burst_deadlines_preserve_phase_respect_limits_and_discard_backlog() {
+    use queue::next_deadline;
+    let start = Instant::now();
+    let at = |ns| start + Duration::from_nanos(ns);
+    let first = next_deadline(None, start, 100, 25);
+    assert_eq!(first, at(100));
+    // Dispatch overhead and modest wakeup delays do not accumulate.
+    let second = next_deadline(Some(first), at(108), 100, 25);
+    assert_eq!(second, at(200));
+    assert_eq!(next_deadline(Some(second), at(215), 100, 25), at(300));
+    // Never recover phase at the expense of an admitted pacing floor.
+    assert_eq!(next_deadline(Some(second), at(290), 100, 25), at(315));
+    for ns in [300, 301, 1_000_000] {
+        assert_eq!(next_deadline(Some(second), at(ns), 100, 25), at(ns + 100));
+    }
+    let tx = sample(false, ReturnPathAction::Normal);
+    let bytes = tx.response.data.len() as u64;
+    let tx = tx.with_pacing_limits(0, 3_000_000_000);
+    assert_eq!(u64::from(tx.min_gap_ns), bytes.div_ceil(3));
+    assert_eq!(tx.with_pacing_limits(100, u64::MAX).min_gap_ns, 100);
+}
+
+#[test]
+fn concurrent_burst_deadlines_hold_slots_until_cancelled_or_expired() {
+    let counters = Arc::new(ReflectorCounters::new());
+    let budget = ReplyBudget::new(2, Arc::clone(&counters));
+    let limiter = RateLimiter::new(0);
+    let mut queue = ReplyQueue::default();
+    let due = Instant::now() + Duration::from_secs(1);
+    let manager = crate::session::SessionManager::new(None, None);
+    let mut sessions = Vec::new();
+    for port in [4011, 4012] {
+        let mut tx = sample(false, ReturnPathAction::Normal);
+        tx.source.set_port(port);
+        tx.session = manager.get_or_create_session(tx.source).unwrap();
+        sessions.push(Arc::clone(&tx.session));
+        tx.send_next(&counters, &limiter, |bytes, _, _| Ok(bytes.len()))
+            .unwrap();
+        // Coincident absolute deadlines must preserve FIFO order.
+        tx.deadline = Some(due);
+        queue.schedule_next(budget.reserve().unwrap().attach(tx));
+    }
+    assert!(budget.reserve().is_none());
+    assert!(queue.pop_due_at(due - Duration::from_nanos(1)).is_none());
+    let mut first = queue.pop_due_at(due).unwrap();
+    assert!(Arc::ptr_eq(&first.transmission.session, &sessions[0]));
+    manager
+        .expire_matching(first.transmission.source, None)
+        .unwrap();
+    assert!(first
+        .transmission
+        .send_next(&counters, &limiter, |_, _, _| panic!(
+            "expired session sent a copy"
+        ))
+        .is_none());
+    queue.schedule_next(first);
+    let available = budget.reserve().unwrap();
+    assert!(budget.reserve().is_none());
+    drop(available);
+    let second = queue.pop_due_at(due).unwrap();
+    assert!(Arc::ptr_eq(&second.transmission.session, &sessions[1]));
+    queue.schedule_next(second);
+    drop(queue);
+    assert!(budget.is_empty());
+    assert_eq!(counters.queued_replies_cancelled.load(Ordering::Relaxed), 2);
+    assert_eq!(counters.packets_reflected.load(Ordering::Relaxed), 2);
+}
+
+#[test]
 fn reply_budget_covers_handoff_active_send_and_rescheduled_copies() {
     let counters = Arc::new(ReflectorCounters::new());
     let budget = ReplyBudget::new(2, Arc::clone(&counters));

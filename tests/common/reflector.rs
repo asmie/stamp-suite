@@ -71,11 +71,19 @@ impl Reflector {
         Self::spawn_with_timeout(command, Duration::from_secs(5))
     }
 
-    pub fn spawn_with_timeout(mut command: Command, timeout: Duration) -> Result<Self, String> {
+    pub fn spawn_with_timeout(command: Command, timeout: Duration) -> Result<Self, String> {
+        Self::spawn_with_filter(command, timeout, "info")
+    }
+
+    pub fn spawn_with_filter(
+        mut command: Command,
+        timeout: Duration,
+        filter: &str,
+    ) -> Result<Self, String> {
         // The fixtures need few workers regardless of host CPU count. This is
         // a test resource bound, not a retry or an explanation of past flakes.
         command
-            .env("RUST_LOG", "info")
+            .env("RUST_LOG", filter)
             .env("TOKIO_WORKER_THREADS", "2")
             .env_remove("STAMP_HMAC_KEY")
             .stderr(Stdio::piped());
