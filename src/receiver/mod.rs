@@ -418,8 +418,9 @@ pub struct CapturedHeaders {
     pub fixed_headers: Vec<Vec<u8>>,
     /// IPv6 Hop-by-Hop, Destination Options, Routing (incl. SRH) and atomic Fragment
     /// extension headers concatenated verbatim as on the wire: each record
-    /// starts with its own Next Header octet (naming what follows it), then
-    /// HdrExtLen, then the header body.
+    /// starts with its own Next Header octet (naming what follows it). The
+    /// preceding fixed or extension header identifies its type. Fragment
+    /// headers require the corresponding IPv6 fixed header for decoding.
     pub ipv6_ext_headers: Vec<u8>,
 }
 

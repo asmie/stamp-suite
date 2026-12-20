@@ -837,7 +837,7 @@ fn extract_ip_metadata(
                 if is_ext {
                     if let Some(buffer) = headers.as_deref_mut() {
                         let bytes = &raw.data_bytes;
-                        if bytes.len() >= 2 && bytes.len() == (usize::from(bytes[1]) + 1) * 8 {
+                        if let Some((_, [])) = crate::ipv6_ext::take_options(bytes) {
                             buffer.ipv6_ext_headers.extend_from_slice(bytes);
                         } else {
                             // Never pair a later header with the missing record's selector.

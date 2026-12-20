@@ -1007,12 +1007,10 @@ impl TlvList {
             return report;
         }
 
-        // Split the captured ext-header blob into individual records (wire
-        // order) once. `None` means the backend cannot observe the IP layer.
-        let ext_records: Option<Vec<&[u8]>> = captured_ext_headers.map(parse_ext_header_records);
-        // Borrow the captured fixed-header list (outer→inner) as slices.
-        let fixed_records: Option<Vec<&[u8]>> =
-            captured_fixed.map(|list| list.iter().map(Vec::as_slice).collect());
+        // A fixed-only or policy-denied request needs no extension record index.
+        let ext_records = captured_ext_headers
+            .filter(|_| seen_ext && allow_ext)
+            .and_then(|blob| parse_ext_header_records(captured_fixed.unwrap_or_default(), blob));
 
         // Per-packet consumed sets for Type 13 (ext) and Type 14 (fixed)
         // first-fit-with-consumption pairing (§4.2/§6.2 rule 1 first-fit-by-length
@@ -1034,11 +1032,9 @@ impl TlvList {
                     tlv.set_conformant_reflected();
                     Some(TlvConformanceReason::HeaderIpv6Policy)
                 }
-                TlvType::ReflectedFixedHdr => Self::apply_reflected_header::<4>(
-                    tlv,
-                    fixed_records.as_deref(),
-                    &mut consumed_fixed,
-                ),
+                TlvType::ReflectedFixedHdr => {
+                    Self::apply_reflected_header::<4>(tlv, captured_fixed, &mut consumed_fixed)
+                }
                 // An extension header is a whole number of 8-octet units.
                 TlvType::ReflectedIpv6ExtHdr if tlv.value.len() < 8 || tlv.value.len() % 8 != 0 => {
                     tlv.set_conformant_reflected();
@@ -1065,7 +1061,7 @@ impl TlvList {
     /// match; absent or ambiguous matches set C without copying.
     fn apply_reflected_header<const N: usize>(
         tlv: &mut RawTlv,
-        records: Option<&[&[u8]]>,
+        records: Option<&[impl AsRef<[u8]>]>,
         consumed: &mut Vec<bool>,
     ) -> Option<TlvConformanceReason> {
         let Some(records) = records else {
@@ -1079,66 +1075,57 @@ impl TlvList {
         }
         let len = tlv.value.len();
         let selector = Self::reflected_hdr_selector::<N>(&tlv.value);
-        let mut matches = records.iter().enumerate().filter(|(i, header)| {
-            !consumed[*i]
-                && header.len() == len
-                && header.len() >= N
-                && selector.is_none_or(|s| {
-                    s.iter()
-                        .zip(header.iter())
-                        .all(|(&want, &actual)| want == 0 || want == actual)
-                })
-        });
-        let found = matches.next().map(|(i, _)| i);
-        // Nonzero selectors must identify exactly one unmatched header. An
-        // ambiguous request consumes nothing, so later requests can still match.
-        // Keep revision 26's explicit rule 1 even for repeated identical
-        // selectors; its preceding all-header example conflicts with that rule.
-        // See the conformance matrix's revision-26 interpretation.
-        if selector.is_some() && found.is_some() && matches.next().is_some() {
-            log::debug!(
-                "Header reflection selector is ambiguous; returning C without copying data"
-            );
-            tlv.set_conformant_reflected();
-            return Some(TlvConformanceReason::HeaderSelectorAmbiguous);
-        }
-        match found {
-            Some(i) => {
-                consumed[i] = true;
-                Self::copy_reflected::<N>(&mut tlv.value, records[i]);
-                None
+        let mut found = None;
+        let mut available_length = false;
+        for (i, record) in records.iter().enumerate() {
+            let header = record.as_ref();
+            if consumed[i] || header.len() != len || len < N {
+                continue;
             }
-            None => {
-                if selector.is_some() && records.iter().any(|header| header.len() == len) {
-                    log_reflected_hdr_selector_no_match_once();
-                } else {
-                    log_reflected_hdr_length_mismatch_once();
-                }
+            available_length = true;
+            let Some(selector) = selector else {
+                found = Some(i);
+                break;
+            };
+            if selector
+                .iter()
+                .zip(header)
+                .any(|(&want, &actual)| want != 0 && want != actual)
+            {
+                continue;
+            }
+            // Revision 26 rule 1, including repeated identical selectors.
+            // Ambiguity consumes nothing, so later requests can still match.
+            if found.replace(i).is_some() {
+                log::debug!(
+                    "Header reflection selector is ambiguous; returning C without copying data"
+                );
                 tlv.set_conformant_reflected();
-                Some(
-                    if records
-                        .iter()
-                        .enumerate()
-                        .any(|(i, header)| !consumed[i] && header.len() == len && header.len() >= N)
-                    {
-                        TlvConformanceReason::HeaderSelectorNoMatch
-                    } else {
-                        TlvConformanceReason::HeaderLengthUnavailable
-                    },
-                )
+                return Some(TlvConformanceReason::HeaderSelectorAmbiguous);
             }
         }
+        if let Some(i) = found {
+            consumed[i] = true;
+            Self::copy_reflected::<N>(&mut tlv.value, records[i].as_ref(), selector.is_none());
+            return None;
+        }
+        tlv.set_conformant_reflected();
+        Some(if available_length {
+            log_reflected_hdr_selector_no_match_once();
+            TlvConformanceReason::HeaderSelectorNoMatch
+        } else {
+            log_reflected_hdr_length_mismatch_once();
+            TlvConformanceReason::HeaderLengthUnavailable
+        })
     }
 
     /// Preserve a nonzero Requested selector (including zero wildcards); fill
     /// an all-zero Requested field from the selected header. Always copy the
     /// header tail into Received (ext-hdr-26 §§4.2, 6.2).
-    fn copy_reflected<const N: usize>(value: &mut [u8], header: &[u8]) {
+    fn copy_reflected<const N: usize>(value: &mut [u8], header: &[u8], fill_requested: bool) {
         debug_assert_eq!(value.len(), header.len());
-        if Self::reflected_hdr_selector::<N>(value).is_none() {
-            value[..N].copy_from_slice(&header[..N]);
-        }
-        value[N..].copy_from_slice(&header[N..]);
+        let start = if fill_requested { 0 } else { N };
+        value[start..].copy_from_slice(&header[start..]);
     }
 
     /// Return a nonzero N-octet Requested selector. All-zero selectors use
@@ -1275,25 +1262,47 @@ fn set_sub_tlv_flag(sub: &mut [u8], flag: LocationSubFlag) {
     }
 }
 
-/// Splits a captured IPv6 extension-header blob into individual records in
-/// wire order. Each record begins at its own on-wire Next Header octet; the
-/// record length is `(HdrExtLen + 1) * 8` octets (RFC 8200). Defensive: stops
-/// on any short or inconsistent trailing bytes rather than panicking.
-fn parse_ext_header_records(blob: &[u8]) -> Vec<&[u8]> {
+/// Reconstruct each raw IPv6 chain from its fixed header, outermost first.
+/// A truncated chain cannot be used even for a prefix match: an unseen
+/// record could change selector uniqueness. Ancillary records have no fixed
+/// headers and use Hdr Ext Len throughout.
+fn parse_ext_header_records<'a>(fixed: &[Vec<u8>], mut bytes: &'a [u8]) -> Option<Vec<&'a [u8]>> {
     let mut records = Vec::new();
-    let mut offset = 0usize;
-    while offset + 2 <= blob.len() {
-        let rec_len = (blob[offset + 1] as usize + 1) * 8;
-        let Some(end) = offset.checked_add(rec_len) else {
-            break;
-        };
-        if end > blob.len() {
-            break;
+    let mut raw_ipv6 = false;
+    for (index, header) in fixed.iter().enumerate() {
+        if header.first().map(|b| b >> 4) != Some(6) {
+            continue;
         }
-        records.push(&blob[offset..end]);
-        offset = end;
+        raw_ipv6 = true;
+        if header.len() != crate::tlv::IPV6_FIXED_HEADER_SIZE {
+            return None;
+        }
+        let mut next = header[6];
+        // Only a matching tunnel transition or the final UDP payload ends
+        // this layer. Don't let a broken chain consume the next layer's records.
+        let terminal = match fixed.get(index + 1) {
+            None => 17,
+            Some(inner) => match inner.first()? >> 4 {
+                4 => 4,
+                6 => 41,
+                _ => return None,
+            },
+        };
+        while next != terminal {
+            let (record, rest) = crate::ipv6_ext::take_record(next, bytes)?;
+            records.push(record);
+            next = record[0];
+            bytes = rest;
+        }
     }
-    records
+    if !raw_ipv6 {
+        while !bytes.is_empty() {
+            let (record, rest) = crate::ipv6_ext::take_options(bytes)?;
+            records.push(record);
+            bytes = rest;
+        }
+    }
+    bytes.is_empty().then_some(records)
 }
 
 /// Emits a one-time warning when the reflector receives an extension-header

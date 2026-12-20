@@ -172,8 +172,13 @@ and BER. Run hardware checks as soon as the relevant code is ready.
 
     **21a implemented.** The [listener report](usage.md#ipv6-extension-headers)
     exposes capture capabilities and disclosure policy. Linux wire tests check
-    the report on both backends. Further capture paths and selector tests
-    remain open.
+    the report on both backends.
+
+    **21b implemented.** Raw capture and Type 13 matching now agree on
+    [nested IPv6 and atomic Fragment boundaries](conformance/draft-stamp-ext-hdr.md#backend-support).
+    Linux tests check exact Type 13 and 14 replies for identical, zero and
+    mixed selectors and reject truncated inner packets. An additional
+    capture path for sockets with insufficient ancillary data remains open.
 
 22. **Support bidirectional measurements.** Under explicit policy, locally
     generate matching reverse IPv6 extension headers in received order, as

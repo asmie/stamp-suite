@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use crate::{
     configuration::Configuration,
+    ipv6_ext::{take_record, FRAGMENT},
     packets::UDP_HEADER_SIZE,
     shutdown::CancellationToken,
     tlv::{IPV4_FIXED_HEADER_SIZE, IPV6_FIXED_HEADER_SIZE},
@@ -782,68 +783,20 @@ fn extract_ipv6_ext_headers<'a>(
     )
 }
 
-const HOP_BY_HOP: u8 = 0;
-const ESP: u8 = 50;
-const AUTH_HEADER: u8 = 51;
-const ROUTING: u8 = 43;
-const FRAGMENT: u8 = 44;
-const DESTINATION_OPTS: u8 = 60;
-
-/// Returns the on-wire length in octets of the extension header of type
-/// `hdr_type` whose bytes begin at `rec`, or `None` if `hdr_type` is not a
-/// captured extension header (upper-layer protocol, AH, ESP, …) or `rec` is too
-/// short to determine the length.
-fn ext_header_len(hdr_type: u8, rec: &[u8]) -> Option<usize> {
-    match hdr_type {
-        // Generic option/routing container: length = (Hdr Ext Len + 1) * 8.
-        HOP_BY_HOP | DESTINATION_OPTS | ROUTING => {
-            let hdr_ext_len = *rec.get(1)? as usize;
-            Some((hdr_ext_len + 1) * 8)
-        }
-        // Fragment header is always exactly 8 octets (RFC 8200 §4.5); its
-        // second octet is Reserved, not a length field.
-        FRAGMENT => Some(8),
-        // AH's length is in a different unit and ESP's payload is encrypted, so
-        // neither can be reflected; the walk terminates here.
-        AUTH_HEADER | ESP => None,
-        // Upper-layer protocol (e.g. UDP) or anything else: not an ext header.
-        _ => None,
-    }
-}
-
 /// Pure core of [`extract_ipv6_ext_headers`], operating on the IPv6 payload
 /// bytes and the fixed header's Next Header value. Returns the captured
 /// extension-header bytes (verbatim), the final Next Header value, and the
 /// number of payload bytes consumed by the walked headers. Borrow the contiguous
 /// prefix so each accepted chain is copied only once, including nested IPv6.
 fn walk_ipv6_ext_header_chain(payload: &[u8], first_next: u8) -> (&[u8], u8, usize) {
-    let mut this_header_type = first_next;
-    let mut offset = 0usize;
-
-    loop {
-        let rec = &payload[offset..];
-        let Some(len) = ext_header_len(this_header_type, rec) else {
-            break; // Upper-layer protocol, AH, ESP, or unrecognised → stop.
-        };
-        // Need at least 2 bytes for the Next Header + Hdr Ext Len fields and
-        // the full declared length to be present.
-        if rec.len() < 2 || rec.len() < len || len == 0 {
-            break;
-        }
-        // This header's own Next Header field (byte 0) names the FOLLOWING
-        // header. Emit the header verbatim.
-        // Fragment (44): bytes 2..4 hold the 13-bit Fragment Offset, two
-        // reserved bits and the M flag (mask 0xf9 skips the reserved bits).
-        // Only an atomic fragment (offset 0, M = 0) is walked past.
-        if this_header_type == 44 && (rec[2] != 0 || rec[3] & 0xf9 != 0) {
-            break; // No reassembly at the capture layer; only atomic fragments proceed.
-        }
-        let this_next = rec[0];
-        this_header_type = this_next;
-        offset += len;
+    let mut next = first_next;
+    let mut rest = payload;
+    while let Some((record, tail)) = take_record(next, rest) {
+        next = record[0];
+        rest = tail;
     }
-
-    (&payload[..offset], this_header_type, offset)
+    let walked = payload.len() - rest.len();
+    (&payload[..walked], next, walked)
 }
 
 /// Per-packet metadata extracted from IP/UDP headers.
@@ -1026,6 +979,7 @@ fn run_transmit_loop_with_mtu(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ipv6_ext::HOP_BY_HOP;
     use crate::receiver::transmit::Transmission;
     use crate::{clock_format::ClockFormat, receiver::create_shared_state};
 
@@ -1506,6 +1460,8 @@ mod tests {
     /// so they are neither captured nor walked past.
     #[test]
     fn walk_terminates_at_ah_and_esp() {
+        const ESP: u8 = 50;
+        const AUTH_HEADER: u8 = 51;
         // fixed(next=AH) → nothing captured, final_next = AH.
         let ah_payload = [0u8; 16];
         let (out, final_next, walked) = walk_ipv6_ext_header_chain(&ah_payload, AUTH_HEADER);
@@ -1855,7 +1811,7 @@ mod revision13_tests {
             assert!(checked_udp(&tcp, version).is_none(), "v6={v6}");
             if v6 {
                 // Destination Options before UDP in the fragmentable part.
-                let mut options = fragment(true, 0, true, DESTINATION_OPTS, 0, 2);
+                let mut options = fragment(true, 0, true, crate::ipv6_ext::DESTINATION_OPTS, 0, 2);
                 options[5] += 8;
                 options.splice(48..48, [17, 0, 1, 4, 0, 0, 0, 0]);
                 options[58..60].copy_from_slice(&862u16.to_be_bytes());

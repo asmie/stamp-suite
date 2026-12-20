@@ -81,9 +81,22 @@ metadata may also be missing.
 
 Raw capture in `src/receiver/pnet.rs::checked_udp` validates IP framing and
 the UDP checksum for the innermost IP endpoints before STAMP admission.
-The walker stops at AH and ESP and cannot reach UDP through them. It reads
-atomic Fragment headers as eight bytes. The Type 13 matcher still assumes
-their reserved second byte is zero when splitting concatenated records.
+The walker stops at AH and ESP and cannot reach UDP through them. Both
+capture and Type 13 matching use `src/ipv6_ext.rs::take_record`. Each IPv6
+layer starts a new chain with the Next Header field of that fixed header.
+An atomic Fragment record occupies eight bytes regardless of its reserved
+octets ([RFC 8200 §4.5](https://www.rfc-editor.org/rfc/rfc8200.html#section-4.5)).
+The matcher preserves those bytes on reflection. If a record is incomplete
+or a tunnel transition is inconsistent, it rejects the whole extension
+capture so a missing record cannot make an ambiguous selector appear unique.
+
+The Linux `pnet_nested_headers_test` injects nested IPv6 packets with
+identical fixed and Destination Options prefixes, distinct tails and
+atomic Fragment records in both layers. It checks every returned header
+byte and C flag for two repeated nonzero selectors, two zero selectors
+and a zero selector followed by a nonzero selector. It also checks that
+an inner payload ending inside a Fragment header gets no reply. The test
+runs in open, keyed and authenticated modes with strict parsing on and off.
 
 ### Checksums and capture
 
@@ -143,7 +156,7 @@ loss. IOAM processing is not implemented.
 | ext-hdr-4.2-3 | Omit requests for headers whose reflection is not required. | MUST NOT | Sender | Compliant | `src/configuration.rs::Configuration::validate_ext_hdr_flags`, `src/sender/packet.rs::reflected_header_request_tlvs`. Explicit requests can select a subset; a same-length subset needs matching selectors. Tests: `tests/header_request_wire_test.rs::linux::sender_header_requests_follow_actual_attached_order_and_select_subsets`, `src/configuration/tests.rs::revision26_sender_subset_rules_apply_to_cli_and_toml`. |
 | ext-hdr-4.2-4 | Do not originate more Type 13 requests than extension headers. | MUST | Sender | Compliant | `src/configuration.rs::Configuration::validate_ext_hdr_flags`, `src/sender/packet.rs::reflected_header_request_tlvs`. Unattached requests and duplicate attachment kinds are rejected. Tests: `tests/header_request_wire_test.rs::linux::sender_header_requests_follow_actual_attached_order_and_select_subsets`, `src/configuration/tests.rs::revision26_sender_subset_rules_apply_to_cli_and_toml`. |
 | ext-hdr-4.2-5 | Reflect the extension-header bytes after its first eight octets. | MUST | Reflector | Compliant | `src/tlv/list/processing.rs::apply_reflected_header`, `tests/tlv_flag_semantics.rs::revision13_selector_uses_all_eight_octets_and_zero_selector_is_filled`. See [wire format](#wire-format). |
-| ext-hdr-4.2-6 | Process received extension headers in outer-to-inner order. | MUST | Reflector | Compliant | `src/tlv/list/processing.rs::apply_reflected_header`, `tests/tlv_flag_semantics.rs::revision13_selector_uses_all_eight_octets_and_zero_selector_is_filled`. See [header matching](#header-matching). |
+| ext-hdr-4.2-6 | Process received extension headers in outer-to-inner order. | MUST | Reflector | Compliant | `src/tlv/list/processing.rs::apply_reflected_header`, `tests/tlv_flag_semantics.rs::revision13_selector_uses_all_eight_octets_and_zero_selector_is_filled`, `tests/pnet_nested_headers_test.rs::actual_nested_capture_reflects_outer_to_inner_and_rejects_bad_checksums_and_depth`. See [header matching](#header-matching). |
 | ext-hdr-4.2-7 | Use the first eight on-wire octets as the selector when a same-length subset is ambiguous. | MUST | Sender | Compliant | `src/configuration.rs::Configuration::validate_ext_hdr_flags`, `src/sender/packet.rs::reflected_header_request_tlvs`. The kernel-assigned Next Header octet is derived from the attached header chain; selector bytes must match the attached header. Tests: `tests/header_request_wire_test.rs::linux::sender_header_requests_follow_actual_attached_order_and_select_subsets`, `src/configuration/tests.rs::revision26_sender_subset_rules_apply_to_cli_and_toml`. |
 | ext-hdr-4.2-8 | Match each nonzero Requested octet exactly, and select only a unique unmatched header. | MUST | Reflector | Compliant | `src/tlv/list/processing.rs::apply_reflected_header`, `tests/tlv_flag_semantics.rs::revision25_wildcards_ambiguity_and_policy`. An ambiguous request consumes no header. |
 | ext-hdr-4.2-subset | Do not use identical first-eight-octet prefixes to select only some equal-length extension headers. | MUST NOT | Sender | Compliant (originated profile) | `src/configuration.rs::Configuration::validate_ext_hdr_flags`, `src/configuration/tests.rs::revision26_sender_subset_rules_apply_to_cli_and_toml`, `src/configuration/tests.rs::revision26_sender_rejects_profiles_with_indistinguishable_originated_headers`. The supported hbh/dest chain has distinct kernel-assigned Next Header octets; masking away that distinction cannot select an ambiguous subset. |

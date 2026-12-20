@@ -1692,6 +1692,96 @@ fn test_reflected_ipv6_ext_hdr_incomplete_capture_sets_c_flag() {
 }
 
 #[test]
+fn nested_atomic_fragments_preserve_reserved_octets_and_record_boundaries() {
+    use crate::tlv::ReflectedIpv6ExtHdrTlv;
+    let fixed = |next| {
+        let mut bytes = vec![0; 40];
+        bytes[0] = 0x60;
+        bytes[6] = next;
+        bytes
+    };
+    // Outer Fragment -> IPv6 -> Destination Options -> Fragment -> UDP.
+    // The reserved byte covers every possible apparent Hdr Ext Len.
+    let layers = [fixed(44), fixed(60)];
+    for reserved in 0..=u8::MAX {
+        let records = [
+            [41, reserved, 0, 0, 1, 2, 3, 4],
+            [44, 0, 1, 4, 0, 0, 0, 0],
+            [17, reserved, 0, 0, 5, 6, 7, 8],
+        ];
+        let mut list = TlvList::new();
+        for _ in &records {
+            list.push(ReflectedIpv6ExtHdrTlv::request_with_capacity(8).to_raw())
+                .unwrap();
+        }
+        list.clear_reflector_flags();
+        // Fixed header disclosure is independent of parsing the chain.
+        list.process_reflected_headers_with_policy(
+            Some(&layers),
+            Some(&records.concat()),
+            false,
+            true,
+        );
+        for (tlv, record) in list.non_hmac_tlvs().iter().zip(records) {
+            assert!(!tlv.flags.conformant_reflected, "reserved={reserved}");
+            assert_eq!(tlv.value, record);
+        }
+    }
+}
+
+#[test]
+fn incomplete_extension_chain_never_exposes_a_valid_prefix() {
+    use crate::tlv::ReflectedIpv6ExtHdrTlv;
+    let mut fixed = vec![0; 40];
+    fixed[0] = 0x60;
+    fixed[6] = 60;
+    let layers = [fixed];
+    let request = ReflectedIpv6ExtHdrTlv::request_with_capacity(8).to_raw();
+    let chain = [44, 0, 1, 4, 0, 0, 0, 0, 17, 0, 0, 0, 1, 2, 3, 4];
+    for end in 8..chain.len() {
+        for fixed in [Some(layers.as_slice()), None] {
+            // Ancillary capture omits Fragment headers. Without the fixed
+            // layer we can only detect a partial record if some bytes remain.
+            if fixed.is_none() && end == 8 {
+                continue;
+            }
+            let mut list = list_with_cleared(request.clone());
+            list.process_reflected_headers_multi(fixed, Some(&chain[..end]));
+            let tlv = &list.non_hmac_tlvs()[0];
+            assert!(tlv.flags.conformant_reflected, "end={end}");
+            assert_eq!(tlv.value, request.value);
+        }
+    }
+}
+
+#[test]
+fn raw_capture_rejects_unmatched_layers_and_unusable_fragment_chains() {
+    let mut fixed = vec![0; 40];
+    fixed[0] = 0x60;
+    fixed[6] = 44;
+    for invalid in [
+        [17, 0, 0, 1, 0, 0, 0, 0], // More fragments.
+        [17, 0, 0, 8, 0, 0, 0, 0], // Nonzero offset.
+        [41, 0, 0, 0, 0, 0, 0, 0], // Missing inner IPv6 layer.
+        [51, 0, 0, 0, 0, 0, 0, 0], // Unsupported AH.
+    ] {
+        assert!(parse_ext_header_records(std::slice::from_ref(&fixed), &invalid).is_none());
+    }
+    let fragment = [17, 0, 0, 6, 0, 0, 0, 0]; // Only reserved bits set.
+    assert_eq!(
+        parse_ext_header_records(std::slice::from_ref(&fixed), &fragment),
+        Some(vec![fragment.as_slice()])
+    );
+    assert!(
+        parse_ext_header_records(std::slice::from_ref(&fixed), &[fragment, fragment].concat())
+            .is_none()
+    );
+    assert!(
+        parse_ext_header_records(&[fixed.clone(), fixed], &[fragment, fragment].concat()).is_none()
+    );
+}
+
+#[test]
 fn test_reflected_ipv6_ext_hdr_length_smaller_than_record_sets_c_flag() {
     // A request Length (4) smaller than the minimum ext-header record
     // (8 octets) can never length-match → C flag. (Values are never truncated.)

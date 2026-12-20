@@ -2297,8 +2297,10 @@ fn check_header_response(
 fn assigned_header_numbers_are_scoped_to_their_registry() {
     // Type 12 contains child 12. Outer 13 requests an extension header,
     // while child 13 under BER describes the independently checked padding.
+    let mut ipv6 = vec![0x60; 40];
+    ipv6[6] = 60; // Destination Options
     let captured = CapturedHeaders {
-        fixed_headers: vec![vec![0x60; 40]],
+        fixed_headers: vec![ipv6],
         ipv6_ext_headers: vec![17, 0, 1, 4, 0, 0, 0, 0],
     };
     let control = [0, 0, 0, 1, 0, 0, 0, 0, 0, 12, 0, 0];

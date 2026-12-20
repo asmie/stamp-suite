@@ -20,8 +20,8 @@ use std::{
 };
 use wire_mode::{Mode, KEY};
 
-fn frame(value: &[u8]) -> Vec<u8> {
-    let mut bytes = vec![0x80, 14];
+fn frame(flags: u8, kind: u8, value: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![flags, kind];
     bytes.extend_from_slice(&(value.len() as u16).to_be_bytes());
     bytes.extend_from_slice(value);
     bytes
@@ -29,7 +29,7 @@ fn frame(value: &[u8]) -> Vec<u8> {
 fn request(mode: Mode, seq: u32, lengths: &[usize]) -> Vec<u8> {
     let mut bytes = mode.request(seq);
     for len in lengths {
-        bytes.extend(frame(&vec![0; *len]));
+        bytes.extend(frame(0x80, 14, &vec![0; *len]));
     }
     mode.append_hmac_tlv(&mut bytes);
     mode.seal(&mut bytes);
@@ -134,6 +134,11 @@ fn inject(version: u8, wire: &[u8]) {
 }
 
 fn verify(peer: &UdpSocket, port: u16, mode: Mode, seq: u32, headers: &[Vec<u8>]) {
+    let expected = headers.iter().flat_map(|h| frame(0, 14, h)).collect();
+    verify_tlvs(peer, port, mode, seq, expected);
+}
+
+fn verify_tlvs(peer: &UdpSocket, port: u16, mode: Mode, seq: u32, mut expected: Vec<u8>) {
     peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let (reply, source, hops) = hops::receive(peer);
     assert_eq!(
@@ -145,12 +150,6 @@ fn verify(peer: &UdpSocket, port: u16, mode: Mode, seq: u32, headers: &[Vec<u8>]
     let offset = mode.sender_sequence();
     assert_eq!(&reply[offset..offset + 4], &seq.to_be_bytes());
     assert_eq!(reply[mode.sender_ttl()], 37, "innermost hop count");
-    let mut expected = Vec::new();
-    for header in headers {
-        let mut tlv = frame(header);
-        tlv[0] = 0;
-        expected.extend(tlv);
-    }
     if mode.keyed() {
         let covered = [&reply[..4], &expected].concat();
         expected.extend_from_slice(&[0, 8, 0, 16]);
@@ -159,9 +158,86 @@ fn verify(peer: &UdpSocket, port: u16, mode: Mode, seq: u32, headers: &[Vec<u8>]
     assert_eq!(
         &reply[base..],
         expected,
-        "outer-to-inner fixed header bytes must survive capture and dispatch"
+        "reflected TLV flags, values and authentication must match the capture"
     );
     mode.assert_sealed(&reply);
+}
+
+/// Both layers have identical fixed and Destination Options prefixes, but
+/// different tails. The Fragment headers end each layer and have deliberately
+/// nonzero reserved octets. Treating those as lengths corrupts the next match.
+fn check_nested_selectors(peer: &UdpSocket, port: u16, mode: Mode) {
+    let fixed_prefix = [0x60, 0, 0x10, 0x20];
+    let options_prefix = [44, 1, 0x1e, 12, 1, 2, 3, 4];
+    let options = [
+        [options_prefix, [0x11; 8]].concat(),
+        [options_prefix, [0x22; 8]].concat(),
+    ];
+    let fragments = [[41, 1, 0, 0, 1, 2, 3, 4], [17, 0xab, 0, 0, 5, 6, 7, 8]];
+
+    // Revision 26 rule 1: even a complete pair of identical nonzero requests
+    // remains ambiguous. A zero request consumes the first match, making the
+    // remaining one unique. Exercise both cases and the all-zero alternative.
+    for (seq, selectors) in [
+        (101, [true, true]),
+        (102, [false, true]),
+        (103, [false, false]),
+    ] {
+        let mut packet = mode.request(seq);
+        let mut fixed_requests = [[0; 40]; 2];
+        let mut options_requests = [[0; 16]; 2];
+        for i in 0..2 {
+            if selectors[i] {
+                fixed_requests[i][..4].copy_from_slice(&fixed_prefix);
+                options_requests[i][..8].copy_from_slice(&options_prefix);
+            }
+            packet.extend(frame(0x80, 14, &fixed_requests[i]));
+        }
+        for request in &options_requests {
+            packet.extend(frame(0x80, 13, request));
+            packet.extend(frame(0x80, 13, &[0; 8]));
+        }
+        mode.append_hmac_tlv(&mut packet);
+        mode.seal(&mut packet);
+
+        // The UDP pseudo-header and payload are unchanged by encapsulation.
+        let (wire, mut fixed) = envelope(&[6, 6], peer.local_addr().unwrap(), port, &packet, false);
+        let mut wire = wire[80..].to_vec();
+        for i in (0..2).rev() {
+            wire = [options[i].as_slice(), &fragments[i], &wire].concat();
+            fixed[i][..4].copy_from_slice(&fixed_prefix);
+            fixed[i][4..6].copy_from_slice(&(wire.len() as u16).to_be_bytes());
+            fixed[i][6] = 60;
+            wire = [fixed[i].as_slice(), &wire].concat();
+        }
+        if seq == 101 {
+            // End the inner payload one byte before its Fragment header ends.
+            // Bytes beyond that declared limit must never complete the header.
+            let mut short = wire.clone();
+            short[64 + 4..64 + 6].copy_from_slice(&23u16.to_be_bytes());
+            inject(6, &short);
+            quiet(peer);
+        }
+        inject(6, &wire);
+        let mut expected = Vec::new();
+        let ambiguous = selectors == [true, true];
+        for i in 0..2 {
+            expected.extend(if ambiguous {
+                frame(0x10, 14, &fixed_requests[i])
+            } else {
+                frame(0, 14, &fixed[i])
+            });
+        }
+        for i in 0..2 {
+            expected.extend(if ambiguous {
+                frame(0x10, 13, &options_requests[i])
+            } else {
+                frame(0, 13, &options[i])
+            });
+            expected.extend(frame(0, 13, &fragments[i]));
+        }
+        verify_tlvs(peer, port, mode, seq, expected);
+    }
 }
 
 fn quiet(peer: &UdpSocket) {
@@ -206,6 +282,8 @@ fn actual_nested_capture_reflects_outer_to_inner_and_rejects_bad_checksums_and_d
                 "--reflect-fixed-header-from",
                 "127.0.0.1",
                 "--reflect-fixed-header-from",
+                "::1",
+                "--reflect-ipv6-ext-header-from",
                 "::1",
             ]);
             command.args(mode.key_args());
@@ -277,6 +355,7 @@ fn actual_nested_capture_reflects_outer_to_inner_and_rejects_bad_checksums_and_d
             );
             inject(6, &wire);
             verify(&peer, child.address.port(), mode, 100, &headers);
+            check_nested_selectors(&peer, child.address.port(), mode);
         }
     }
 }

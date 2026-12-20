@@ -987,7 +987,11 @@ separately.
 
 - **pnet** walks up to four IP-in-IP encapsulations and borrows each
   contiguous IPv6 extension chain before copying it into the packet capture.
-  It requires complete, valid wire checksums.
+  Type 13 matching follows each layer’s Next Header fields using the same
+  record parser as capture. This keeps atomic Fragment headers at eight
+  bytes and preserves their reserved fields. Parsing the fixed headers for
+  boundaries grants no permission to return them. Raw capture requires
+  complete, valid wire checksums.
 - **nix on Linux** enables `IPV6_RECVHOPOPTS`, `IPV6_RECVDSTOPTS` and
   `IPV6_RECVRTHDR` on IPv6 sockets and reflects Type 13 from that ancillary
   data, in wire order. It reuses one buffer per listener when all three

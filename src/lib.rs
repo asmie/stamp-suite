@@ -38,6 +38,7 @@ pub mod configuration;
 /// Reflector CoS admission policy: which DSCP and ECN values a reply may use.
 #[doc(hidden)]
 pub mod cos_policy;
+mod ipv6_ext;
 #[doc(hidden)]
 pub mod mpls;
 mod net_policy;
