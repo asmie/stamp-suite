@@ -7,6 +7,7 @@ pub(crate) mod measurements;
 mod observer;
 mod packet;
 mod pending;
+pub(crate) mod reply_headers;
 mod run;
 mod schedule;
 pub(crate) mod session_state;
@@ -354,6 +355,7 @@ struct Arrival {
     at: Instant,
     t4: u64,
     ecn: Option<u8>,
+    headers: reply_headers::Capture,
 }
 
 impl Arrival {
@@ -362,6 +364,7 @@ impl Arrival {
             at: Instant::now(),
             t4: kernel_t4.unwrap_or_else(|| generate_timestamp(clock)),
             ecn,
+            headers: None,
         }
     }
 }
@@ -373,7 +376,7 @@ fn process_response(
     clock_source: ClockFormat,
     kernel_t4: Option<u64>,
     // Reply packet's on-wire ECN codepoint (reverse-path detection,
-    // draft-ietf-bpm-stamp-cos-ecn-00 §3.4), from `recv_packet`'s
+    // draft-ietf-bpm-stamp-cos-ecn-00 §3.4), from `recv_datagram`'s
     // `reply_ecn_from_cmsg`. `None` when not requested/available.
     reply_ecn: Option<u8>,
     ctx: &mut SenderRecvContext,
@@ -411,6 +414,7 @@ fn process_response_at(
         at: recv_time,
         t4: sender_recv_ts,
         ecn: reply_ecn,
+        headers,
     } = arrival;
 
     // The echoed sequence selects one verification key, never a set of
@@ -732,7 +736,7 @@ fn process_response_at(
             );
         }
         measurements.record_ecn(telemetry.as_ref().and_then(|t| t.cos), reply_ecn);
-        measurements.record_ipv6_ext_control(reply_tlvs.as_ref(), telemetry.as_ref());
+        measurements.record_ipv6_reply(reply_tlvs.as_ref(), telemetry.as_ref(), headers);
         let t4_ns = timestamp_to_unix_nanos(sender_recv_ts, clock_source, reference);
         measurements.observe(ReplyObservation {
             key,

@@ -741,9 +741,16 @@ reversed. Headers, request counts and lengths, selector bytes, zero Received
 tails and signatures are checked. Default, all-features and pnet runs pass
 separately, 63 probes in total. This is sender origination evidence with kernel
 receive metadata. It does not establish reflector matching, successful
-reflected measurements or raw pnet capture. The namespace case is in the
-required nix and pnet CI gates with an exact nonzero test count. It is an
-ignored test that is run on its own, not counted as an ordinary-suite pass.
+reflected measurements or raw pnet capture.
+
+`tests/header_request_wire_test.rs::reverse::sender_observes_reply_ipv6_headers_after_admission_on_both_socket_paths`
+uses an independent UDP peer to attach a 264-byte Hop-by-Hop header and an
+eight-byte Destination Options header to a reply with child C set. Linux VM
+runs with all features and with pnet only verified the reported order,
+lengths, option types, stale timestamp rejection and isolation of a second
+micro-session with no headers. The shared socket also supplied ECN. Each
+build exercised open, keyed-open and authenticated packets. Both ignored
+sender tests run in the namespace CI job, outside the ordinary suite.
 
 `src/configuration/tests.rs::revision26_sender_subset_rules_apply_to_cli_and_toml`
 checks 14 profiles through both real CLI loading and TOML merge/validation:

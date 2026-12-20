@@ -6,7 +6,7 @@ implementation, tests and backend limits.
 Revision frozen: draft-ietf-ippm-stamp-ext-hdr-26, 27 October 2026.
 Source: [draft-ietf-ippm-stamp-ext-hdr-26](https://www.ietf.org/archive/id/draft-ietf-ippm-stamp-ext-hdr-26.txt).
 
-Summary: 75 clauses: 66 Compliant, 6 Partial, 0 Gap, 3 N-A, 0 Excluded.
+Summary: 75 clauses: 66 Compliant, 7 Partial, 0 Gap, 2 N-A, 0 Excluded.
 
 The Clause column paraphrases the draft. Row IDs are kept from earlier
 revisions where possible; the ordering and MTU rows use revision 26 section
@@ -168,7 +168,7 @@ loss. IOAM processing is not implemented.
 | ext-hdr-4.2-subset | Do not use identical first-eight-octet prefixes to select only some equal-length extension headers. | MUST NOT | Sender | Compliant (originated profile) | `src/configuration.rs::Configuration::validate_ext_hdr_flags`, `src/configuration/tests.rs::revision26_sender_subset_rules_apply_to_cli_and_toml`, `src/configuration/tests.rs::revision26_sender_rejects_profiles_with_indistinguishable_originated_headers`. The supported hbh/dest chain has distinct kernel-assigned Next Header octets; masking away that distinction cannot select an ambiguous subset. |
 | ext-hdr-4.2-identical | Allow all equal-length extension headers with identical prefixes to be reflected using repeated nonzero requests in packet order. | Descriptive | Reflector | Partial | `tests/tlv_flag_semantics.rs::revision26_identical_headers_use_strict_unmatched_selection`. Repeated nonzero selectors get C under explicit rule 1; all-zero requests reflect every header in order. See [revision 26 interpretation](#revision-26-interpretation). |
 | ext-hdr-4.3-1 | The reflector's data plane provides received IPv6 extension headers to the reflector. | MUST | Reflector | Partial | `src/receiver/pnet.rs::checked_udp`, `src/receiver/nix.rs::extract_ip_metadata`, `tests/netns_conformance.rs::scenario_4a_ext_hdr_nix_ancillary`. The nix backend lacks extension capture on macOS and FreeBSD and cannot supply Fragment headers on Linux. See [backend support](#backend-support). |
-| ext-hdr-4.3-2 | The sender's data plane provides reply extension headers to the sender for bidirectional measurement. | MUST | Sender | N-A | Bidirectional measurement is not supported (ext-hdr-5.2-1). |
+| ext-hdr-4.3-2 | The sender's data plane provides reply extension headers to the sender for bidirectional measurement. | MUST | Sender | Partial | `src/sender/run.rs::recv_datagram` captures Linux IPv6 ancillary records. Tests: `tests/header_request_wire_test.rs::reverse::sender_observes_reply_ipv6_headers_after_admission_on_both_socket_paths`, `src/sender/run/admission_tests.rs::reply_ipv6_headers_distinguish_empty_from_truncated_ancillary_data`. Coverage is limited to Hop-by-Hop, Destination Options and Routing headers on Linux. | |
 | ext-hdr-5-1 | In unidirectional mode omit matching reverse-path headers in response to received headers. | MUST | Reflector | Compliant | Neither backend adds matching reverse-path headers. Independent SRv6 Return Path requests remain separate. Tests: `tests/header_reflection_wire_test.rs::reflector_disclosure_order_and_control_use_actual_headers_without_reverse_attachment`. |
 | ext-hdr-5.2-1 | Add matching reverse-path extension headers when requested, or use the specified cannot-add fallback. | MUST | Reflector | Compliant | `src/receiver/mod.rs::apply_semantic_tlv_processing`, `src/tlv/list/processing.rs::mark_ipv6_ext_hdr_control_c`. Both backends use the fallback: C in the control sub-TLV. See [control sub-TLV](#control-sub-tlv). Tests: `tests/header_reflection_wire_test.rs::reflector_disclosure_order_and_control_use_actual_headers_without_reverse_attachment`. |
 | ext-hdr-5.2-2 | Without the control sub-TLV omit matching reverse-path headers. | MUST | Reflector | Compliant | Neither backend adds matching reverse-path extension headers. Tests: `tests/header_reflection_wire_test.rs::reflector_disclosure_order_and_control_use_actual_headers_without_reverse_attachment`. |
@@ -412,8 +412,14 @@ separately from header delivery. `src/sender/ext_control.rs::outcome` reads
 the IPv6 child after admission and deduplication.
 `tests/sender_measurement_test.rs::sender_reports_ipv6_ext_control_only_for_admitted_unique_replies`
 checks clear and set C, parent U, missing and malformed responses and
-integrity failures against an independent peer. These diagnostics leave
-reverse-direction header observation and generation open.
+integrity failures against an independent peer.
+
+The Linux sender independently [reports observed reply headers](../measurements.md#observed-ipv6-reply-headers).
+Both single and shared sockets use the same receive options as the Linux nix
+reflector. Each admitted reply contributes at most one ordered sample.
+An unavailable capture clears the previous sample. The sender does not
+infer a match from control flags, routing headers or option types alone.
+Reflector generation remains open.
 
 ### Session state
 

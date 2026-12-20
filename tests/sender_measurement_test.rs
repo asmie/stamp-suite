@@ -1537,6 +1537,15 @@ fn sender_reports_ipv6_ext_control_only_for_admitted_unique_replies() {
         let m = &stats["measurements"];
         assert_eq!(m["duplicate_replies"], 1, "{mode:?} {stats}");
         assert_eq!(m["mismatched_replies"], 1);
+        let headers = &m["reply_ipv6_headers"];
+        assert_eq!(headers["with_headers"], 0);
+        if cfg!(target_os = "linux") {
+            assert_eq!(headers["empty"], 6);
+            assert_eq!(headers["last"], serde_json::json!([]));
+        } else {
+            assert_eq!(headers["unavailable"], 6);
+            assert!(headers["last"].is_null());
+        }
         assert_eq!(
             m["ipv6_ext_control"],
             serde_json::json!({

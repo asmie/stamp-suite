@@ -135,15 +135,18 @@ async fn run_members(
         UNAUTH_BASE_SIZE
     };
     let mut data = vec![0; MAX_UDP_PAYLOAD];
-    let mut control = vec![0; 256];
+    let mut control = control_buffer(conf);
+    let options = ReceiveOptions {
+        want_mark,
+        ..transport.receive
+    };
     let group = run_group(runs, output);
     tokio::pin!(group);
     loop {
         let result = tokio::select! {
             result = &mut group => return result,
             result = recv_datagram(
-                &transport.socket, &mut data, &mut control, transport.kernel_rx(),
-                conf.cos, conf.clock_source, want_mark,
+                &transport.socket, &mut data, &mut control, options, conf.clock_source,
             ) => result,
         };
         match result {
@@ -209,11 +212,11 @@ fn dispatch(
     routes: &HashMap<u16, Route>,
     data: &[u8],
     base: usize,
-    packet: Datagram,
+    mut packet: Datagram,
     clock: ClockFormat,
     observers: &SenderObservers,
 ) -> Result<(), StartupError> {
-    let arrival = Arrival::new(clock, packet.t4, packet.ecn);
+    let arrival = packet.arrival(clock);
     let Some(route) = sender_id(data, base).and_then(|id| routes.get(&id)) else {
         observers.reply_rejected();
         return Ok(());

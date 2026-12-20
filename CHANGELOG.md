@@ -27,7 +27,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 - Senders now [report IPv6 extension header control feedback](doc/measurements.md#ipv6-extension-header-control)
   separately from Type 12 reply shaping. Use `--request-reply-ext-hdr` or
-  the original `--reflected-control-no-ext-hdr` spelling.
+  the original `--reflected-control-no-ext-hdr` spelling. Linux IPv6
+  senders also [report observed reply headers](doc/measurements.md#observed-ipv6-reply-headers)
+  on individual and shared sockets.
 - With both `ttl-nix` and `ttl-pnet` enabled, use
   [`--reflector-backend pnet`](doc/usage.md#networking) at startup to capture
   fixed, nested and atomic Fragment headers. The default remains nix.

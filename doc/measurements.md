@@ -206,6 +206,36 @@ still report the parent separately. Control feedback uses the existing
 measurement HMAC policy and leaves RTT accounting and burst progression
 unchanged. Type 13 describes the forward packet independently.
 
+### Observed IPv6 reply headers
+
+With `--request-reply-ext-hdr`, the sender also reports
+`measurements.reply_ipv6_headers`. Linux supplies Hop-by-Hop, Destination
+Options and Routing headers on native IPv6 sockets. This observation uses
+the same admitted reply copies as the control counters. The three reply
+counts sum to `ipv6_ext_control.replies`.
+
+| Counter | Meaning |
+| --- | --- |
+| `with_headers` | At least one supported extension header arrived with this reply. |
+| `empty` | Capture succeeded and the kernel supplied no supported headers. |
+| `unavailable` | Capture was unsupported, socket setup failed, ancillary data was truncated, or a record could not be decoded. |
+
+The `hop_by_hop`, `destination_options` and `routing` counters count header
+occurrences. A reply can carry more than one. In JSON and the CSV
+`measurements` column, `last` holds the most recent admitted reply's headers
+in kernel delivery order. It is an empty array for an empty capture and
+`null` before the first reply or after an unavailable capture. Each entry
+reports the protocol number (`kind` 0, 60 or 43 respectively), byte length,
+Next Header, ordered non-padding option types and, for Routing, the routing
+type. Reports omit option payloads and route addresses.
+
+The kernel can reassemble fragments and omit headers from ancillary data.
+An empty sample cannot rule out every kind of IPv6 extension. Other
+platforms, IPv4 and IPv4-mapped peers report capture as unavailable.
+STAMP authentication does not cover IP headers. A routing policy can add
+headers independently of the control response. These observations alone
+cannot establish that a reflector generated matching headers.
+
 ## Direct Measurement counter window
 
 [RFC 8972 §4.5](https://www.rfc-editor.org/rfc/rfc8972.html#section-4.5)

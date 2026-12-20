@@ -72,6 +72,7 @@ enum Wait<'a> {
 struct Transport {
     socket: Arc<UdpSocket>,
     configured_egress_ecn: Option<u8>,
+    receive: ReceiveOptions,
     #[cfg(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos")))]
     kernel_ts: crate::hwtstamp::EnabledTimestamping,
 }
@@ -84,24 +85,54 @@ impl Transport {
         #[cfg(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos")))]
         let kernel_ts = setup::kernel_timestamping(conf, &socket, !shared);
         let _ = shared;
+        #[cfg(target_os = "linux")]
+        let headers = wants_ipv6_headers(conf) && crate::ipv6_ext::enable_capture(&socket);
+        #[cfg(not(target_os = "linux"))]
+        let headers = false;
         Ok(Self {
             socket: Arc::new(socket),
             configured_egress_ecn,
+            receive: ReceiveOptions {
+                #[cfg(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos")))]
+                kernel_rx: kernel_ts.rx_kernel,
+                #[cfg(not(all(
+                    feature = "hwtstamp",
+                    any(target_os = "linux", target_os = "macos")
+                )))]
+                kernel_rx: false,
+                want_reply_ecn: conf.cos,
+                want_mark: false,
+                headers,
+            },
             #[cfg(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos")))]
             kernel_ts,
         })
     }
+}
 
-    fn kernel_rx(&self) -> bool {
-        #[cfg(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos")))]
-        {
-            self.kernel_ts.rx_kernel
-        }
-        #[cfg(not(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos"))))]
-        {
-            false
-        }
-    }
+#[derive(Clone, Copy, Default)]
+struct ReceiveOptions {
+    kernel_rx: bool,
+    want_reply_ecn: bool,
+    want_mark: bool,
+    headers: bool,
+}
+
+fn wants_ipv6_headers(conf: &Configuration) -> bool {
+    cfg!(target_os = "linux")
+        && conf.reflected_control_no_ext_hdr
+        && conf.remote_ip().to_canonical().is_ipv6()
+}
+
+fn control_buffer(conf: &Configuration) -> Vec<u8> {
+    // Even a partially successful setsockopt sequence can produce records.
+    // Leave space for ECN, SO_MARK and timestamping alongside them.
+    let extra = if wants_ipv6_headers(conf) {
+        crate::ipv6_ext::CMSG_SPACE
+    } else {
+        0
+    };
+    vec![0; 256 + extra]
 }
 
 struct ProbeStamp {
@@ -125,7 +156,7 @@ pub(super) struct SenderRun {
     use_auth: bool,
     use_tlvs: bool,
     send_mode: SendMode,
-    kernel_rx_enabled: bool,
+    receive: ReceiveOptions,
     #[cfg(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos")))]
     // Read only by the Linux TX-timestamp path.
     #[cfg_attr(not(all(feature = "hwtstamp", target_os = "linux")), allow(dead_code))]
@@ -229,7 +260,6 @@ impl SenderRun {
         let conf = &*shared_conf;
         let use_auth = matches!(send_mode, SendMode::Auth { .. });
         let ecn_response_active = conf.cos && matches!(conf.ecn, 1 | 2);
-        let kernel_rx_enabled = transport.kernel_rx();
         let socket = transport.socket;
         // OPT_ID correlation state: counter mirrors the kernel's per-send
         // counter (the sender uses exactly one send site), map pairs it with
@@ -366,6 +396,11 @@ impl SenderRun {
             socket,
             #[cfg(target_os = "linux")]
             egress: None,
+            cmsg_buf: if inbox.is_some() {
+                Vec::new()
+            } else {
+                control_buffer(conf)
+            },
             inbox,
             #[cfg(target_os = "linux")]
             remote_addr: conf.remote_socket_addr(),
@@ -373,7 +408,7 @@ impl SenderRun {
             use_auth,
             use_tlvs,
             send_mode,
-            kernel_rx_enabled,
+            receive: transport.receive,
             #[cfg(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos")))]
             kernel_ts: transport.kernel_ts,
             #[cfg(all(feature = "hwtstamp", target_os = "linux"))]
@@ -394,7 +429,6 @@ impl SenderRun {
             packets_lost,
             latched_reflector_msid,
             recv_buf,
-            cmsg_buf: vec![0; 256],
             timeout,
             expected_ssid,
             zero_ssid_seen,
@@ -587,7 +621,7 @@ impl SenderRun {
     ) -> Result<bool, crate::StartupError> {
         enum Event {
             Routed(Option<multiplex::Reply>),
-            Datagram(std::io::Result<(usize, Option<u64>, Option<u8>)>),
+            Datagram(std::io::Result<Datagram>),
             MonitorDue,
             AccessReportDue,
             Deadline,
@@ -642,12 +676,11 @@ impl SenderRun {
                 event = async {
                     match &mut self.inbox {
                         Some(rx) => Event::Routed(rx.recv().await),
-                        None => Event::Datagram(recv_packet(
+                        None => Event::Datagram(recv_datagram(
                             &self.socket,
                             &mut self.recv_buf,
                             &mut self.cmsg_buf,
-                            self.kernel_rx_enabled,
-                            self.conf.cos,
+                            self.receive,
                             self.conf.clock_source,
                         ).await),
                     }
@@ -691,11 +724,11 @@ impl SenderRun {
                     self.recv_buf = reply.data;
                     self.on_reply_at(output, self.recv_buf.len(), reply.arrival);
                 }
-                Event::Datagram(Ok((len, kernel_t4, reply_ecn))) => {
+                Event::Datagram(Ok(mut packet)) => {
                     // Apply kernel TX timestamps first so a corrected T1 is
                     // in place before one-way delay is computed.
                     self.apply_tx_timestamps();
-                    self.on_reply(output, len, kernel_t4, reply_ecn);
+                    self.on_reply_at(output, packet.len, packet.arrival(self.conf.clock_source));
                 }
                 Event::Datagram(Err(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     // A spurious wake, typically an error-queue event; drain
@@ -1086,6 +1119,7 @@ impl SenderRun {
         }
     }
 
+    #[cfg(test)]
     fn on_reply(
         &mut self,
         output: &crate::stats::StatsOutput,
@@ -1257,7 +1291,11 @@ pub(super) fn apply_tx_corrections(
     applied
 }
 
-/// Single-session sockets never request a member mark.
+/// Test adapter for the timestamp and ECN readiness probes.
+#[cfg(all(
+    test,
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
 pub(super) async fn recv_packet(
     socket: &UdpSocket,
     buf: &mut [u8],
@@ -1266,7 +1304,12 @@ pub(super) async fn recv_packet(
     want_reply_ecn: bool,
     cs: ClockFormat,
 ) -> std::io::Result<(usize, Option<u64>, Option<u8>)> {
-    let packet = recv_datagram(socket, buf, cmsg_buf, kernel_rx, want_reply_ecn, cs, false).await?;
+    let options = ReceiveOptions {
+        kernel_rx,
+        want_reply_ecn,
+        ..Default::default()
+    };
+    let packet = recv_datagram(socket, buf, cmsg_buf, options, cs).await?;
     Ok((packet.len, packet.t4, packet.ecn))
 }
 
@@ -1275,8 +1318,17 @@ struct Datagram {
     len: usize,
     t4: Option<u64>,
     ecn: Option<u8>,
+    headers: reply_headers::Capture,
     #[cfg(target_os = "linux")]
     mark: crate::lag::ReceiveMark,
+}
+
+impl Datagram {
+    fn arrival(&mut self, clock: ClockFormat) -> Arrival {
+        let mut arrival = Arrival::new(clock, self.t4, self.ecn);
+        arrival.headers = self.headers.take();
+        arrival
+    }
 }
 
 /// Read all ancillary data in one pass. In particular, nix allocates an
@@ -1286,13 +1338,17 @@ async fn recv_datagram(
     socket: &UdpSocket,
     buf: &mut [u8],
     cmsg_buf: &mut Vec<u8>,
-    kernel_rx: bool,
-    want_reply_ecn: bool,
+    options: ReceiveOptions,
     cs: ClockFormat,
-    want_mark: bool,
 ) -> std::io::Result<Datagram> {
+    let ReceiveOptions {
+        kernel_rx,
+        want_reply_ecn,
+        want_mark,
+        headers,
+    } = options;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if kernel_rx || want_reply_ecn || want_mark {
+    if kernel_rx || want_reply_ecn || want_mark || headers {
         use std::os::fd::AsRawFd;
         socket.readable().await?;
         let mut iov = [std::io::IoSliceMut::new(buf)];
@@ -1309,7 +1365,22 @@ async fn recv_datagram(
                 ..Default::default()
             };
             if let Ok(cmsgs) = msg.cmsgs() {
+                #[cfg(target_os = "linux")]
+                if headers {
+                    packet.headers = Some(Vec::new());
+                }
                 for cmsg in cmsgs {
+                    #[cfg(target_os = "linux")]
+                    let mut cmsg = cmsg;
+                    #[cfg(target_os = "linux")]
+                    if let (Some(records), nix::sys::socket::ControlMessageOwned::Unknown(raw)) =
+                        (&mut packet.headers, &mut cmsg)
+                    {
+                        if let Some(kind) = crate::ipv6_ext::ancillary_kind(raw) {
+                            records.push((kind, std::mem::take(&mut raw.data_bytes)));
+                            continue;
+                        }
+                    }
                     if want_reply_ecn && packet.ecn.is_none() {
                         packet.ecn = reply_ecn_from_cmsg(&cmsg);
                     }
@@ -1328,7 +1399,7 @@ async fn recv_datagram(
             Ok(packet)
         });
     }
-    let _ = (cs, kernel_rx, want_reply_ecn, cmsg_buf, want_mark);
+    let _ = (cs, kernel_rx, want_reply_ecn, cmsg_buf, want_mark, headers);
     Ok(Datagram {
         len: socket.recv(buf).await?,
         ..Default::default()

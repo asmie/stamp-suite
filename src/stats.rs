@@ -8,6 +8,7 @@ pub use crate::sender::ext_control::Ipv6ExtControlSummary;
 pub use crate::sender::measurements::{
     CounterPoint, DelaySummary, DirectSummary, FollowUpSummary, MeasurementSummary,
 };
+pub use crate::sender::reply_headers::{ReplyIpv6Header, ReplyIpv6HeadersSummary};
 pub use crate::sender::telemetry::{
     TlvFlagSummary, TlvHmacSummary, TlvTypeSummary, TlvValidationSummary,
 };
@@ -689,6 +690,24 @@ impl StatsSnapshot {
             if let Some(c) = &m.ipv6_ext_control {
                 writeln!(out, "{prefix}IPv6 extension header control flags for {} replies, {} clear, {} cannot add, {} unrecognized, {} missing, {} unusable",
                     c.replies, c.clear, c.cannot_add, c.unrecognized, c.missing, c.unusable)?;
+            }
+            if let Some(h) = &m.reply_ipv6_headers {
+                writeln!(out, "{prefix}IPv6 replies with visible headers {}, empty {}, unavailable {}. Hop-by-Hop {}, Destination Options {}, Routing {}",
+                    h.with_headers, h.empty, h.unavailable, h.hop_by_hop, h.destination_options, h.routing)?;
+                if let Some(last) = &h.last {
+                    for header in last {
+                        write!(
+                            out,
+                            "{prefix}Latest IPv6 reply header kind={} length={} next={}",
+                            header.kind, header.length, header.next_header
+                        )?;
+                        if let Some(kind) = header.routing_type {
+                            writeln!(out, " routing_type={kind}")?;
+                        } else {
+                            writeln!(out, " options={:?}", header.option_types)?;
+                        }
+                    }
+                }
             }
             if let Some(e) = &m.ecn {
                 writeln!(out, "{prefix}ECN observations: {} replies, {} usable CoS, {} unavailable; requested {}, configured egress {} (socket setting)",

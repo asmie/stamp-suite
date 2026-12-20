@@ -293,3 +293,146 @@ mod linux {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+mod reverse {
+    use super::*;
+    use stamp_suite::tlv::MicroSessionIdTlv;
+    use std::os::fd::AsRawFd;
+    use tokio::net::UdpSocket;
+
+    fn attach(peer: &UdpSocket) {
+        // More than the previous 256-byte ancillary buffer, including a
+        // variable-length experimental option followed by PadN.
+        let mut hop = vec![0u8, 32, 0x1e, 254];
+        hop.resize(258, 0xab);
+        hop.extend_from_slice(&[1, 4, 0, 0, 0, 0]);
+        for (option, header) in [
+            (libc::IPV6_HOPOPTS, hop.as_slice()),
+            (libc::IPV6_DSTOPTS, &[0, 0, 0x3e, 4, 1, 2, 3, 4]),
+        ] {
+            // SAFETY: the live UDP socket and header outlive setsockopt.
+            let rc = unsafe {
+                libc::setsockopt(
+                    peer.as_raw_fd(),
+                    libc::IPPROTO_IPV6,
+                    option,
+                    header.as_ptr().cast(),
+                    header.len() as _,
+                )
+            };
+            assert_eq!(rc, 0, "attach: {}", std::io::Error::last_os_error());
+        }
+    }
+
+    async fn respond(peer: &UdpSocket, mode: Mode, shared: bool) {
+        let mut pending = Vec::new();
+        for _ in 0..if shared { 2 } else { 1 } {
+            let mut probe = [0; 512];
+            let (len, from) = peer.recv_from(&mut probe).await.unwrap();
+            let tlvs = fields(&probe[mode.base()..len]);
+            let id = tlvs.iter().find(|f| f.0 == 11).map(|f| f.1[1]);
+            assert_eq!(id.is_some(), shared);
+            assert!(tlvs.iter().any(|f| f.0 == 12 && f.1[8..] == [0, 12, 0, 0]));
+            let mut reply = vec![0; mode.base()];
+            reply[mode.sender_sequence()..][..4].copy_from_slice(&probe[..4]);
+            reply[mode.sender_timestamp()..][..8].copy_from_slice(&probe[mode.timestamp()..][..8]);
+            if let Some(id) = id {
+                reply.extend_from_slice(&[0, 11, 0, 4, 0, id, 0, id + 10]);
+            }
+            // Child C cannot hide headers the peer attaches independently.
+            reply.extend_from_slice(&[0, 12, 0, 12, 0, 0, 0, 1, 0, 0, 0, 0, 0x10, 12, 0, 0]);
+            if mode.keyed() {
+                let digest = mode.tlv_digest(&reply);
+                reply.extend_from_slice(&[0, 8, 0, 16]);
+                reply.extend_from_slice(&digest);
+            }
+            mode.seal(&mut reply);
+            pending.push((id, from, reply));
+        }
+        // Reply to member 7 without headers, then 8 with both, independently
+        // of scheduling and with identical sender sequence numbers.
+        pending.sort_by_key(|r| r.0);
+        for (id, from, reply) in pending {
+            if id != Some(7) {
+                let mut stale = reply.clone();
+                stale[mode.sender_timestamp()] ^= 1;
+                mode.seal(&mut stale);
+                peer.send_to(&stale, from).await.unwrap();
+                attach(peer);
+            }
+            peer.send_to(&reply, from).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires STAMP_HEADER_NETNS_TESTS=1 inside unshare -Urn"]
+    async fn sender_observes_reply_ipv6_headers_after_admission_on_both_socket_paths() {
+        assert_eq!(
+            std::env::var("STAMP_HEADER_NETNS_TESTS").as_deref(),
+            Ok("1")
+        );
+        assert!(std::process::Command::new("ip")
+            .args(["link", "set", "lo", "up"])
+            .status()
+            .unwrap()
+            .success());
+        for mode in Mode::ALL {
+            for shared in [false, true] {
+                let _case = Case::new(format!("{mode:?} shared={shared}"));
+                let peer = UdpSocket::bind("[::1]:0").await.unwrap();
+                let mut args = vec!["--request-reply-ext-hdr"];
+                if shared {
+                    args.push("--cos");
+                }
+                let conf = configuration(&peer, mode, &args);
+                let output = StatsOutput::new(conf.output_format).unwrap();
+                let send = async {
+                    let observers = sender::SenderObservers::default();
+                    let stop = CancellationToken::new();
+                    if shared {
+                        let members =
+                            [MicroSessionIdTlv::new(8, 18), MicroSessionIdTlv::new(7, 17)];
+                        sender::run_micro_sessions(&conf, &members, &output, observers, stop)
+                            .await
+                            .unwrap()
+                    } else {
+                        vec![
+                            sender::run_sender_with_output(&conf, &output, observers, stop)
+                                .await
+                                .unwrap(),
+                        ]
+                    }
+                };
+                let (reports, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                    tokio::join!(send, respond(&peer, mode, shared))
+                })
+                .await
+                .unwrap();
+                for (i, report) in reports.into_iter().enumerate() {
+                    let m = report.measurements.unwrap();
+                    assert_eq!(m.ipv6_ext_control.unwrap().cannot_add, 1);
+                    if shared {
+                        assert_eq!(m.ecn.unwrap().reply_ip_ecn, [1, 0, 0, 0]);
+                    }
+                    let h = m.reply_ipv6_headers.unwrap();
+                    assert_eq!(h.unavailable, 0);
+                    if i == 0 {
+                        assert_eq!(m.mismatched_replies, 1);
+                        assert_eq!((h.with_headers, h.empty), (1, 0));
+                        assert_eq!(
+                            serde_json::to_value(h.last).unwrap(),
+                            serde_json::json!([
+                                {"kind": 0, "length": 264, "next_header": 60, "option_types": [30]},
+                                {"kind": 60, "length": 8, "next_header": 17, "option_types": [62]}
+                            ])
+                        );
+                    } else {
+                        assert_eq!((h.with_headers, h.empty), (0, 1));
+                        assert_eq!(h.last.unwrap().len(), 0);
+                    }
+                }
+            }
+        }
+    }
+}

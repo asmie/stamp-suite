@@ -102,6 +102,9 @@ pub struct MeasurementSummary {
     /// Present only for senders requesting reverse IPv6 extension headers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ipv6_ext_control: Option<super::ext_control::Ipv6ExtControlSummary>,
+    /// Actual reverse IP metadata, independent of the control response.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_ipv6_headers: Option<super::reply_headers::ReplyIpv6HeadersSummary>,
     /// Per-target pending limit; zero preserves unlimited retention.
     pub pending_limit: u32,
     /// Unanswered records retained, including records finalized as lost at shutdown.
@@ -288,15 +291,20 @@ pub(super) struct Measurements {
 impl Measurements {
     pub(super) fn enable_ipv6_ext_control(&mut self) {
         self.summary.ipv6_ext_control = Some(Default::default());
+        self.summary.reply_ipv6_headers = Some(Default::default());
     }
 
-    pub(super) fn record_ipv6_ext_control(
+    pub(super) fn record_ipv6_reply(
         &mut self,
         tlvs: Option<&crate::tlv::TlvList>,
         info: Option<&super::TlvTelemetry>,
+        headers: super::reply_headers::Capture,
     ) {
         if let Some(summary) = self.summary.ipv6_ext_control.as_mut() {
             summary.record(tlvs, info);
+        }
+        if let Some(summary) = self.summary.reply_ipv6_headers.as_mut() {
+            summary.record(headers);
         }
     }
 

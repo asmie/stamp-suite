@@ -260,9 +260,10 @@ STAMP_PARENT_NETNS="$(readlink /proc/self/ns/net)" STAMP_PNET_HEADER_TESTS=1 uns
   Destination Options header requires `CAP_NET_RAW`.
 - `header_request_wire_test` uses a retained independent UDP peer with IPv6
   ancillary capture. It needs the namespace for attached Hop-by-Hop and
-  Destination Options headers. CI requires exactly one ignored case in each
-  nix/pnet profile; missing privileges fail rather than skip. It establishes
-  sender origination, not reflector matching or raw pnet capture.
+  Destination Options headers. The peer also sends both headers to single
+  and shared sender sockets. CI requires two ignored tests per build profile
+  and fails on missing privileges. These tests cover sender origination and
+  reply capture. Reflector generation is outside their scope.
 - `header_reflection_wire_test` checks actual reflector replies under five
   disclosure policies, three key modes and both strictness settings. In the
   all-features build it runs each case twice, with the default nix receiver
@@ -343,9 +344,9 @@ number of ignored tests per target:
 
 | Profile | Required targets (ignored tests) |
 | --- | --- |
-| pnet only (`ttl-pnet`) | `pnet_loopback_test` (3), `pnet_endpoint_test` (5), `pnet_nested_headers_test` (1), `header_request_wire_test` (1), `header_reflection_wire_test` (1), `sender_zero_checksum_test` (1) |
+| pnet only (`ttl-pnet`) | `pnet_loopback_test` (3), `pnet_endpoint_test` (5), `pnet_nested_headers_test` (1), `header_request_wire_test` (2), `header_reflection_wire_test` (1), `sender_zero_checksum_test` (1) |
 | default | `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1) |
-| all-features (nix default) | `pnet_nested_headers_test` (1), `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (1), `header_reflection_wire_test` (1), `netns_conformance` (18), `route_mtu_test` (2) |
+| all-features (nix default) | `pnet_nested_headers_test` (1), `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (2), `header_reflection_wire_test` (1), `netns_conformance` (18), `route_mtu_test` (2) |
 
 The script rejects an executable whose ignored-test count is wrong or zero, so
 a build with the wrong backend cannot pass with an empty suite.

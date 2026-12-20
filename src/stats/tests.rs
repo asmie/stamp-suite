@@ -1145,9 +1145,24 @@ fn ecn_directional_report_preserves_transition_matrix_and_outcome_labels() {
 fn ipv6_ext_control_uses_existing_report_containers_only_when_requested() {
     let absent = serde_json::to_value(MeasurementSummary::default()).unwrap();
     assert!(absent.get("ipv6_ext_control").is_none());
+    assert!(absent.get("reply_ipv6_headers").is_none());
     let snap = RttCollector::new()
         .snapshot(5, 0)
         .with_measurements(MeasurementSummary {
+            reply_ipv6_headers: Some(ReplyIpv6HeadersSummary {
+                with_headers: 1,
+                empty: 3,
+                unavailable: 1,
+                destination_options: 1,
+                last: Some(vec![ReplyIpv6Header {
+                    kind: 60,
+                    next_header: 17,
+                    length: 8,
+                    option_types: vec![30],
+                    routing_type: None,
+                }]),
+                ..Default::default()
+            }),
             ipv6_ext_control: Some(Ipv6ExtControlSummary {
                 replies: 5,
                 clear: 1,
@@ -1174,4 +1189,10 @@ fn ipv6_ext_control_uses_existing_report_containers_only_when_requested() {
         json["measurements"]["ipv6_ext_control"]
     );
     assert_eq!(measurements["ipv6_ext_control"]["cannot_add"], 2);
+    assert_eq!(
+        measurements["reply_ipv6_headers"],
+        json["measurements"]["reply_ipv6_headers"]
+    );
+    assert_eq!(measurements["reply_ipv6_headers"]["last"][0]["kind"], 60);
+    assert!(render(OutputFormat::Text).contains("kind=60 length=8 next=17 options=[30]"));
 }

@@ -251,24 +251,7 @@ pub async fn run_receiver_with_socket(
     // Type 13 reflection (draft-ietf-ippm-stamp-ext-hdr-26 §4.2). Without
     // them those requests get the C flag.
     #[cfg(target_os = "linux")]
-    let ipv6_options = is_ipv6
-        && enable_ipv6_options(|option| {
-            // SAFETY: fd is open and enable is live for the duration of the call.
-            let result = unsafe {
-                libc::setsockopt(
-                    fd,
-                    libc::IPPROTO_IPV6,
-                    option,
-                    &enable as *const _ as *const libc::c_void,
-                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-                )
-            };
-            if result < 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        });
+    let ipv6_options = is_ipv6 && crate::ipv6_ext::enable_capture(&std_socket);
     #[cfg(not(target_os = "linux"))]
     let ipv6_options = false;
 
@@ -398,7 +381,12 @@ pub async fn run_receiver_with_socket(
     // cmsg (feature "hwtstamp") with headroom. IPv6 adds room for Hop-by-Hop,
     // Routing and both Destination Options positions (before and after Routing).
     // Hdr Ext Len 255 gives 2048 bytes plus up to 16 bytes of cmsg overhead each.
-    let mut cmsg_buf = vec![0u8; if is_ipv6 { 512 + 4 * (2048 + 16) } else { 512 }];
+    let extra = if is_ipv6 {
+        crate::ipv6_ext::CMSG_SPACE
+    } else {
+        0
+    };
+    let mut cmsg_buf = vec![0u8; 512 + extra];
 
     // One loop owns every send and its OPT_ID assignment, including burst copies.
     let mut replies = ReplyQueue::default();
@@ -769,23 +757,6 @@ pub async fn run_receiver_with_socket(
     }
 }
 
-/// Type 13 pairs selectors in wire order. A missing option could shift all
-/// subsequent matches, so ignore even enabled options if any setup step fails.
-#[cfg(target_os = "linux")]
-fn enable_ipv6_options(mut enable: impl FnMut(libc::c_int) -> std::io::Result<()>) -> bool {
-    for (option, name) in [
-        (libc::IPV6_RECVHOPOPTS, "IPV6_RECVHOPOPTS"),
-        (libc::IPV6_RECVDSTOPTS, "IPV6_RECVDSTOPTS"),
-        (libc::IPV6_RECVRTHDR, "IPV6_RECVRTHDR"),
-    ] {
-        if let Err(err) = enable(option) {
-            log::warn!("Failed to set {name}: {err} (Type 13 capture disabled on this socket)");
-            return false;
-        }
-    }
-    true
-}
-
 /// Destination metadata includes an interface index only where the OS supplies one.
 #[derive(Default)]
 struct IpMetadata<'a> {
@@ -834,13 +805,7 @@ fn extract_ip_metadata(
             #[cfg(target_os = "linux")]
             ControlMessageOwned::Unknown(ref raw) => {
                 meta.mark.observe(&cmsg);
-                let header = &raw.cmsg_header;
-                let is_ext = header.cmsg_level == libc::IPPROTO_IPV6
-                    && matches!(
-                        header.cmsg_type,
-                        libc::IPV6_HOPOPTS | libc::IPV6_DSTOPTS | libc::IPV6_RTHDR
-                    );
-                if is_ext {
+                if crate::ipv6_ext::ancillary_kind(raw).is_some() {
                     if let Some(buffer) = headers.as_deref_mut() {
                         let bytes = &raw.data_bytes;
                         if let Some((_, [])) = crate::ipv6_ext::take_options(bytes) {
@@ -1065,7 +1030,7 @@ mod tests {
         ];
         for failed in 0..=options.len() {
             let mut attempted = Vec::new();
-            let active = enable_ipv6_options(|option| {
+            let active = crate::ipv6_ext::enable_ipv6_options(|option| {
                 attempted.push(option);
                 if Some(&option) == options.get(failed) {
                     Err(std::io::ErrorKind::Unsupported.into())

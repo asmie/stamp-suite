@@ -1447,7 +1447,10 @@ stamp-suite --remote-addr 2001:db8::20 --local-addr 2001:db8::10 --attach-ext-hd
   `--reflected-control-no-ext-hdr` flag. In TOML, set
   `reflected_control_no_ext_hdr = true`. The sender reports the
   [control flags](measurements.md#ipv6-extension-header-control) separately
-  from Type 13. With Type 12 enabled, the current stamp-suite reflector
+  from Type 13. On Linux, check
+  [observed IPv6 reply headers](measurements.md#observed-ipv6-reply-headers)
+  for the actual order and option types delivered to the sender.
+  With Type 12 enabled, the current stamp-suite reflector
   reports that it cannot add matching headers. With Type 12 disabled, the
   sender reports the unrecognized parent.
 - `--reflected-fixed-hdr [SELECTORHEX]` requests the received fixed IP header.

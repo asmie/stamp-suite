@@ -742,3 +742,35 @@ async fn learned_peer_is_carried_by_subsequent_signed_probes_after_mtu_refit() {
         assert_eq!(sign(&covered), &next[span.value()]);
     }
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn reply_ipv6_headers_distinguish_empty_from_truncated_ancillary_data() {
+    use std::os::fd::AsRawFd;
+    let receiver = UdpSocket::bind("[::1]:0").await.unwrap();
+    let peer = UdpSocket::bind("[::1]:0").await.unwrap();
+    assert!(crate::ipv6_ext::enable_capture(&receiver));
+    enable_reply_tos_reception(receiver.as_raw_fd(), true).unwrap();
+    let options = ReceiveOptions {
+        headers: true,
+        want_reply_ecn: true,
+        ..Default::default()
+    };
+    let mut buffer = [0; 128];
+    for size in [256, 1, 256] {
+        peer.send_to(&[1], receiver.local_addr().unwrap())
+            .await
+            .unwrap();
+        let packet = recv_datagram(
+            &receiver,
+            &mut buffer,
+            &mut vec![0; size],
+            options,
+            ClockFormat::NTP,
+        )
+        .await
+        .unwrap();
+        assert_eq!(packet.headers, (size == 256).then(Vec::new));
+        assert_eq!(packet.ecn, (size == 256).then_some(0));
+    }
+}
