@@ -203,6 +203,13 @@ jobs:
             sysctl -w net.ipv6.conf.all.seg6_enabled=1
             STAMP_NETNS_CAPTURE_DIR="$PWD/netns-captures" STAMP_REQUIRE_PRIVILEGED=1 STAMP_NETNS_TESTS=1 STAMP_NETNS_PNET_BIN="$PWD/target/pnet/debug/stamp-suite" TOKIO_WORKER_THREADS=2 python3 scripts/run_privileged_test.py netns-artifacts.json netns_conformance 18
           ' 2>&1 | tee netns.log
+      - name: Compare both endpoints of each virtual bond member
+        shell: bash
+        run: |
+          python3 scripts/lag_evidence.py netns-captures/lag-v4 > lag-v4.json
+          # Public fixture key from tests/common/wire_mode.rs.
+          python3 scripts/lag_evidence.py netns-captures/lag-v6 \
+            --key-file <(printf '%s' abababababababababababababababab) > lag-v6.json
       - name: Require sender and reply-route MTU tests
         run: python3 scripts/run_privileged_test.py netns-artifacts.json route_mtu_test 2 sudo -n unshare --net --fork env STAMP_REQUIRE_PRIVILEGED=1 STAMP_MTU_NETNS_TESTS=1 TOKIO_WORKER_THREADS=2
       - uses: actions/upload-artifact@v7.0.1
@@ -212,5 +219,6 @@ jobs:
           path: |
             *-artifacts.json
             netns.log
-            netns-captures/*.pcap
+            netns-captures/
+            lag-v*.json
             ecn-captures/

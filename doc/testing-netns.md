@@ -278,10 +278,21 @@ on the bond itself.
 
 Run `netns::bond::reflector::scenario_13_lag_reflector` with the
 [scenario 9 command](#bond-member-experiment). The CLI sender and reflector
-share one UDP port pair over two veth links. Captures at the reflector
+share one UDP port pair over two veth links. Captures at both endpoints
 check the requests and replies on each lower interface for open IPv4 and
 authenticated IPv6. Sender IDs 42 and 7 learn reflector IDs 501 and 502
 respectively. The second probe on each link must carry the learned ID.
+
+With `STAMP_NETNS_CAPTURE_DIR` set, the clean runs retain four pcaps,
+per-port counters, expected mappings and sender summaries in `lag-v4`
+and `lag-v6`. CI runs the [offline checker](testing-lag.md) on both.
+To replay the fixture with its public test key in Bash, run
+
+```bash
+python3 scripts/lag_evidence.py "$evidence/lag-v4"
+python3 scripts/lag_evidence.py "$evidence/lag-v6" \
+  --key-file <(printf '%s' abababababababababababababababab)
+```
 
 A controlled peer checks session and member selection, duplicate IDs and
 a mismatched reflector ID. After a corrupt authenticated request, a valid

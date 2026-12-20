@@ -1,6 +1,7 @@
 //! Exercise both binaries and independently inject requests on each link.
 use super::*;
 use crate::netns::BIN;
+use std::{fs, path::Path};
 
 fn start(
     fx: &NetnsFixture,
@@ -80,15 +81,53 @@ fn expect(socket: &UdpSocket, mode: Mode, seq: u32, id: u16) {
     assert_eq!(&wire[mode.base() + 6..mode.base() + 8], &id.to_be_bytes());
 }
 
-fn exercise(fx: &NetnsFixture, local: SocketAddr, remote: SocketAddr, mode: Mode) {
-    let mut reflector = start(fx, local, remote, mode);
-    let captures = REFLECTOR.map(|dev| fx.capture_on(&fx.ns_refl, dev).unwrap());
+fn counters(dir: &Path, fx: &NetnsFixture, phase: &str) {
+    for (role, ns) in [("sender", &fx.ns_send), ("reflector", &fx.ns_refl)] {
+        let output = Command::new("ip")
+            .args(["-n", ns, "-j", "-s", "link", "show", "master", BOND])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        fs::write(dir.join(format!("{role}-{phase}.json")), output.stdout).unwrap();
+    }
+}
+
+// Keep the clean run separate from deliberately crossed and damaged requests.
+// The offline checker uses the same files on real NICs.
+fn capture_baseline(fx: &NetnsFixture, local: SocketAddr, remote: SocketAddr, mode: Mode) {
+    let evidence = std::env::var_os("STAMP_NETNS_CAPTURE_DIR").map(|root| {
+        let dir = Path::new(&root).join(if local.is_ipv4() { "lag-v4" } else { "lag-v6" });
+        fs::create_dir_all(&dir).unwrap();
+        let run = serde_json::json!({
+            "sender": local, "reflector": remote, "ssid": 7, "count": 2,
+            "mode": if mode.authenticated() { "authenticated" } else { "open" },
+            "links": [
+                {"sender": SENDER[0], "sender_id": 42, "reflector": REFLECTOR[0], "reflector_id": 501},
+                {"sender": SENDER[1], "sender_id": 7, "reflector": REFLECTOR[1], "reflector_id": 502}
+            ]
+        });
+        fs::write(dir.join("run.json"), run.to_string()).unwrap();
+        dir
+    });
+    let captures = [0, 1].map(|i| {
+        [
+            fx.capture_on(&fx.ns_send, SENDER[i]).unwrap(),
+            fx.capture_on(&fx.ns_refl, REFLECTOR[i]).unwrap(),
+        ]
+    });
+    if let Some(dir) = &evidence {
+        counters(dir, fx, "before");
+    }
     let (mut cmd, _file) = sender::command(fx, local, remote, mode);
     let out = cmd
         .args(["--count", "2", "--send-delay", "500", "--timeout", "1"])
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
+    if let Some(dir) = &evidence {
+        counters(dir, fx, "after");
+        fs::write(dir.join("sender.json"), &out.stdout).unwrap();
+    }
     let rows = serde_json::Deserializer::from_slice(&out.stdout)
         .into_iter::<Value>()
         .collect::<Result<Vec<_>, _>>()
@@ -98,10 +137,18 @@ fn exercise(fx: &NetnsFixture, local: SocketAddr, remote: SocketAddr, mode: Mode
         assert_eq!(row["packets_received"], 2, "{row}");
     }
     std::thread::sleep(Duration::from_millis(100));
-    for (i, cap) in captures.into_iter().enumerate() {
-        let frames = cap.stop();
+    for (i, [sender, reflector]) in captures.into_iter().enumerate() {
+        let path = |role: &str, dev: &str| {
+            evidence
+                .as_ref()
+                .map(|dir| dir.join(format!("{role}-{dev}.pcap")))
+        };
+        let sent = sender.stop_to(path("sender", SENDER[i]));
+        let frames = reflector.stop_to(path("reflector", REFLECTOR[i]));
+        assert_eq!(sent.len(), frames.len(), "member {i} endpoint counts");
         assert_eq!(frames.len(), 4, "member {i}");
         for (pos, frame) in frames.iter().enumerate() {
+            assert_eq!(sent[pos].payload, frame.payload, "member {i} packet {pos}");
             let reply = pos % 2 == 1;
             let (src, dst) = if reply {
                 (remote, local)
@@ -124,7 +171,11 @@ fn exercise(fx: &NetnsFixture, local: SocketAddr, remote: SocketAddr, mode: Mode
             assert_eq!(&ids[6..], &expected.to_be_bytes());
         }
     }
+}
 
+fn exercise(fx: &NetnsFixture, local: SocketAddr, remote: SocketAddr, mode: Mode) {
+    let mut reflector = start(fx, local, remote, mode);
+    capture_baseline(fx, local, remote, mode);
     let peer = endpoint(&fx.ns_send, local, remote);
     // Unknown SSID, unprovisioned member, duplicate ID and wrong nonzero
     // reflector ID. Reusing the sequence on the correct member also checks

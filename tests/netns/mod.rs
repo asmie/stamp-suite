@@ -148,7 +148,11 @@ impl Drop for Capture {
 
 impl Capture {
     /// Signals tcpdump to finish, waits, and returns the parsed packets.
-    pub fn stop(mut self) -> Vec<CapturedPacket> {
+    pub fn stop(self) -> Vec<CapturedPacket> {
+        self.stop_to(None)
+    }
+
+    fn stop_to(mut self, evidence: Option<PathBuf>) -> Vec<CapturedPacket> {
         // SIGINT lets tcpdump flush and exit cleanly. `-U` already flushes
         // per packet, so even a hard kill would not lose captured frames.
         // SAFETY: the child has not been waited on yet, so its pid still names
@@ -163,7 +167,9 @@ impl Capture {
             "tcpdump failed: {}",
             std::fs::read_to_string(self.diagnostics.path()).unwrap_or_default()
         );
-        if let Some(dir) = std::env::var_os("STAMP_NETNS_CAPTURE_DIR") {
+        if let Some(path) = evidence {
+            std::fs::copy(&self.path, path).expect("retain named capture evidence");
+        } else if let Some(dir) = std::env::var_os("STAMP_NETNS_CAPTURE_DIR") {
             std::fs::create_dir_all(&dir).expect("create capture evidence directory");
             std::fs::copy(
                 &self.path,

@@ -212,6 +212,8 @@ needs Linux MPLS support. Scenario 4b requires `STAMP_NETNS_PNET_BIN`, which
 also runs scenario 3d with pnet. Scenarios 9 through 13 use `tc`, Linux bonding and
 support for sending and receiving packet marks. Commands, prerequisites and what each
 scenario proves are in [testing-netns.md](../doc/testing-netns.md).
+CI also checks the four captures, counters and sender summaries from each
+scenario 13 baseline with [lag_evidence.py](../doc/testing-lag.md).
 
 ### User-namespace tests
 
