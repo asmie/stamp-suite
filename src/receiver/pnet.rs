@@ -838,6 +838,8 @@ fn handle_stamp_packet(
         // Capture runs on one interface; only Linux can pin replies to it.
         ingress_ifindex: (cfg!(target_os = "linux") && config.interface_index != 0)
             .then_some(config.interface_index),
+        #[cfg(all(target_os = "linux", feature = "ttl-nix"))]
+        member: None,
         src_mac: pkt.src_mac,
         captured_headers: Some(&pkt.captured),
         rx_timestamp: None,

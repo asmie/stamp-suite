@@ -233,6 +233,26 @@ impl fmt::Display for AuthMode {
     }
 }
 
+/// Reflector receive path. A listener uses one backend for its entire lifetime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReflectorBackend {
+    /// Receive UDP datagrams with kernel ancillary data.
+    Nix,
+    /// Capture raw frames on one interface, including fixed and nested IP headers.
+    Pnet,
+}
+
+impl Default for ReflectorBackend {
+    fn default() -> Self {
+        if cfg!(any(feature = "ttl-pnet", target_os = "windows")) && !cfg!(feature = "ttl-nix") {
+            Self::Pnet
+        } else {
+            Self::Nix
+        }
+    }
+}
+
 /// TLV handling mode for the reflector.
 ///
 /// Controls how the reflector handles TLV extensions in incoming packets.
@@ -529,6 +549,12 @@ pub struct Configuration {
     /// Run as Session Reflector instead of Session Sender.
     #[clap(short = 'i', long, default_value_t = false, help_heading = "Endpoints")]
     pub is_reflector: bool,
+
+    /// Select a compiled receive backend. Builds with both features default to nix.
+    /// Raw pnet capture needs capture privileges and sees packets before UDP
+    /// firewall filtering. Header disclosure still requires sender allowlists.
+    #[clap(long, value_enum, help_heading = "Endpoints", hide_short_help = true)]
+    pub reflector_backend: Option<ReflectorBackend>,
 
     /// Error Estimate scale (0-63).
     #[clap(
@@ -1603,6 +1629,46 @@ impl Configuration {
         }
     }
 
+    /// Resolve once before opening sockets. An explicit choice must succeed
+    /// without switching to a backend with different packet admission rules.
+    pub(crate) fn selected_reflector_backend(
+        &self,
+    ) -> Result<ReflectorBackend, ConfigurationError> {
+        let Some(backend) = self.reflector_backend else {
+            return Ok(ReflectorBackend::default());
+        };
+        if !self.is_reflector {
+            return Err(invalid("--reflector-backend requires --is-reflector"));
+        }
+        match backend {
+            ReflectorBackend::Nix if ReflectorBackend::default() == ReflectorBackend::Pnet => {
+                return Err(invalid(
+                    "--reflector-backend nix requires a build with the ttl-nix feature",
+                ));
+            }
+            ReflectorBackend::Pnet => {
+                if !cfg!(any(feature = "ttl-pnet", target_os = "windows")) {
+                    return Err(invalid(
+                        "--reflector-backend pnet requires a build with the ttl-pnet feature",
+                    ));
+                }
+                if self.srv6_return_forwarding {
+                    return Err(invalid(
+                        "--srv6-return-forwarding requires the nix reflector backend",
+                    ));
+                }
+                if self.hwtstamp == HwTsMode::On {
+                    return Err(invalid("--hwtstamp on requires the nix reflector backend"));
+                }
+                if self.local_addr.is_unspecified() && self.interface.is_none() {
+                    return Err(invalid("--reflector-backend pnet requires --interface with a wildcard local address"));
+                }
+            }
+            ReflectorBackend::Nix => {}
+        }
+        Ok(backend)
+    }
+
     /// Rejects flags for features this binary was built without.
     fn validate_features(&self) -> Result<(), ConfigurationError> {
         let missing = |flag: &str, feature: &str| {
@@ -1636,6 +1702,7 @@ impl Configuration {
             return Err(invalid("--check-lag-members requires Linux"));
         }
         self.validate_features()?;
+        self.selected_reflector_backend()?;
         self.validate_zero_udp_checksum()?;
         self.validate_sender_run()?;
         self.validate_addresses()?;
@@ -2191,7 +2258,7 @@ impl Configuration {
                 return Err(invalid("--lag-members conflicts with single-session IDs"));
             }
             if self.is_reflector {
-                if cfg!(all(feature = "ttl-pnet", not(feature = "ttl-nix"))) {
+                if self.reflector_backend.unwrap_or_default() == ReflectorBackend::Pnet {
                     return Err(invalid("--lag-members requires the nix reflector backend"));
                 }
                 if self.tlv_mode != TlvHandlingMode::Echo
@@ -2566,6 +2633,7 @@ impl Configuration {
             auth_mode,
             print_stats,
             is_reflector,
+            reflector_backend,
             error_scale,
             error_multiplier,
             clock_synchronized,
@@ -2702,6 +2770,7 @@ impl Configuration {
         merge!(auth_mode);
         merge!(print_stats);
         merge!(is_reflector);
+        merge_opt!(reflector_backend);
         merge!(error_scale);
         merge!(error_multiplier);
         merge!(clock_synchronized);
@@ -2909,6 +2978,7 @@ pub struct FileConfiguration {
     pub auth_mode: Option<AuthMode>,
     pub print_stats: Option<bool>,
     pub is_reflector: Option<bool>,
+    pub reflector_backend: Option<ReflectorBackend>,
     pub error_scale: Option<u8>,
     pub error_multiplier: Option<u8>,
     pub clock_synchronized: Option<bool>,
@@ -3046,6 +3116,7 @@ pub const CONFIG_JSON_SCHEMA: &str = r##"{
     "auth_mode":   { "enum": ["A", "O"] },
     "print_stats": { "type": "boolean" },
     "is_reflector": { "type": "boolean" },
+    "reflector_backend": { "enum": ["nix", "pnet"] },
     "error_scale": { "type": "integer", "minimum": 0, "maximum": 63 },
     "error_multiplier": { "type": "integer", "minimum": 1, "maximum": 255 },
     "clock_synchronized": { "type": "boolean" },

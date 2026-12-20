@@ -5,9 +5,8 @@
 //!   extension headers from ancillary data; fixed IP headers need pnet.
 //! - **Windows**: Uses pnet for raw packet capture
 //!
-//! Explicit overrides (for other platforms or to override defaults):
-//! - **`ttl-nix`**: Force nix backend
-//! - **`ttl-pnet`**: Force pnet backend
+//! Building with both `ttl-nix` and `ttl-pnet` keeps nix as the default.
+//! Select raw capture explicitly with `--reflector-backend pnet`.
 
 mod assemble;
 mod base_validation;
@@ -40,43 +39,52 @@ use replay::*;
 use reply_bytes::*;
 pub use shared::*;
 
-// Explicit feature flags take priority
-#[cfg(feature = "ttl-nix")]
-mod nix;
-#[cfg(feature = "ttl-nix")]
-pub use nix::{run_receiver, run_receiver_with_socket};
-
-#[cfg(all(feature = "ttl-pnet", not(feature = "ttl-nix")))]
-mod pnet;
-#[cfg(all(feature = "ttl-pnet", not(feature = "ttl-nix")))]
-pub use pnet::run_receiver;
-
-// Platform defaults (when no explicit feature)
-#[cfg(all(
-    any(target_os = "linux", target_os = "macos"),
-    not(feature = "ttl-nix"),
-    not(feature = "ttl-pnet")
+#[cfg(any(
+    feature = "ttl-nix",
+    all(
+        any(target_os = "linux", target_os = "macos"),
+        not(feature = "ttl-pnet")
+    )
 ))]
 mod nix;
-#[cfg(all(
-    any(target_os = "linux", target_os = "macos"),
-    not(feature = "ttl-nix"),
-    not(feature = "ttl-pnet")
+#[cfg(any(
+    feature = "ttl-nix",
+    all(
+        any(target_os = "linux", target_os = "macos"),
+        not(feature = "ttl-pnet")
+    )
 ))]
-pub use nix::{run_receiver, run_receiver_with_socket};
+pub use nix::run_receiver_with_socket;
 
-#[cfg(all(
-    target_os = "windows",
-    not(feature = "ttl-nix"),
-    not(feature = "ttl-pnet")
-))]
+#[cfg(any(feature = "ttl-pnet", target_os = "windows"))]
 mod pnet;
-#[cfg(all(
-    target_os = "windows",
-    not(feature = "ttl-nix"),
-    not(feature = "ttl-pnet")
-))]
-pub use pnet::run_receiver;
+
+/// Start one receive path. Never correlate a raw capture with a separate UDP
+/// delivery or fall back to another backend after a setup failure.
+pub async fn run_receiver(
+    conf: &Configuration,
+    shared: &ReceiverSharedState,
+) -> Result<(), crate::StartupError> {
+    let backend = conf
+        .selected_reflector_backend()
+        .map_err(crate::StartupError::config)?;
+    match backend {
+        #[cfg(any(
+            feature = "ttl-nix",
+            all(
+                any(target_os = "linux", target_os = "macos"),
+                not(feature = "ttl-pnet")
+            )
+        ))]
+        ReflectorBackend::Nix => nix::run_receiver(conf, shared).await,
+        #[cfg(any(feature = "ttl-pnet", target_os = "windows"))]
+        ReflectorBackend::Pnet => pnet::run_receiver(conf, shared).await,
+        #[cfg(not(all(feature = "ttl-pnet", feature = "ttl-nix")))]
+        _ => Err(crate::StartupError::config(
+            "reflector backend unavailable in this build",
+        )),
+    }
+}
 
 use std::collections::HashMap as StdHashMap;
 use std::net::SocketAddr;
@@ -85,7 +93,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::{
-    configuration::{ClockFormat, Configuration, TlvHandlingMode},
+    configuration::{ClockFormat, Configuration, ReflectorBackend, TlvHandlingMode},
     cos_policy::CosAdmissionPolicy,
     crypto::{compute_packet_hmac, verify_packet_hmac, HmacKey, KeyCandidates},
     packets::{

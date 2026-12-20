@@ -177,8 +177,13 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     **21b implemented.** Raw capture and Type 13 matching now agree on
     [nested IPv6 and atomic Fragment boundaries](conformance/draft-stamp-ext-hdr.md#backend-support).
     Linux tests check exact Type 13 and 14 replies for identical, zero and
-    mixed selectors and reject truncated inner packets. An additional
-    capture path for sockets with insufficient ancillary data remains open.
+    mixed selectors and reject truncated inner packets.
+
+    **21c implemented.** With both features enabled, a reflector can
+    [select pnet at startup](usage.md#networking) for headers unavailable
+    through UDP ancillary data. Linux tests exercise both paths in one
+    binary. The nix socket itself still has its documented capture limits.
+    The repeated-selector ambiguity remains open pending clarification.
 
 22. **Support bidirectional measurements.** Under explicit policy, locally
     generate matching reverse IPv6 extension headers in received order, as
@@ -272,7 +277,7 @@ and BER. Run hardware checks as soon as the relevant code is ready.
 - For each checkpoint, run targeted regressions and the checks relevant to its
   files. For Rust changes run formatting, locked tests with default and all
   features, and the relevant Clippy checks. Exercise `ttl-pnet` separately
-  when touching packet I/O. All features select nix on Linux.
+  when touching packet I/O. All features default to nix on Linux.
 - For scripts run `python3 -B -m unittest discover -s scripts/tests`. For
   documentation run `python3 -B scripts/check_doc_links.py`. Update conformance
   evidence, counts and citations with each behavior change. Run the existing

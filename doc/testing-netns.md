@@ -449,7 +449,7 @@ python3 scripts/run_privileged_test.py /tmp/ecn-artifacts.json ecn_path_test 1 \
 You can also use `sudo -n unshare --net --fork env ...` with the same
 variables. The parent namespace is recorded before entering the new one, and
 the fixture refuses to run in that parent namespace. All rules and sockets
-belong to the fresh namespace. Builds with `--all-features` select nix and use
+belong to the fresh namespace. Builds with `--all-features` default to nix and use
 the same command. Builds with only pnet do not contain this fixture. The runner
 requires exactly one ignored test.
 

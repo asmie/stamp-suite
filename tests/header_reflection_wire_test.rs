@@ -16,15 +16,16 @@ use tokio::net::UdpSocket;
 
 use case::Case;
 use wire_mode::{Mode, KEY};
-const PNET: bool = cfg!(all(feature = "ttl-pnet", not(feature = "ttl-nix")));
+const DEFAULT_PNET: bool = cfg!(all(feature = "ttl-pnet", not(feature = "ttl-nix")));
 
 async fn send(
+    pnet: bool,
     peer: &UdpSocket,
     destination: std::net::SocketAddr,
     payload: &[u8],
     header: &[u8],
 ) -> Vec<u8> {
-    if !PNET {
+    if !pnet {
         peer.send(payload).await.unwrap();
         return vec![];
     }
@@ -125,7 +126,12 @@ fn check_reply(bytes: &[u8], mode: Mode, seq: u32, expected: &[u8]) {
     mode.assert_sealed(bytes);
 }
 
-fn check_capture(child: &reflector::Reflector, fixed_policy: bool, extension_policy: bool) {
+fn check_capture(
+    child: &reflector::Reflector,
+    pnet: bool,
+    fixed_policy: bool,
+    extension_policy: bool,
+) {
     let diagnostics = child.diagnostics();
     let reports: Vec<_> = diagnostics
         .lines()
@@ -135,17 +141,17 @@ fn check_capture(child: &reflector::Reflector, fixed_policy: bool, extension_pol
     assert_eq!(reports.len(), 1, "{diagnostics}");
     let fields = &reports[0]["fields"];
     assert_eq!(fields["local"], child.address.to_string());
-    assert_eq!(fields["backend"], if PNET { "pnet" } else { "nix" });
+    assert_eq!(fields["backend"], if pnet { "pnet" } else { "nix" });
     for name in ["fixed_ipv4", "fixed_ipv6", "atomic_fragment"] {
-        assert_eq!(fields[name], PNET, "{name}");
+        assert_eq!(fields[name], pnet, "{name}");
     }
-    assert_eq!(fields["max_tunnel_depth"], if PNET { 4 } else { 0 });
+    assert_eq!(fields["max_tunnel_depth"], if pnet { 4 } else { 0 });
     for name in ["hop_by_hop", "destination_options", "routing"] {
-        assert_eq!(fields[name], PNET || child.address.is_ipv6(), "{name}");
+        assert_eq!(fields[name], pnet || child.address.is_ipv6(), "{name}");
     }
     assert_eq!(
         fields["fragments"],
-        if PNET { "drop" } else { "kernel_reassembly" }
+        if pnet { "drop" } else { "kernel_reassembly" }
     );
     assert_eq!(fields["fixed_policy"], fixed_policy);
     assert_eq!(fields["extension_policy"], extension_policy);
@@ -156,7 +162,7 @@ fn check_capture(child: &reflector::Reflector, fixed_policy: bool, extension_pol
 fn udp_capture_capabilities_follow_the_socket_family_with_default_deny() {
     for ip in ["127.0.0.1", "::1"] {
         let child = reflector::Reflector::spawn(reflector::Reflector::command(ip)).unwrap();
-        check_capture(&child, false, false);
+        check_capture(&child, false, false, false);
     }
 }
 
@@ -174,13 +180,24 @@ async fn reflector_disclosure_order_and_control_use_actual_headers_without_rever
         .status()
         .unwrap()
         .success());
+    check_backend(DEFAULT_PNET).await;
+    #[cfg(all(feature = "ttl-pnet", feature = "ttl-nix"))]
+    check_backend(true).await;
+}
+
+async fn check_backend(pnet: bool) {
     for policy in 0..5 {
         for mode in Mode::ALL {
             for strict in [false, true] {
-                let _case = Case::new(format!("policy={policy} {mode:?} strict={strict}"));
+                let _case = Case::new(format!(
+                    "pnet={pnet} policy={policy} {mode:?} strict={strict}"
+                ));
                 let mut command = reflector::Reflector::command("::1");
-                if PNET {
+                if pnet {
                     command.args(["--interface", "lo"]);
+                    if !DEFAULT_PNET {
+                        command.args(["--reflector-backend", "pnet"]);
+                    }
                 }
                 command.args(["--hwtstamp", "off", "--reflected-control-max-count", "1"]);
                 match policy {
@@ -211,7 +228,12 @@ async fn reflector_disclosure_order_and_control_use_actual_headers_without_rever
                     command.arg("--strict-packets");
                 }
                 let child = reflector::Reflector::spawn(command).unwrap();
-                check_capture(&child, matches!(policy, 2 | 4), matches!(policy, 1 | 3 | 4));
+                check_capture(
+                    &child,
+                    pnet,
+                    matches!(policy, 2 | 4),
+                    matches!(policy, 1 | 3 | 4),
+                );
                 let peer = UdpSocket::bind(("::1", 0)).await.unwrap();
                 peer.connect(child.address).await.unwrap();
                 ipv6_headers::enable_capture(&peer);
@@ -257,6 +279,7 @@ async fn reflector_disclosure_order_and_control_use_actual_headers_without_rever
                         };
                         let seq = (controls * 2 + usize::from(reversed)) as u32;
                         let captured_fixed = send(
+                            pnet,
                             &peer,
                             child.address,
                             &packet(mode, seq, &request_chain),
@@ -281,7 +304,7 @@ async fn reflector_disclosure_order_and_control_use_actual_headers_without_rever
                         } else {
                             frame(0x10, 13, &ext)
                         };
-                        let fixed_reply = if PNET && !reversed && matches!(policy, 2 | 4) {
+                        let fixed_reply = if pnet && !reversed && matches!(policy, 2 | 4) {
                             frame(0, 14, &captured_fixed)
                         } else {
                             frame(0x10, 14, &fixed)
@@ -305,7 +328,7 @@ async fn reflector_disclosure_order_and_control_use_actual_headers_without_rever
                     let chain = frame(0x80, 13, &value);
                     let mut request = packet(mode, 99, &chain);
                     *request.last_mut().unwrap() ^= 1;
-                    send(&peer, child.address, &request, &header).await;
+                    send(pnet, &peer, child.address, &request, &header).await;
                     let (bytes, headers) = tokio::time::timeout(
                         Duration::from_secs(3),
                         peer.async_io(tokio::io::Interest::READABLE, || {

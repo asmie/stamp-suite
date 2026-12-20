@@ -157,8 +157,8 @@ jobs:
           python3 scripts/run_privileged_test.py pnet-artifacts.json sender_zero_checksum_test 1
           sudo -n unshare --net --fork env STAMP_PARENT_NETNS="$(readlink /proc/self/ns/net)"
           STAMP_ZERO_UDP_TESTS=1 TOKIO_WORKER_THREADS=2
-      - name: Build nix namespace tests without root
-        run: cargo test --locked --all-features --test netns_conformance --test route_mtu_test --test header_request_wire_test --test header_reflection_wire_test --test zero_checksum_test --test sender_zero_checksum_test --test ecn_path_test --no-run --message-format=json > netns-artifacts.json
+      - name: Build all-feature namespace tests without root
+        run: cargo test --locked --all-features --test netns_conformance --test route_mtu_test --test header_request_wire_test --test header_reflection_wire_test --test pnet_nested_headers_test --test zero_checksum_test --test sender_zero_checksum_test --test ecn_path_test --no-run --message-format=json > netns-artifacts.json
       - name: Require all-features directional ECN rewrites
         run: >-
           python3 scripts/run_privileged_test.py netns-artifacts.json ecn_path_test 1
@@ -176,8 +176,13 @@ jobs:
           STAMP_ZERO_UDP_TESTS=1 TOKIO_WORKER_THREADS=2
       - name: Require nix-profile sender header requests
         run: python3 scripts/run_privileged_test.py netns-artifacts.json header_request_wire_test 1 sudo -n unshare --net --fork env STAMP_HEADER_NETNS_TESTS=1 TOKIO_WORKER_THREADS=2
-      - name: Require nix header reflection policy and control
+      - name: Require default nix and explicitly selected pnet header reflection
         run: python3 scripts/run_privileged_test.py netns-artifacts.json header_reflection_wire_test 1 sudo -n unshare --net --fork env STAMP_HEADER_NETNS_TESTS=1 TOKIO_WORKER_THREADS=2
+      - name: Require nested capture through runtime pnet selection
+        run: >-
+          python3 scripts/run_privileged_test.py netns-artifacts.json pnet_nested_headers_test 1
+          sudo -n unshare --net --fork env STAMP_PARENT_NETNS="$(readlink /proc/self/ns/net)"
+          STAMP_PNET_HEADER_TESTS=1 TOKIO_WORKER_THREADS=2
       - name: Load MPLS, bonding and traffic control modules
         run: |
           load_wire_test_modules() {

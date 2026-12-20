@@ -14,10 +14,8 @@
 //!
 //! See tests/README.md for full instructions.
 
-// The pnet backend is only active when ttl-pnet is set and ttl-nix is NOT
-// set: receiver/mod.rs picks nix when both features compile in. This
-// integration test specifically exercises the pnet path, so gate the
-// whole module to that combination plus Linux (pcap availability).
+// This fixture exercises the Linux pnet-only default. Dual-backend selection
+// is covered by header_reflection_wire_test and pnet_nested_headers_test.
 #![cfg(all(target_os = "linux", feature = "ttl-pnet", not(feature = "ttl-nix")))]
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};

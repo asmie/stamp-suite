@@ -22,9 +22,9 @@ test:
 - **Build gates (`cfg`).** Some files compile only on certain platforms, with
   certain features, or with one receiver backend. "nix" in the table below
   means a build that selects the nix backend: the default on Linux and macOS,
-  and any build with `ttl-nix`. `--all-features` selects nix, so the pnet
-  backend is tested only in a build with
-  `--no-default-features --features ttl-pnet`.
+  and any build with `ttl-nix`. `--all-features` defaults to nix and also
+  supports `--reflector-backend pnet`. Some tests specifically require a
+  pnet-only build with `--no-default-features --features ttl-pnet`.
 - **`#[ignore]`.** Tests that need raw sockets, root or namespaces are ignored.
   Each also checks its own environment variable before doing anything. See
   [Tests that need privileges or namespaces](#tests-that-need-privileges-or-namespaces).
@@ -70,7 +70,7 @@ in [release procedures](../doc/releasing.md#procedures).
 | `output_stream_test.rs` | CLI stdout stays parseable with logs, packet details, periodic reports, BER and measurement CSV, reflector shutdown, schema output, validation errors, blocked stdout and broken pipes. Sender reply diagnostics are JSON log records under `--log-format json`. | Linux, nix |
 | `pnet_loopback_test.rs` | Real pnet capture on `lo`: open, authenticated and TLV round trips, and that bad UDP checksums get no reply. | Linux, `ttl-pnet` without `ttl-nix`; ignored, see [Raw capture (pnet)](#raw-capture-pnet) |
 | `pnet_endpoint_test.rs` | Assigned and explicit ports across configured families/wildcards, both reply families, Location metadata, signatures, retained bind conflicts, unavailable counterpart, disabled IPv6, large packets through maximum UDP payloads, counted fragmented requests and graceful shutdown. | Linux, `ttl-pnet` without `ttl-nix`; five ignored namespace tests |
-| `pnet_nested_headers_test.rs` | Actual mixed IPv4/IPv6 tunnel capture: exact outer-to-inner fixed-header replies, innermost identity/hops, independent signatures, corrupt UDP checksums and excessive depth rejection with valid follow-ups. | Linux, `ttl-pnet` without `ttl-nix`; one ignored namespace test |
+| `pnet_nested_headers_test.rs` | Actual mixed IPv4/IPv6 tunnel capture: exact outer-to-inner fixed-header replies, innermost identity/hops, independent signatures, corrupt UDP checksums and excessive depth rejection with valid follow-ups. | Linux, `ttl-pnet` alone or with `ttl-nix`. One ignored namespace test |
 | `proptest_tlv.rs` | Property tests: typed TLV and wire round trips, and no panics in TLV, packet and AgentX decoders on arbitrary bytes. | always; AgentX properties need `snmp` |
 | `ptp_e2e_test.rs` | PTP/NTP encoding and the reflector's declared clock metadata in Type 3. | always |
 | `replay_control_test.rs` | Type 12 replay handling (RFC 10052 §5): one U-flagged reply for duplicate, reordered or old requests; wraparound, SSID isolation, HMACs, both sequencing modes and drop policies; IPv4/IPv6. | Linux, nix |
@@ -264,8 +264,10 @@ STAMP_PARENT_NETNS="$(readlink /proc/self/ns/net)" STAMP_PNET_HEADER_TESTS=1 uns
   nix/pnet profile; missing privileges fail rather than skip. It establishes
   sender origination, not reflector matching or raw pnet capture.
 - `header_reflection_wire_test` checks actual reflector replies under five
-  disclosure policies, three key modes and both strictness settings. The pnet
-  case injects complete IPv6/UDP checksums. Both backends use their advertised
+  disclosure policies, three key modes and both strictness settings. In the
+  all-features build it runs each case twice, with the default nix receiver
+  and with explicit pnet selection. The pnet case injects complete IPv6/UDP
+  checksums. Both backends use their advertised
   kernel-assigned ports; the peer binds afterwards. The shared ancillary helper
   checks matching reply headers are absent. This is software loopback evidence;
   nested raw capture and physical interfaces remain separate.
@@ -278,7 +280,8 @@ STAMP_PARENT_NETNS="$(readlink /proc/self/ns/net)" STAMP_PNET_HEADER_TESTS=1 uns
   checksums, and contenders retain their sockets throughout startup attempts.
   Every successful reflector must exit cleanly on SIGTERM within four seconds.
 - `pnet_nested_headers_test` injects complete-checksum raw IP envelopes into
-  the actual capture path. Two/three-layer same-family and mixed-family chains
+  the actual capture path. CI runs it with the pnet-only binary and with
+  `--reflector-backend pnet` in the all-feature binary. Two/three-layer same-family and mixed-family chains
   return exact header bytes; the inner source/hop fields own the reply. It adds
   a temporary loopback address only after verifying namespace separation.
   `common/hops.rs` independently reads reply hop metadata for this fixture and
@@ -328,7 +331,7 @@ python3 scripts/run_privileged_test.py /tmp/zero-udp-artifacts.json zero_checksu
   unshare -Urn env STAMP_PARENT_NETNS="$(readlink /proc/self/ns/net)" STAMP_ZERO_UDP_TESTS=1 TOKIO_WORKER_THREADS=2
 ```
 
-Repeat the build with `--all-features` to exercise the explicitly selected nix
+Repeat the build with `--all-features` to exercise the default nix
 profile. The fixture requires its opt-in variable and a different network
 namespace before bringing up that namespace's loopback interface; absent raw
 socket capability fails the test. It reserves source/destination UDP ports
@@ -342,7 +345,7 @@ number of ignored tests per target:
 | --- | --- |
 | pnet only (`ttl-pnet`) | `pnet_loopback_test` (3), `pnet_endpoint_test` (5), `pnet_nested_headers_test` (1), `header_request_wire_test` (1), `header_reflection_wire_test` (1), `sender_zero_checksum_test` (1) |
 | default | `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1) |
-| all-features (nix) | `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (1), `header_reflection_wire_test` (1), `netns_conformance` (18), `route_mtu_test` (2) |
+| all-features (nix default) | `pnet_nested_headers_test` (1), `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (1), `header_reflection_wire_test` (1), `netns_conformance` (18), `route_mtu_test` (2) |
 
 The script rejects an executable whose ignored-test count is wrong or zero, so
 a build with the wrong backend cannot pass with an empty suite.

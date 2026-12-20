@@ -1346,10 +1346,29 @@ then use that device's routes, and on Linux the reflector accepts only packets
 that arrive on it. The pnet backend captures on the named interface and then
 also accepts a wildcard `--local-addr`.
 
-The reflector uses the nix (UDP socket) backend by default on Linux and macOS,
-and the pnet (packet capture) backend on Windows or in builds with the
-`ttl-pnet` feature but not `ttl-nix`. The [architecture](architecture.md)
-compares the backends.
+The reflector defaults to nix (UDP sockets) on Linux and macOS, and to
+pnet (raw capture) on Windows or in a `ttl-pnet` only build. A binary built
+with `--features ttl-nix,ttl-pnet` or `--all-features` on Linux or macOS
+supports both. It defaults to nix. Choose one backend at startup with
+`--reflector-backend nix` or `--reflector-backend pnet`. The CLI overrides
+`reflector_backend = "nix"` or `reflector_backend = "pnet"` in TOML.
+Requesting an unavailable backend or failing to open it stops startup.
+
+For example, to reflect fixed headers to a trusted sender on Linux, use
+a binary with pnet enabled and a dedicated capture interface.
+
+```sh
+stamp-suite -i --reflector-backend pnet --interface eth0 \
+  --local-addr 192.0.2.20 --reflect-fixed-header-from 192.0.2.10
+```
+
+Raw capture requires `CAP_NET_RAW` on Linux and sees packets before UDP
+firewall filtering. Restrict traffic at the capture interface. Specify
+`--interface` when binding a wildcard address. Pnet uses application
+timestamps. Explicit pnet selection conflicts with `--hwtstamp on`,
+`--lag-members` and `--srv6-return-forwarding`. See the
+[backend comparison](architecture.md#receiver-backends) and
+[header disclosure policy](#ipv6-extension-headers).
 
 ### Link-local IPv6 interface zones
 
@@ -1474,9 +1493,10 @@ the following fields before sending a header request.
 
 Linux nix can supply Type 13 on IPv6 sockets. If any of the three receive
 options fails, the reflector logs the failed option and sets C on Type 13
-requests. Type 14 always gets C on nix. Use pnet for fixed and nested IP
-headers. See [backend support](conformance/draft-stamp-ext-hdr.md#backend-support)
-for fragment handling and capture limits.
+requests. Type 14 always gets C on nix. Select [raw capture](#networking) for
+fixed, nested or atomic Fragment headers. See
+[backend support](conformance/draft-stamp-ext-hdr.md#backend-support) for
+fragment handling and capture limits.
 
 Reflected-header replies need the Linux, Windows or macOS route MTU lookup
 described in [Reply size and route MTU](#reply-size-and-route-mtu). The pnet

@@ -74,6 +74,11 @@ pub async fn run_receiver_with_socket(
     shared: &ReceiverSharedState,
     std_socket: std::net::UdpSocket,
 ) -> Result<(), crate::StartupError> {
+    if conf.reflector_backend == Some(crate::configuration::ReflectorBackend::Pnet) {
+        return Err(crate::StartupError::config(
+            "a pre-bound UDP socket requires the nix reflector backend",
+        ));
+    }
     let bound = std_socket
         .local_addr()
         .map_err(|e| crate::StartupError::io("Cannot get bound address", e))?;

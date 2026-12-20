@@ -25,6 +25,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Added
 
+- With both `ttl-nix` and `ttl-pnet` enabled, use
+  [`--reflector-backend pnet`](doc/usage.md#networking) at startup to capture
+  fixed, nested and atomic Fragment headers. The default remains nix.
 - On Linux, `--check-lag-members PATH` checks [per-session member IDs](doc/usage.md#checking-a-linux-bond-inventory)
   against the current bond and reports local interface indexes without
   starting a measurement.

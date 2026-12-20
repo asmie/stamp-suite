@@ -158,11 +158,13 @@ transmission code (see [Reflector packet path](#reflector-packet-path)).
 | Requirements | Ordinary UDP socket permissions | Linux `CAP_NET_RAW`; Windows Npcap |
 | Scheduling | One async loop receives and sends | Blocking capture thread plus a send worker thread |
 
-Backend selection happens at build time. Linux and macOS use nix and Windows
-uses pnet. The `ttl-pnet` feature selects pnet on any platform; `ttl-nix`
-selects nix and only matters when `ttl-pnet` is also enabled, so
-`--all-features` builds nix. See [Networking](usage.md#networking) for the
-operator view.
+`receiver::run_receiver` selects one compiled backend at startup. Linux and
+macOS default to nix, Windows to pnet. With both features enabled, the default
+is nix and `--reflector-backend pnet` selects raw capture. A setup failure
+stops startup. One backend owns the entire request, so capture and UDP
+delivery cannot trigger duplicate replies. `run_receiver_with_socket` requires
+nix because the caller supplies the UDP receive socket.
+See [Networking](usage.md#networking) for configuration and privileges.
 
 The nix backend only sees traffic that the kernel delivers to its bound UDP
 socket, so the host firewall applies as usual. Raw capture sees traffic on the

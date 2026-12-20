@@ -170,8 +170,10 @@ for building the recipe from local release inputs.
 | FreeBSD | nix UDP socket | Build with `--features ttl-nix`. Tested on [FreeBSD 16-CURRENT loopback](doc/testing-interop.md#manual-arcana-check-on-freebsd). |
 | Windows | pnet capture | Npcap |
 
-The backend is chosen at build time. Both backends read the received TTL or Hop
-Limit. On Linux the nix backend can reflect IPv6 extension headers, but
+With both `ttl-nix` and `ttl-pnet` enabled, the reflector defaults to nix.
+Use `--reflector-backend pnet` for raw capture on a trusted interface.
+Both backends read the received TTL or Hop Limit.
+On Linux the nix backend can reflect IPv6 extension headers, but
 reflecting the fixed IP header needs the pnet backend. Either way, the
 reflector returns header data only to senders you list with
 `--reflect-ipv6-ext-header-from` or `--reflect-fixed-header-from`. See
@@ -182,7 +184,7 @@ No Cargo feature is on by default.
 | Cargo feature | Effect |
 | --- | --- |
 | `ttl-pnet` | Uses the pnet capture backend on Linux and macOS. On Linux it needs `CAP_NET_RAW` or root. |
-| `ttl-nix` | Selects the nix backend on FreeBSD and takes precedence over `ttl-pnet`. Linux and macOS use nix by default. |
+| `ttl-nix` | Enables nix on FreeBSD and makes it the default when both backends are built. Linux and macOS use nix by default. |
 | `metrics` | Adds `--metrics`, a Prometheus endpoint at `http://127.0.0.1:9090/metrics` by default. |
 | `control` | Adds `--control`, the reflector's HTTP API for keys, sessions, limits, drain and shutdown, with optional HTTPS. |
 | `snmp` | Adds `--snmp`, a read-only AgentX sub-agent (Unix only) for `mibs/STAMP-SUITE-MIB.mib`. |

@@ -88,10 +88,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.2
         with:
           key: clippy-pnet
-      # The pnet receiver backend (src/receiver/pnet.rs) builds only with
-      # `ttl-pnet` and without `ttl-nix`. Neither `clippy` leg compiles it
-      # on Linux (both select nix), so this job is the only pnet-backend
-      # lint gate and a separately addressable required check.
+      # Check the pnet-only build separately. The all-feature job compiles
+      # both receivers and includes Linux nix-specific metadata paths.
       - name: Clippy (ttl-pnet, no default features)
         run: cargo clippy --locked --no-default-features --features ttl-pnet --all-targets -- -D warnings
 

@@ -284,6 +284,24 @@ fn explicit_receiver_stop_reports_startup_failure() {
     }
 }
 
+#[cfg(feature = "ttl-pnet")]
+#[tokio::test]
+async fn owned_udp_socket_cannot_silently_replace_requested_raw_capture() {
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut conf = config(socket.local_addr().unwrap());
+    conf.reflector_backend = Some(stamp_suite::configuration::ReflectorBackend::Pnet);
+    let shared = receiver::create_shared_state(&conf).unwrap();
+    let error = receiver::run_receiver_with_socket(&conf, &shared, socket)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("requires the nix reflector backend"),
+        "{error}"
+    );
+}
+
 #[tokio::test]
 async fn owned_receiver_rejects_mismatched_or_connected_sockets() {
     for connected in [false, true] {

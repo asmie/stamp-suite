@@ -1,5 +1,5 @@
 //! Nested IP capture through the actual pnet receiver and independent bytes.
-#![cfg(all(target_os = "linux", feature = "ttl-pnet", not(feature = "ttl-nix")))]
+#![cfg(all(target_os = "linux", feature = "ttl-pnet"))]
 #[path = "common/case.rs"]
 mod case;
 #[path = "common/hops.rs"]
@@ -286,6 +286,8 @@ fn actual_nested_capture_reflects_outer_to_inner_and_rejects_bad_checksums_and_d
                 "--reflect-ipv6-ext-header-from",
                 "::1",
             ]);
+            #[cfg(feature = "ttl-nix")]
+            command.args(["--reflector-backend", "pnet"]);
             command.args(mode.key_args());
             if mode.keyed() {
                 command.arg("--verify-tlv-hmac");

@@ -13,11 +13,10 @@ cargo build --release --all-features
 cargo check --all-targets       # type-check tests, benches and examples too
 ```
 
-The receiver backend is chosen at compile time. Linux and macOS use the nix
-UDP socket backend by default; Windows uses pnet capture. `ttl-pnet` selects
-pnet on Linux, unless `ttl-nix` is also enabled, so `--all-features` builds the
-nix backend. The [architecture guide](doc/architecture.md#module-structure)
-describes the modules.
+Linux and macOS default to nix UDP sockets. Windows uses pnet capture.
+On Linux and macOS, `--features ttl-nix,ttl-pnet` or `--all-features`
+builds both [receiver backends](doc/architecture.md#receiver-backends).
+Use `--reflector-backend pnet` to opt into raw capture in those builds.
 
 With Nix, `nix develop` opens a shell with the toolchain and `nix build`
 builds the package with all features.

@@ -401,8 +401,8 @@ unshare -Urn sh -ec 'ip link set lo up; target/release/examples/live_udp_bench -
   > live-pnet-ipv4-open.json
 ```
 
-`--all-features` selects nix, so it does not measure pnet. Other operating
-systems need a different CPU-accounting adapter, and the harness stops with an
+The harness uses the default receiver, which is nix with `--all-features`.
+Other operating systems need a different CPU-accounting adapter, and the harness stops with an
 error on them. Missing IPv6, missing raw-socket permission or a failed
 reflector startup also stop the run with an error instead of producing a
 skipped benchmark.

@@ -3272,6 +3272,113 @@ fn empty_return_segment_lists_from_a_file_are_rejected() {
 }
 
 #[test]
+fn reflector_backend_defaults_and_explicit_build_support() {
+    let conf = load_from_args(&["test", "-i", "--reflect-fixed-header-from", "192.0.2.1"]).unwrap();
+    let nix =
+        cfg!(feature = "ttl-nix") || (!cfg!(feature = "ttl-pnet") && !cfg!(target_os = "windows"));
+    let pnet = cfg!(feature = "ttl-pnet") || cfg!(target_os = "windows");
+    assert_eq!(conf.reflector_backend, None);
+    assert_eq!(
+        conf.selected_reflector_backend().unwrap(),
+        if nix {
+            ReflectorBackend::Nix
+        } else {
+            ReflectorBackend::Pnet
+        }
+    );
+    for (name, backend, available) in [
+        ("nix", ReflectorBackend::Nix, nix),
+        ("pnet", ReflectorBackend::Pnet, pnet),
+    ] {
+        let args = [
+            "test",
+            "-i",
+            "--local-addr",
+            "127.0.0.1",
+            "--reflector-backend",
+            name,
+        ];
+        let result = load_from_args(&args);
+        if available {
+            let conf = result.unwrap();
+            assert_eq!(conf.selected_reflector_backend().unwrap(), backend);
+            assert!(conf.reflect_fixed_header_from.is_empty());
+            assert!(conf.reflect_ipv6_ext_header_from.is_empty());
+        } else {
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains(&format!("ttl-{name}")));
+        }
+        assert!(load_from_args(&["test", "--reflector-backend", name])
+            .unwrap_err()
+            .to_string()
+            .contains("--is-reflector"));
+    }
+    assert!(load_from_args(&["test", "-i", "--reflector-backend", "invalid"]).is_err());
+}
+
+#[test]
+fn reflector_backend_cli_overrides_toml_before_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("capture.toml");
+    let path = file.to_str().unwrap();
+    let default = ReflectorBackend::default();
+    let (selected, other) = match default {
+        ReflectorBackend::Nix => ("nix", "pnet"),
+        ReflectorBackend::Pnet => ("pnet", "nix"),
+    };
+    let write = |backend: &str| {
+        std::fs::write(
+            &file,
+            format!(
+                "is_reflector = true\nlocal_addr = '127.0.0.1'\nreflector_backend = '{backend}'\n"
+            ),
+        )
+        .unwrap()
+    };
+    write(selected);
+    let from_file = load_from_args(&["test", "--config", path]).unwrap();
+    assert_eq!(from_file.reflector_backend, Some(default));
+    write(other);
+    let from_cli =
+        load_from_args(&["test", "--config", path, "--reflector-backend", selected]).unwrap();
+    assert_eq!(from_cli.reflector_backend, Some(default));
+    write("unknown");
+    assert!(load_from_args(&["test", "--config", path]).is_err());
+}
+
+#[cfg(any(feature = "ttl-pnet", target_os = "windows"))]
+#[test]
+fn explicit_pnet_rejects_unsupported_listener_settings() {
+    let mut conf = Configuration::parse_from(["test", "-i", "--reflector-backend", "pnet"]);
+    assert!(conf
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("--interface"));
+    conf.local_addr = "192.0.2.1".parse().unwrap();
+    conf.validate().unwrap();
+    for (option, change) in [
+        (
+            "--hwtstamp",
+            (|c: &mut Configuration| c.hwtstamp = HwTsMode::On) as fn(&mut Configuration),
+        ),
+        ("--srv6-return-forwarding", |c| {
+            c.srv6_return_forwarding = true
+        }),
+        ("--lag-members", |c| {
+            c.lag_members = Some("members.toml".into())
+        }),
+    ] {
+        let mut bad = conf.clone();
+        change(&mut bad);
+        let err = bad.validate().unwrap_err().to_string();
+        assert!(err.contains(option), "{err}");
+    }
+}
+
+#[test]
 fn revision25_header_policy_cli_file_and_defaults() {
     let conf = load_from_args(&["test", "--is-reflector"]).unwrap();
     assert!(conf.reflect_fixed_header_from.is_empty());

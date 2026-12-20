@@ -71,6 +71,12 @@ support grants permission.
 | Fragmented datagrams | Kernel reassembly, no Fragment header | Kernel reassembly, no Fragment header | Dropped |
 | Reverse-path header attachment (sub-TLV 12) | C flag | C flag | C flag |
 
+With both backends compiled, [select pnet](../usage.md#networking) at
+startup for fixed, nested and atomic Fragment headers. The Linux tests
+`tests/header_reflection_wire_test.rs` and `tests/pnet_nested_headers_test.rs`
+exercise this selection in the same all-features binary that defaults to
+nix. The disclosure allowlists remain independent of backend selection.
+
 The [startup report](../usage.md#ipv6-extension-headers) separates capture
 support from permission to disclose headers. The Linux nix backend processes
 ancillary records in `src/receiver/nix.rs::extract_ip_metadata`. If a receive
