@@ -177,7 +177,7 @@ class Evidence(unittest.TestCase):
             path = directory / f"{role}-{link[role]}.pcap"
             path.write_bytes(trace_bytes(role, events))
 
-    def test_crossed_replies_must_precede_learning_and_stay_lost_afterward(self):
+    def crossed(self):
         for role in lag.ROLES:
             name = f"{role}-after.json"
             rows = json.loads((self.root / name).read_bytes())
@@ -187,21 +187,58 @@ class Evidence(unittest.TestCase):
         for i, link in enumerate(LINKS):
             other = LINKS[1 - i]
             spoof = dict(other, reflector_id=link["reflector_id"])
-            events = [(1, False, packet(link, 0, False, False)),
-                      (2, True, packet(spoof, 0, True, False)),
-                      (3, True, packet(link, 0, True, False)),
-                      (4, False, packet(link, 1, False, False)),
-                      (5, True, packet(other, 1, True, False))]
+            events = [(10, False, packet(link, 0, False, False)),
+                      (20, True, packet(spoof, 0, True, False)),
+                      (30, True, packet(link, 0, True, False)),
+                      (40, False, packet(link, 1, False, False)),
+                      (60, True, packet(other, 1, True, False))]
             self.trace(self.root, link, events)
-        with self.assertRaisesRegex(ValueError, "packets_received"):
-            lag.analyze(self.root, profile="crossed-replies")
         self.summaries([dict(row, packets_received=1, packets_lost=1) for row in self.rows])
+        return events
+
+    def test_crossed_replies_must_precede_learning_and_stay_lost_afterward(self):
+        events = self.crossed()
         report = lag.analyze(self.root, profile="crossed-replies")
         self.assertEqual(report["crossed_replies_verified"], 4)
-        events[1] = (3, *events[1][1:])
-        self.trace(self.root, link, events)
+        events[1] = (30, *events[1][1:])
+        self.trace(self.root, LINKS[1], events)
         with self.assertRaisesRegex(ValueError, "event order"):
             lag.analyze(self.root, profile="crossed-replies")
+        self.summaries(self.rows)
+        with self.assertRaisesRegex(ValueError, "packets_received"):
+            lag.analyze(self.root, profile="crossed-replies")
+
+    def test_crossed_in_flight_datagrams_keep_both_host_timestamps(self):
+        events = self.crossed()
+        # The last reply for member 0 crosses the second request for member 1.
+        # The reflector sees member 0's request at 40 and replies on link 1 at 45.
+        # Member 1's request arrives at 50 and its reply leaves on link 0 at 60.
+        path = self.root / "reflector-r1.pcap"
+        reversed_tail = events[:3] + [(45, *events[4][1:]), (50, *events[3][1:])]
+        path.write_bytes(trace_bytes("reflector", reversed_tail))
+        report = lag.analyze(self.root, profile="crossed-replies")
+        self.assertEqual(report["crossed_replies_verified"], 4)
+        self.assertEqual(len(report["pcap_sha256"]), 4)
+
+        # A crossed reply preceding its own request on just one host is invalid.
+        reversed_tail[3] = (35, *events[4][1:])
+        path.write_bytes(trace_bytes("reflector", reversed_tail))
+        with self.assertRaisesRegex(ValueError, "event order"):
+            lag.analyze(self.root, profile="crossed-replies")
+
+    def test_crossed_requires_each_direction_in_order_and_byte_exact(self):
+        events = self.crossed()
+        changed = events[4][2][:-1] + bytes([events[4][2][-1] ^ 1])
+        for bad in (events[:-1], events + [events[-1]], events[:-1] + [events[1]],
+                    events[:-1] + [(60, False, events[4][2])],
+                    events[:-1] + [(60, True, changed)],
+                    [events[0], events[2], events[1], *events[3:]]):
+            for role, name in (("sender", "s1"), ("reflector", "r1")):
+                path = self.root / f"{role}-{name}.pcap"
+                path.write_bytes(trace_bytes(role, bad))
+                with self.subTest(role=role, bad=bad), self.assertRaises(ValueError):
+                    lag.analyze(self.root, profile="crossed-replies")
+                path.write_bytes(trace_bytes(role, events))
 
     def outages(self):
         for failed in range(2):

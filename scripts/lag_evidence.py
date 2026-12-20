@@ -2,6 +2,7 @@
 """Check two-member STAMP captures, counters and failure cases. See doc/testing-lag.md for the profile."""
 
 import argparse
+from collections import deque
 import hashlib
 import hmac
 from ipaddress import ip_address
@@ -197,11 +198,33 @@ class Observation(NamedTuple):
     times: tuple[int, int]  # Sender and reflector host clocks, never subtracted from each other.
 
 
-def observations(root, link, peers, hashes):
+def crossed_pairs(sender, reflector, peers):
+    """Align the two directions separately, retaining the original timestamps."""
+    # Exactly two probes and three replies per cable. Bound the queues even
+    # for malformed input, and never search past a mismatch in one direction.
+    queues = {peers: deque(), peers[::-1]: deque()}
+    for packet, timestamp in reflector:
+        direction = packet[:2]
+        require(direction in queues, "wrong UDP endpoints")
+        queue = queues[direction]
+        require(len(queue) < (2 if direction == peers else 3), "extra crossed packet")
+        queue.append((packet, timestamp))
+    require(len(queues[peers]) == 2 and len(queues[peers[::-1]]) == 3,
+            "incomplete crossed trace")
+    for packet, timestamp in sender:
+        queue = queues.get(packet[:2])
+        require(queue, "unexpected crossed packet or wrong UDP endpoints")
+        yield (packet, timestamp), queue.popleft()
+    require(not any(queues.values()), "incomplete crossed trace")
+
+
+def observations(root, link, peers, hashes, *, crossed=False):
     names = [f"{role}-{link[role]}.pcap" for role in ROLES]
     checksums = [hashlib.sha256(), hashlib.sha256()]
     with (root / names[0]).open("rb") as a, (root / names[1]).open("rb") as b:
-        pairs = zip(packets(a, checksums[0]), packets(b, checksums[1]), strict=True)
+        sender, reflector = packets(a, checksums[0]), packets(b, checksums[1])
+        pairs = (crossed_pairs(sender, reflector, peers) if crossed
+                 else zip(sender, reflector, strict=True))
         for (packet, left), (other, right) in pairs:
             require(packet == other, "endpoint captures disagree")
             src, dst, data = packet
@@ -245,7 +268,7 @@ def check_crossed(root, run, peers, key, hashes):
     """The first reply crosses before learning, the second crosses after learning."""
     links = run["links"]
     require(run["count"] == 2, "crossed replies require exactly two probes per member")
-    traces = [capture(root, link, peers, hashes, 5) for link in links]
+    traces = [list(observations(root, link, peers, hashes, crossed=True)) for link in links]
     for i, link in enumerate(links):
         # The two members run concurrently. Only order events for the same sender ID.
         def for_member(index):

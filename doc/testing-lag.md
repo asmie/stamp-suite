@@ -141,6 +141,14 @@ sender ID, perform the following steps.
 python3 scripts/lag_evidence.py /path/to/crossed-run --profile crossed-replies
 ```
 
+Two datagrams traveling in opposite directions can pass each other on a
+link. The crossed-replies checker pairs the two probes and the three replies
+separately, in capture order within each direction. Both endpoints must agree
+on the UDP addresses, ports and payload of every pair. The checker uses each
+packet’s original timestamps to verify the sequence above for each sender ID
+on both hosts. Baseline and recovery still require matching capture order
+across both directions.
+
 Both failure profiles check event order across interfaces separately on
 each host. Capture both interfaces with the same local clock and use
 sufficient timestamp resolution to distinguish successive events. Use

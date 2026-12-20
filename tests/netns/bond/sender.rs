@@ -259,10 +259,7 @@ fn check_replies(fx: &NetnsFixture, local: SocketAddr, remote: SocketAddr, mode:
     assert_eq!(next, [2, 2]);
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{out:?}");
-    for frames in trace.finish(Some(&out.stdout)) {
-        // Two probes, one valid reply and two crossed replies from the peer.
-        assert_eq!(frames.len(), 5);
-    }
+    trace.finish_crossed(&out.stdout, local, remote);
     let rows = serde_json::Deserializer::from_slice(&out.stdout)
         .into_iter::<Value>()
         .collect::<Result<Vec<_>, _>>()
