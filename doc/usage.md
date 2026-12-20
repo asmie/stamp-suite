@@ -1442,6 +1442,14 @@ stamp-suite --remote-addr 2001:db8::20 --local-addr 2001:db8::10 --attach-ext-hd
   `Cannot attach requested IPv6 header: Operation not permitted`.
 - `--reflected-ipv6-ext-hdr LEN[:SELECTORHEX]` replaces the automatic requests.
   Requests must match attached headers in wire order.
+- Add `--request-reply-ext-hdr` to ask the reflector to generate matching IPv6
+  headers on the reverse path. This is an alias for the original
+  `--reflected-control-no-ext-hdr` flag. In TOML, set
+  `reflected_control_no_ext_hdr = true`. The sender reports the
+  [control flags](measurements.md#ipv6-extension-header-control) separately
+  from Type 13. With Type 12 enabled, the current stamp-suite reflector
+  reports that it cannot add matching headers. With Type 12 disabled, the
+  sender reports the unrecognized parent.
 - `--reflected-fixed-hdr [SELECTORHEX]` requests the received fixed IP header.
 - Header requests need a known egress route MTU. The sender reads it before
   startup and before each send on Linux, on Windows, and on macOS for

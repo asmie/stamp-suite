@@ -184,6 +184,28 @@ can carry several flags. Clear flags, or C on its own, do not prove the values
 are usable, because the HMAC and any earlier M also matter. A TLV missing from
 the reply is not counted as unsupported.
 
+## IPv6 extension header control
+
+When the sender requests matching headers on the reverse path with
+[`--request-reply-ext-hdr`](usage.md#ipv6-extension-headers), text, JSON and
+CSV reports include `measurements.ipv6_ext_control`. The `replies` count
+includes each distinct admitted reply copy once, including late replies and
+burst copies. Each reply contributes to one of the following counters.
+
+| Counter | Meaning |
+| --- | --- |
+| `clear` | One usable IPv6 control child had C clear. This alone cannot confirm which headers arrived. |
+| `cannot_add` | The reflector set C on the IPv6 control child. |
+| `unrecognized` | The Type 12 parent or its IPv6 control child had U set. A parent with U prevents interpretation of its children. |
+| `missing` | The reply omitted the parent or the IPv6 control child. This includes base-only replies. |
+| `unusable` | Integrity checks blocked the feedback, M stopped processing before or at the parent, the child chain was malformed or flagged M or I, or multiple parents or IPv6 control children made the result ambiguous. |
+
+The parent C flag describes reply shaping. It can coexist with either value
+of the child C flag. The [outer TLV counters](#extension-validation-diagnostics)
+still report the parent separately. Control feedback uses the existing
+measurement HMAC policy and leaves RTT accounting and burst progression
+unchanged. Type 13 describes the forward packet independently.
+
 ## Direct Measurement counter window
 
 [RFC 8972 §4.5](https://www.rfc-editor.org/rfc/rfc8972.html#section-4.5)

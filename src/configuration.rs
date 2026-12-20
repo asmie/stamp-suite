@@ -1270,9 +1270,12 @@ pub struct Configuration {
     /// IPv6 extension headers to its own reply packets; a reflector that cannot
     /// do so returns the sub-TLV with the C flag set in its Sub-TLV Flags.
     /// Implies emitting the Reflected Control TLV even when
-    /// `--reflected-control-count` is 1.
+    /// `--reflected-control-count` is 1. Reports the reply control flags
+    /// under measurements.ipv6_ext_control. A clear flag alone does not
+    /// confirm delivery of matching headers.
     #[clap(
         long,
+        visible_alias = "request-reply-ext-hdr",
         help_heading = "Reflected Test Packet Control",
         hide_short_help = true
     )]

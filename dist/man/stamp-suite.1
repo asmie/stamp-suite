@@ -567,7 +567,7 @@ Requested reply packet length for the Reflected Test Packet Control TLV. Applied
 Inter\-packet gap in nanoseconds for the Reflected Test Packet Control TLV. Ignored unless `\-\-reflected\-control\-count` > 1
 .TP
 \fB\-\-reflected\-control\-no\-ext\-hdr\fR
-Append the IPv6 Extension Header Control sub\-TLV (draft\-ietf\-ippm\-stamp\-ext\-hdr\-26 §5.1) to the Reflected Test Packet Control TLV. The sub\-TLV asks the reflector to add matching IPv6 extension headers to its own reply packets; a reflector that cannot do so returns the sub\-TLV with the C flag set in its Sub\-TLV Flags. Implies emitting the Reflected Control TLV even when `\-\-reflected\-control\-count` is 1
+Append the IPv6 Extension Header Control sub\-TLV (draft\-ietf\-ippm\-stamp\-ext\-hdr\-26 §5.1) to the Reflected Test Packet Control TLV. The sub\-TLV asks the reflector to add matching IPv6 extension headers to its own reply packets; a reflector that cannot do so returns the sub\-TLV with the C flag set in its Sub\-TLV Flags. Implies emitting the Reflected Control TLV even when `\-\-reflected\-control\-count` is 1. Reports the reply control flags under measurements.ipv6_ext_control. A clear flag alone does not confirm delivery of matching headers
 .TP
 \fB\-\-reflected\-control\-max\-count\fR \fI<REFLECTED_CONTROL_MAX_COUNT>\fR [default: 0]
 Maximum replies per Reflected Test Packet Control request (RFC 10052 §3). Requests above the cap receive one C\-flagged reply.

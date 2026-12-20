@@ -4,6 +4,7 @@
 //! summaries, and text, JSON and CSV reports.
 
 pub use crate::sender::ecn::{EcnDirectionSummary, EcnSummary, EcnUnknownSummary};
+pub use crate::sender::ext_control::Ipv6ExtControlSummary;
 pub use crate::sender::measurements::{
     CounterPoint, DelaySummary, DirectSummary, FollowUpSummary, MeasurementSummary,
 };
@@ -685,6 +686,10 @@ impl StatsSnapshot {
             self.quantile_precision.relative_error_bound * 100.0,
         )?;
         if let Some(m) = &self.measurements {
+            if let Some(c) = &m.ipv6_ext_control {
+                writeln!(out, "{prefix}IPv6 extension header control flags for {} replies, {} clear, {} cannot add, {} unrecognized, {} missing, {} unusable",
+                    c.replies, c.clear, c.cannot_add, c.unrecognized, c.missing, c.unusable)?;
+            }
             if let Some(e) = &m.ecn {
                 writeln!(out, "{prefix}ECN observations: {} replies, {} usable CoS, {} unavailable; requested {}, configured egress {} (socket setting)",
                     e.replies, e.usable_cos, e.unavailable_cos, e.requested_ecn,

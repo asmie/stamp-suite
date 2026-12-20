@@ -407,6 +407,14 @@ every IPv6 Extension Header Control sub-TLV in Type 12, duplicates included.
 This is the draft's cannot-add response (§5.1 rule 4). Both backends use it,
 because attaching headers to replies is not implemented.
 
+The sender [reports the control response](../measurements.md#ipv6-extension-header-control)
+separately from header delivery. `src/sender/ext_control.rs::outcome` reads
+the IPv6 child after admission and deduplication.
+`tests/sender_measurement_test.rs::sender_reports_ipv6_ext_control_only_for_admitted_unique_replies`
+checks clear and set C, parent U, missing and malformed responses and
+integrity failures against an independent peer. These diagnostics leave
+reverse-direction header observation and generation open.
+
 ### Session state
 
 `src/sender/session_state.rs::Monitor` runs in `Measurements` after the

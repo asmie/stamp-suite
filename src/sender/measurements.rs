@@ -99,6 +99,9 @@ pub struct MeasurementSummary {
     /// Present only when CoS was requested; counts admitted unique reply copies.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ecn: Option<super::ecn::EcnSummary>,
+    /// Present only for senders requesting reverse IPv6 extension headers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ipv6_ext_control: Option<super::ext_control::Ipv6ExtControlSummary>,
     /// Per-target pending limit; zero preserves unlimited retention.
     pub pending_limit: u32,
     /// Unanswered records retained, including records finalized as lost at shutdown.
@@ -283,6 +286,20 @@ pub(super) struct Measurements {
     direct: Direct,
 }
 impl Measurements {
+    pub(super) fn enable_ipv6_ext_control(&mut self) {
+        self.summary.ipv6_ext_control = Some(Default::default());
+    }
+
+    pub(super) fn record_ipv6_ext_control(
+        &mut self,
+        tlvs: Option<&crate::tlv::TlvList>,
+        info: Option<&super::TlvTelemetry>,
+    ) {
+        if let Some(summary) = self.summary.ipv6_ext_control.as_mut() {
+            summary.record(tlvs, info);
+        }
+    }
+
     pub(super) fn enable_ecn(&mut self, requested: u8, configured: Option<u8>) {
         self.summary.ecn = Some(super::ecn::EcnSummary::new(requested, configured));
     }

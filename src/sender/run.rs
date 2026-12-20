@@ -261,6 +261,9 @@ impl SenderRun {
         if conf.cos {
             measurements.enable_ecn(conf.ecn, transport.configured_egress_ecn);
         }
+        if conf.reflected_control_no_ext_hdr {
+            measurements.enable_ipv6_ext_control();
+        }
         measurements.monitor = Some(session_state::Monitor::new(
             conf.session_loss_threshold,
             Duration::from_secs(u64::from(conf.timeout)),

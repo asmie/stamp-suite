@@ -2,6 +2,7 @@ mod access_report;
 mod burst;
 mod congestion;
 pub(crate) mod ecn;
+pub(crate) mod ext_control;
 pub(crate) mod measurements;
 mod observer;
 mod packet;
@@ -731,6 +732,7 @@ fn process_response_at(
             );
         }
         measurements.record_ecn(telemetry.as_ref().and_then(|t| t.cos), reply_ecn);
+        measurements.record_ipv6_ext_control(reply_tlvs.as_ref(), telemetry.as_ref());
         let t4_ns = timestamp_to_unix_nanos(sender_recv_ts, clock_source, reference);
         measurements.observe(ReplyObservation {
             key,

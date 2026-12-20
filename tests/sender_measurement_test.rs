@@ -1479,3 +1479,71 @@ fn explicit_zero_count_never_requests_a_reply_or_records_loss() {
     assert_eq!(stats["measurements"]["requested_replies"], 0);
     assert_eq!(stats["measurements"]["pending_probes"], 0);
 }
+
+#[test]
+fn sender_reports_ipv6_ext_control_only_for_admitted_unique_replies() {
+    for mode in Mode::ALL {
+        let auth = mode.authenticated();
+        let peer = UdpSocket::bind(("::1", 0)).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut extra = vec!["--request-reply-ext-hdr"];
+        if mode == Mode::Keyed {
+            extra.extend(mode.key_args());
+        }
+        let sender = Sender::start_profile(&peer, auth, 6, 1, false, &extra);
+        let mut request = [0; 512];
+        for index in 0..6 {
+            let (len, source) = peer.recv_from(&mut request).unwrap();
+            let request = &request[..len];
+            let mut control = request[mode.base()..mode.base() + 16].to_vec();
+            assert_eq!(
+                control,
+                [0x80, 12, 0, 12, 0, 0, 0, 1, 0, 0, 0, 0, 0, 12, 0, 0]
+            );
+            control[0] = 0;
+            match index {
+                0 => control[0] = 0x10,  // shaping C, child clear
+                1 => control[12] = 0x10, // child C
+                2 => control[0] = 0x80,  // unsupported Type 12
+                3 => control.clear(),
+                4 => control[12] = 0x40,
+                _ if !mode.keyed() => control[12] = 0x20,
+                _ => {}
+            }
+            let encode = |request: &[u8]| {
+                let mut bytes = reply_with_extensions(request, auth, &control);
+                if mode == Mode::Keyed && !control.is_empty() {
+                    let digest = mode.tlv_digest(&bytes);
+                    bytes.extend_from_slice(&[0, 8, 0, 16]);
+                    bytes.extend_from_slice(&digest);
+                }
+                bytes
+            };
+            if index == 0 {
+                let mut stale = request.to_vec();
+                stale[mode.timestamp()] ^= 1;
+                peer.send_to(&encode(&stale), source).unwrap();
+            }
+            let mut bytes = encode(request);
+            if index == 5 && mode.keyed() {
+                *bytes.last_mut().unwrap() ^= 1;
+            }
+            peer.send_to(&bytes, source).unwrap();
+            if index == 0 {
+                peer.send_to(&bytes, source).unwrap();
+            }
+        }
+        let stats = sender.finish();
+        let m = &stats["measurements"];
+        assert_eq!(m["duplicate_replies"], 1, "{mode:?} {stats}");
+        assert_eq!(m["mismatched_replies"], 1);
+        assert_eq!(
+            m["ipv6_ext_control"],
+            serde_json::json!({
+                "replies": 6, "clear": 1, "cannot_add": 1,
+                "unrecognized": 1, "missing": 1, "unusable": 2
+            }),
+            "{mode:?} {stats}"
+        );
+    }
+}

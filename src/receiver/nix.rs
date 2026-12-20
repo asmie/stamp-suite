@@ -68,7 +68,8 @@ pub async fn run_receiver(
 ///
 /// Ownership transfers to the receiver without releasing its port. The bound
 /// endpoint must match the configuration (port zero accepts the assigned port).
-/// Socket options and nonblocking mode are configured as for [`run_receiver`].
+/// Socket options and nonblocking mode match the nix backend of
+/// [`run_receiver`](crate::receiver::run_receiver).
 pub async fn run_receiver_with_socket(
     conf: &Configuration,
     shared: &ReceiverSharedState,

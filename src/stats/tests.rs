@@ -1140,3 +1140,38 @@ fn ecn_directional_report_preserves_transition_matrix_and_outcome_labels() {
     assert_eq!(measurements["ecn"]["forward"]["bleaching"], 1);
     assert_eq!(measurements["ecn"]["forward"]["ce_marked"], 1);
 }
+
+#[test]
+fn ipv6_ext_control_uses_existing_report_containers_only_when_requested() {
+    let absent = serde_json::to_value(MeasurementSummary::default()).unwrap();
+    assert!(absent.get("ipv6_ext_control").is_none());
+    let snap = RttCollector::new()
+        .snapshot(5, 0)
+        .with_measurements(MeasurementSummary {
+            ipv6_ext_control: Some(Ipv6ExtControlSummary {
+                replies: 5,
+                clear: 1,
+                cannot_add: 2,
+                unrecognized: 0,
+                missing: 1,
+                unusable: 1,
+            }),
+            ..Default::default()
+        });
+    let render = |format| {
+        let mut out = Vec::new();
+        snap.write_report(&mut out, format, false, true).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    assert!(render(OutputFormat::Text)
+        .contains("1 clear, 2 cannot add, 0 unrecognized, 1 missing, 1 unusable"));
+    let json: serde_json::Value = serde_json::from_str(&render(OutputFormat::Json)).unwrap();
+    let csv = render(OutputFormat::Csv);
+    let measurements: serde_json::Value =
+        serde_json::from_str(&csv_report(&csv)["measurements"]).unwrap();
+    assert_eq!(
+        measurements["ipv6_ext_control"],
+        json["measurements"]["ipv6_ext_control"]
+    );
+    assert_eq!(measurements["ipv6_ext_control"]["cannot_add"], 2);
+}

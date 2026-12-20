@@ -22,6 +22,8 @@ mod residual_ber;
 mod traits;
 mod typed;
 
+pub(crate) use self::core::REFLECTED_CONTROL_TLV_FIXED_FIELDS_SIZE;
+
 // Public API. These re-exports are the module's only external surface.
 
 pub use diagnostics::{TlvConformanceErrors, TlvConformanceReason};

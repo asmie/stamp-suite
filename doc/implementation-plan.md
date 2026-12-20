@@ -191,6 +191,12 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     Exclude sender-specific routing information. Inspect the returned headers
     at the sender. Test control absent, permission denied, cannot-add flags,
     MTU pressure and independent SRv6 routing. Preserve default denial.
+
+    **22a implemented.** The sender [reports IPv6 control feedback](measurements.md#ipv6-extension-header-control)
+    for each admitted reply copy. Tests distinguish the child C flag from
+    packet shaping, malformed responses, failed integrity and duplicates.
+    Reverse-path header capture and generation remain open.
+
 23. **Validate provisioning.** Check sender ports against a configured local
     reflector inventory, including distinct bind addresses. Calculate aggregate
     packet, byte and burst demand against configured receive capacity. Test
