@@ -87,6 +87,19 @@ pub async fn run_receiver_with_socket(
         ));
     }
     let is_ipv6 = bound.is_ipv6();
+    #[cfg(target_os = "linux")]
+    let mut lag = conf
+        .lag_members
+        .as_deref()
+        .map(|path| crate::lag::reflector::Reflector::load(conf, path))
+        .transpose()?;
+    #[cfg(not(target_os = "linux"))]
+    if conf.lag_members.is_some() {
+        return Err(crate::StartupError::config("--lag-members requires Linux"));
+    }
+    let interface = conf.interface.as_deref();
+    #[cfg(target_os = "linux")]
+    let interface = interface.or_else(|| lag.as_ref().map(|l| l.bond()));
     shared
         .listen_port
         .store(bound.port(), std::sync::atomic::Ordering::Relaxed);
@@ -96,7 +109,7 @@ pub async fn run_receiver_with_socket(
     // Route-MTU lookups for replies must use the interface or VRF the socket
     // is bound to, not the default routing table.
     let mut bound_oif = 0;
-    if let Some(name) = conf.interface.as_deref() {
+    if let Some(name) = interface {
         crate::net_policy::bind_to_interface(&std_socket, name)
             .map_err(|e| crate::StartupError::io(format!("Cannot bind to interface {name}"), e))?;
         bound_oif = ::nix::net::if_::if_nametoindex(name).map_err(|e| {
@@ -280,6 +293,17 @@ pub async fn run_receiver_with_socket(
             std::mem::size_of_val(&enable) as libc::socklen_t,
         )
     };
+    #[cfg(target_os = "linux")]
+    if lag.is_some() {
+        if pktinfo_result < 0 {
+            return Err(crate::StartupError::io(
+                "Cannot enable LAG packet info",
+                std::io::Error::last_os_error(),
+            ));
+        }
+        crate::lag::enable_receive_marks(&std_socket)
+            .map_err(|e| crate::StartupError::io("Cannot enable SO_RCVMARK for LAG requests", e))?;
+    }
     if pktinfo_result < 0 {
         log::warn!(
             "Failed to enable destination address reception: {} (Location TLV may use bind address)",
@@ -300,9 +324,8 @@ pub async fn run_receiver_with_socket(
         } else {
             #[cfg(target_os = "linux")]
             let want_hw = conf.hwtstamp == HwTsMode::On && {
-                let iface = conf
-                    .interface
-                    .clone()
+                let iface = interface
+                    .map(str::to_owned)
                     .or_else(|| hwtstamp::interface_for_addr(conf.local_addr));
                 let cap = hwtstamp::probe(iface.as_deref());
                 cap.any_hw_supported()
@@ -406,14 +429,40 @@ pub async fn run_receiver_with_socket(
             let transmission = &mut queued.transmission;
             #[cfg(all(feature = "hwtstamp", target_os = "linux"))]
             let before = transmission.remaining;
+            #[cfg(target_os = "linux")]
+            let mut monitor_error = None;
             let sent = transmission.send_next_with_mtu(
                 &counters,
                 &shared.rate_limiter,
                 |target, options, refresh| {
                     mtu_cache.payload_cap(local_addr, target, options, refresh)
                 },
-                |bytes, target, options| datagram_sender.send(bytes, target, options),
+                |bytes, target, options| {
+                    // Recheck even for delayed copies and retries. The only
+                    // send owner also owns the link monitor, without a lock.
+                    #[cfg(target_os = "linux")]
+                    if let Some(inventory) = lag.as_mut() {
+                        let mark = options
+                            .lag_mark
+                            .ok_or_else(|| std::io::Error::other("missing LAG mark"))?;
+                        match inventory.ready(mark) {
+                            Ok(true) => (),
+                            Ok(false) => {
+                                return Err(std::io::Error::other("LAG member unavailable"))
+                            }
+                            Err(error) => {
+                                monitor_error = Some(error);
+                                return Err(std::io::Error::other("LAG monitor invalidated"));
+                            }
+                        }
+                    }
+                    datagram_sender.send(bytes, target, options)
+                },
             );
+            #[cfg(target_os = "linux")]
+            if let Some(error) = monitor_error {
+                return Err(crate::StartupError::config(error));
+            }
             #[cfg(all(feature = "hwtstamp", target_os = "linux"))]
             if let (Some(sequence), true) = (sent, kernel_ts.tx_kernel) {
                 tx_id_map.insert(
@@ -589,14 +638,9 @@ pub async fn run_receiver_with_socket(
                     );
 
                     // Extract the kernel receive timestamp (T2) when enabled.
-                    // Must happen here while `msg` (and its cmsg buffer) is alive.
                     #[cfg(feature = "hwtstamp")]
                     let (rx_timestamp, rx_method) = if kernel_ts.rx_kernel {
-                        match msg
-                            .cmsgs()
-                            .ok()
-                            .and_then(crate::hwtstamp::extract_kernel_rx_timestamp)
-                        {
+                        match metadata.timestamp {
                             Some(k) => (
                                 Some(crate::time::timestamp_from_parts(
                                     k.secs,
@@ -642,9 +686,28 @@ pub async fn run_receiver_with_socket(
                     };
 
                     #[cfg(target_os = "linux")]
+                    let member = if let Some(inventory) = lag.as_mut() {
+                        let key = crate::session_identity::SessionKey {
+                            client: src_addr,
+                            local: packet_local_addr,
+                            ssid: super::peek_ssid(&buf[..len], core.settings.use_auth),
+                            sender_micro_session_id: None,
+                        };
+                        let member = inventory
+                            .resolve(key, metadata.mark.value())
+                            .map_err(crate::StartupError::config)?;
+                        if ingress_ifindex != Some(bound_oif) || member.is_none() {
+                            counters.record_drop("processing_rejected");
+                            continue;
+                        }
+                        member
+                    } else {
+                        None
+                    };
+                    #[cfg(target_os = "linux")]
                     let captured = super::CapturedHeaders {
                         fixed_headers: Vec::new(),
-                        ipv6_ext_headers: extract_ipv6_ext_headers(&msg),
+                        ipv6_ext_headers: metadata.ipv6_ext_headers,
                     };
 
                     let packet = ReceivedPacket {
@@ -656,6 +719,8 @@ pub async fn run_receiver_with_socket(
                         dscp: received_dscp,
                         ecn: received_ecn,
                         ingress_ifindex,
+                        #[cfg(target_os = "linux")]
+                        member,
                         src_mac: None, // a UDP socket does not see the link layer
                         // A UDP socket cannot read fixed IP headers, so Type 14
                         // requests get C (draft-ietf-ippm-stamp-ext-hdr-26 §6.1).
@@ -706,6 +771,12 @@ struct IpMetadata {
     ttl: Option<u8>,
     tos: Option<u8>,
     destination: Option<(IpAddr, u32)>,
+    #[cfg(feature = "hwtstamp")]
+    timestamp: Option<crate::hwtstamp::KernelTimestamp>,
+    #[cfg(target_os = "linux")]
+    mark: crate::lag::ReceiveMark,
+    #[cfg(target_os = "linux")]
+    ipv6_ext_headers: Vec<u8>,
 }
 
 /// Decode the first value of each kind in a single pass. In particular, avoid
@@ -733,6 +804,21 @@ fn extract_ip_metadata(cmsgs: impl Iterator<Item = ControlMessageOwned>) -> IpMe
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             ControlMessageOwned::Ipv6TClass(class) => {
                 meta.tos.get_or_insert(class.clamp(0, 255) as u8);
+            }
+            #[cfg(target_os = "linux")]
+            ControlMessageOwned::Unknown(ref raw) => {
+                meta.mark.observe(&cmsg);
+                let header = &raw.cmsg_header;
+                let is_ext = header.cmsg_level == libc::IPPROTO_IPV6
+                    && matches!(
+                        header.cmsg_type,
+                        libc::IPV6_HOPOPTS | libc::IPV6_DSTOPTS | libc::IPV6_RTHDR
+                    );
+                let bytes = &raw.data_bytes;
+                // Preserve wire order. Hdr Ext Len counts 8-octet units after the first eight.
+                if is_ext && bytes.len() >= 2 && bytes.len() == (usize::from(bytes[1]) + 1) * 8 {
+                    meta.ipv6_ext_headers.extend_from_slice(bytes);
+                }
             }
             #[cfg(target_os = "macos")]
             ControlMessageOwned::Unknown(raw) => {
@@ -764,10 +850,12 @@ fn extract_ip_metadata(cmsgs: impl Iterator<Item = ControlMessageOwned>) -> IpMe
                 meta.destination
                     .get_or_insert((IpAddr::V6(addr), info.ipi6_ifindex));
             }
+            #[cfg(feature = "hwtstamp")]
+            other if meta.timestamp.is_none() => {
+                meta.timestamp =
+                    crate::hwtstamp::extract_kernel_rx_timestamp(std::iter::once(other));
+            }
             _ => continue,
-        }
-        if meta.ttl.is_some() && meta.tos.is_some() && meta.destination.is_some() {
-            break;
         }
     }
     meta
@@ -838,38 +926,6 @@ fn darwin_hop_metadata_rejects_unrelated_or_malformed_controls() {
             None
         );
     }
-}
-
-/// IPv6 Hop-by-Hop, Destination Options and Routing headers from ancillary
-/// data, concatenated in the order Linux reports them, which is wire order.
-/// Each record keeps its Next Header and Hdr Ext Len octets. Truncated
-/// ancillary data yields nothing, so requests get the C flag.
-#[cfg(target_os = "linux")]
-fn extract_ipv6_ext_headers(msg: &nix::sys::socket::RecvMsg<SockaddrStorage>) -> Vec<u8> {
-    let mut headers = Vec::new();
-    if msg.flags.contains(MsgFlags::MSG_CTRUNC) {
-        return headers;
-    }
-    let Ok(cmsgs) = msg.cmsgs() else {
-        return headers;
-    };
-    for cmsg in cmsgs {
-        let ControlMessageOwned::Unknown(unknown) = cmsg else {
-            continue;
-        };
-        let header = &unknown.cmsg_header;
-        let is_ext = header.cmsg_level == libc::IPPROTO_IPV6
-            && matches!(
-                header.cmsg_type,
-                libc::IPV6_HOPOPTS | libc::IPV6_DSTOPTS | libc::IPV6_RTHDR
-            );
-        let bytes = &unknown.data_bytes;
-        // Hdr Ext Len counts 8-octet units after the first eight.
-        if is_ext && bytes.len() >= 2 && bytes.len() == (usize::from(bytes[1]) + 1) * 8 {
-            headers.extend_from_slice(bytes);
-        }
-    }
-    headers
 }
 
 #[cfg(test)]

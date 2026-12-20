@@ -1045,13 +1045,13 @@ pub struct Configuration {
     #[clap(long, help_heading = "Return Path", hide_short_help = true)]
     pub return_path_allow_alternate: bool,
 
-    /// Run all members of one Linux bond inventory session from a TOML file.
-    /// Requires explicit endpoints, tc fw redirects on the bond and distinct
-    /// tc skbedit ingress marks on the members. Reject replies on the wrong link.
+    /// Select Linux bond members from a TOML inventory. Requires explicit endpoints,
+    /// tc fw redirects and distinct skbedit ingress marks. The nix reflector
+    /// accepts only mapped micro-sessions and replies on the receiving member.
     #[clap(
         long,
         value_name = "PATH",
-        help_heading = "Sender TLVs",
+        help_heading = "Endpoints",
         hide_short_help = true
     )]
     pub lag_members: Option<PathBuf>,
@@ -1062,9 +1062,9 @@ pub struct Configuration {
     #[clap(long, value_parser = parse_u16_nonzero_dec_or_hex, help_heading = "Sender TLVs", hide_short_help = true)]
     pub micro_session_id: Option<u16>,
 
-    /// Configured reflector ID for RFC 9534 TLV validation; no physical-link association.
-    /// When set, the reflector fills this ID into reflected Micro-session ID TLVs;
-    /// without it, it replies with ID 0, which micro-session senders reject.
+    /// Set a single RFC 9534 reflector ID for numeric validation. On a sender,
+    /// require this peer ID. A reflector without this option or --lag-members
+    /// replies with ID 0, which micro-session senders reject.
     /// Accepts decimal (e.g. `171`) or `0x`-prefixed hex (e.g. `0xab`).
     #[clap(long, value_parser = parse_u16_nonzero_dec_or_hex, help_heading = "Sender TLVs", hide_short_help = true)]
     pub reflector_member_link_id: Option<u16>,
@@ -2184,13 +2184,23 @@ impl Configuration {
     /// Micro-session IDs (RFC 9534).
     fn validate_micro_session(&self) -> Result<(), ConfigurationError> {
         if self.lag_members.is_some() {
-            if !cfg!(target_os = "linux") || self.is_reflector {
-                return Err(invalid("--lag-members requires a Linux sender"));
+            if !cfg!(target_os = "linux") {
+                return Err(invalid("--lag-members requires Linux"));
             }
             if self.micro_session_id.is_some() || self.reflector_member_link_id.is_some() {
                 return Err(invalid("--lag-members conflicts with single-session IDs"));
             }
-            if self.remote_addr.len() != 1
+            if self.is_reflector {
+                if cfg!(all(feature = "ttl-pnet", not(feature = "ttl-nix"))) {
+                    return Err(invalid("--lag-members requires the nix reflector backend"));
+                }
+                if self.tlv_mode != TlvHandlingMode::Echo
+                    || self.local_addr.is_unspecified()
+                    || self.local_port == 0
+                {
+                    return Err(invalid("--lag-members requires --tlv-mode echo and a concrete reflector address and nonzero port"));
+                }
+            } else if self.remote_addr.len() != 1
                 || self.local_addr.is_unspecified()
                 || self.remote_ip().is_unspecified()
                 || self.local_port == 0

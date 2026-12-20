@@ -23,12 +23,12 @@ privileges. Build the pnet reflector first (see
 
 ```sh
 cargo test --locked --test netns_conformance --no-run --message-format=json > /tmp/netns-artifacts.json
-python3 scripts/run_privileged_test.py /tmp/netns-artifacts.json netns_conformance 17 \
+python3 scripts/run_privileged_test.py /tmp/netns-artifacts.json netns_conformance 18 \
   sudo env STAMP_NETNS_TESTS=1 STAMP_NETNS_PNET_BIN="$PWD/target/pnet/debug/stamp-suite"
 ```
 
 `scripts/run_privileged_test.py` picks exactly one test executable from the
-Cargo JSON and checks that it lists the expected number of ignored tests (17
+Cargo JSON and checks that it lists the expected number of ignored tests (18
 here). It sets `STAMP_REQUIRE_PRIVILEGED=1` after the prefix command and runs
 the tests serially with their output shown. The count check stops a build with
 the wrong features from passing with an empty suite. Effective root can be
@@ -84,7 +84,7 @@ Extra prerequisites per scenario:
 | 3 and 3b, SRv6 return path | `net.ipv6.conf.all.seg6_enabled` not 0 (kernel SRv6 support) |
 | 3d, SR-MPLS return path | Linux MPLS routing and IP encapsulation. Load `mpls_router` and `mpls_iptunnel` on the host before entering a user namespace. |
 | 4b, pnet header capture | `STAMP_NETNS_PNET_BIN` set to a reflector built with `ttl-pnet` |
-| 9 through 12, bond members | `tc` (iproute2), Linux bonding, `sch_ingress`, `cls_fw`, `cls_matchall`, `act_mirred`, `act_skbedit`, per-message `SO_MARK` and `SO_RCVMARK` |
+| 9 through 13, bond members | `tc` (iproute2), Linux bonding, `sch_ingress`, `cls_fw`, `cls_matchall`, `act_mirred`, `act_skbedit`, per-message `SO_MARK` and `SO_RCVMARK` |
 
 Set `STAMP_NETNS_CAPTURE_DIR` to a directory to keep each completed pcap (see
 [Retaining successful SRv6 evidence](#retaining-successful-srv6-evidence)).
@@ -110,6 +110,7 @@ Set `STAMP_NETNS_CAPTURE_DIR` to a directory to keep each completed pcap (see
 | 10 | `scenario_10_lag_member_inventory` | [Member inventory](#bond-inventory-and-link-changes) on both endpoints. Check session isolation, link recovery and stale identity rejection. |
 | 11 | `scenario_11_lag_sender_steering` | [Sender steering](#sender-member-steering) across two virtual members, including startup and live rule removal. |
 | 12 | `scenario_12_lag_sender_ingress` | [Sender ingress](#sender-member-ingress) with wrong-link replies and filter changes during the final wait. |
+| 13 | `scenario_13_lag_reflector` | [Reflector member selection](#reflector-member-selection) with ID learning, return-path conflicts and carrier loss. |
 
 ### Reading the routed captures
 
@@ -272,6 +273,27 @@ and a receive mark that matches a transmit mark. The test repeats the
 conflicts with one link omitted from the inventory, accepts that subset
 after restoring distinct marks and rejects an additional ingress filter
 on the bond itself.
+
+### Reflector member selection
+
+Run `netns::bond::reflector::scenario_13_lag_reflector` with the
+[scenario 9 command](#bond-member-experiment). The CLI sender and reflector
+share one UDP port pair over two veth links. Captures at the reflector
+check the requests and replies on each lower interface for open IPv4 and
+authenticated IPv6. Sender IDs 42 and 7 learn reflector IDs 501 and 502
+respectively. The second probe on each link must carry the learned ID.
+
+A controlled peer checks session and member selection, duplicate IDs and
+a mismatched reflector ID. After a corrupt authenticated request, a valid
+request with the same sequence must still work with replay protection.
+Same Link returns on the arrival member. An enabled alternate address and
+No Reply both suppress the response.
+
+The peer receives two copies of a Type 12 burst, then drops one link
+between copies of the next burst. The other member must still work and
+must never carry the missing copy. New probes succeed after restoration.
+Removing the egress redirect during a final authenticated burst must stop
+the reflector before the next copy. These checks cover virtual links only.
 
 ## Building the pnet reflector for scenario 4b
 

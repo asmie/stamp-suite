@@ -123,7 +123,7 @@ async fn run_members(
     let want_mark = false;
     #[cfg(target_os = "linux")]
     if want_mark {
-        crate::lag::enable_receive_marks(&transport.socket)
+        crate::lag::enable_receive_marks(transport.socket.as_ref())
             .map_err(|e| StartupError::io("Cannot enable SO_RCVMARK for LAG replies", e))?;
     }
 

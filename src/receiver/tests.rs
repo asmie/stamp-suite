@@ -4,6 +4,56 @@ use std::net::{IpAddr, Ipv4Addr};
 mod rotation;
 
 #[test]
+fn lag_admission_rejects_ambiguous_or_unverified_members_before_session_updates() {
+    let key = HmacKey::new(vec![0xab; 16]).unwrap();
+    let manager = Arc::new(SessionManager::new(None, None));
+    let counters = ReflectorCounters::new();
+    let ctx = ProcessingContext {
+        hmac_key: Some(&key),
+        session_manager: Some(&manager),
+        ..test_ctx(0, 0)
+    };
+    let run = |tail: &[u8]| {
+        let mut data = vec![0; UNAUTH_BASE_SIZE];
+        data[13] = 1;
+        data.extend(tail);
+        process_live_packet(
+            &data,
+            loopback_src(),
+            64,
+            false,
+            &ctx,
+            LivePolicy {
+                counters: &counters,
+                drop_replayed: true,
+                member_id: Some(501),
+            },
+        )
+    };
+    let valid = [0x80, 11, 0, 4, 0, 7, 0, 0];
+    for tail in [
+        vec![],
+        valid[..7].to_vec(),
+        [valid, valid].concat(),
+        vec![0x80, 11, 0, 4, 0, 0, 0, 0],
+        vec![0x80, 11, 0, 4, 0, 7, 1, 246],
+        [valid.as_slice(), &[1]].concat(),
+        [valid.as_slice(), &[0x80, 8, 0, 16], &[0; 16]].concat(),
+        [&[0x80, 4, 0, 1, 0], valid.as_slice()].concat(),
+    ] {
+        assert!(run(&tail).is_none(), "{tail:?}");
+        assert_eq!(manager.session_count(), 0);
+    }
+    let (response, session, _) = run(&valid).unwrap();
+    assert_eq!(
+        &response.data[UNAUTH_BASE_SIZE..],
+        &[0, 11, 0, 4, 0, 7, 1, 245]
+    );
+    assert_eq!(session.get_received_count(), 1);
+    assert!(run(&valid).is_none());
+}
+
+#[test]
 fn selected_key_survives_rotation_and_cos_fallback() {
     for auth in [false, true] {
         let selected = HmacKey::new(vec![0xAB; 16]).unwrap();

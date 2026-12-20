@@ -200,6 +200,33 @@ fn sample(auth: bool, action: ReturnPathAction) -> Transmission {
     )
 }
 
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "ttl-nix", not(feature = "ttl-pnet"))
+))]
+#[test]
+fn lag_mark_survives_cos_retry_and_route_failure_cannot_unpin_it() {
+    let member = crate::lag::reflector::Member { id: 501, mark: 101 };
+    let mut tx = sample(true, ReturnPathAction::SameLink(7)).pin_member(member, Some(7));
+    let counters = ReflectorCounters::new();
+    let mut calls = 0;
+    let sent = tx.send_next(&counters, &RateLimiter::new(0), |data, _, opts| {
+        calls += 1;
+        assert_eq!(opts.egress_ifindex, Some(7));
+        assert_eq!(opts.lag_mark, Some(101));
+        verify_signatures(data);
+        if calls == 1 {
+            Err(cos_apply_error(io::Error::other("tos unavailable")))
+        } else {
+            Err(io::Error::other("no route"))
+        }
+    });
+    assert!(sent.is_none());
+    assert_eq!(calls, 2);
+    assert_eq!(tx.remaining, 0);
+    assert_eq!(tx.session.get_transmitted_count(), 0);
+}
+
 fn verify_signatures(data: &[u8]) {
     let key = HmacKey::new(vec![0xCD; 16]).unwrap();
     assert_eq!(
@@ -368,6 +395,8 @@ fn socket_owner_keeps_interleaved_metadata_and_pmtu_policy_isolated() {
                 source,
                 egress_ifindex: None,
                 mpls: None,
+                #[cfg(target_os = "linux")]
+                lag_mark: None,
                 srh: None,
                 dont_fragment: controlled,
             };
@@ -1089,6 +1118,8 @@ fn attempt_route_fallbacks_are_ordered_and_finite() {
                 source: Some("127.0.0.3".parse().unwrap()),
                 egress_ifindex: Some(7),
                 mpls: None,
+                #[cfg(target_os = "linux")]
+                lag_mark: None,
                 srh: Some(Arc::from([0u8; 24])),
                 dont_fragment: true,
             },

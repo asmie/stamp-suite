@@ -351,8 +351,9 @@ unsolicited replies for learning.
 Sessions without micro-session options accept replies that carry no
 Micro-session ID TLV.
 
-The reflector needs its own `--reflector-member-link-id`. Without it, the
-reflector answers every Micro-session ID TLV with Reflector ID 0 and logs a
+Configure the reflector with `--reflector-member-link-id` for a single ID
+or a [Linux bond inventory](#reflecting-probes-on-a-linux-bond) for several
+members. Without either option, the reflector answers every Micro-session ID TLV with Reflector ID 0 and logs a
 warning. Zero identifies no member link
 ([RFC 9534 §3.2](https://www.rfc-editor.org/rfc/rfc9534.html#section-3.2)),
 so the sender rejects those replies and logs
@@ -490,8 +491,59 @@ responsibility. Ensure no other path can assign these receive marks.
 [Scenario 11](testing-netns.md#sender-member-steering) checks egress on
 two veth links. [Scenario 12](testing-netns.md#sender-member-ingress)
 checks wrong-link replies. Physical NICs and dynamic aggregation remain
-unqualified. The stamp-suite reflector still uses a configured ID and
-does not yet steer replies to the receiving member.
+unqualified.
+
+### Reflecting probes on a Linux bond
+
+Use a dedicated Linux reflector with the nix backend (the default).
+The pnet-only backend cannot supply the receive mark for each datagram.
+On the reflector host, prepare the same [bond and traffic control rules](#steering-probes-on-a-linux-bond)
+using its local interface names. Reserve the marks on that host and grant
+the reflector permission to bind to the bond and set per-message `SO_MARK`.
+
+For the sender example above, save this inventory as `reflector.toml`.
+The session key has the same endpoint order on both hosts. The reflector
+assigns its own IDs to its local interfaces.
+
+```toml
+bond = "bond0"
+
+[[session]]
+key = "7,192.0.2.1:49152,192.0.2.2:862"
+members = [
+  { id = 501, interface = "enp1s0" },
+  { id = 502, interface = "enp2s0" },
+]
+```
+
+```sh
+stamp-suite -i --local-addr 192.0.2.2 --local-port 862 --lag-members reflector.toml
+```
+
+Use a concrete local address, a nonzero port and `--tlv-mode echo` (default).
+Leave both numeric ID options unset. The reflector binds to the inventory
+bond. If supplied, `--interface` must name that bond.
+
+The socket accepts only micro-session probes. The UDP endpoints, SSID and
+local receive mark identify the member. Each request must have exactly one
+usable Micro-session ID TLV with a nonzero sender ID. The reflector ID must
+be zero for learning or match the arrival member. The reflector drops
+unknown sessions, ambiguous IDs and failed integrity checks before allocating
+session state or updating replay history. Open mode permits unsigned probes.
+For authenticated measurements configure `-A A` and matching HMAC keys on
+both hosts.
+
+Normal replies, Same Link replies and the U-flag fallback for unsupported
+segment routing use the arrival member. The reflector suppresses replies
+that would use an alternate address, SR-MPLS route or SRv6 path. No Reply
+still suppresses transmission.
+
+Every retry and delayed Type 12 copy rechecks the member. Loss of carrier
+stops the affected burst. New probes can use that member after recovery.
+A detected change to the steering rules or loss of monitor synchronization
+stops the reflector on its next member check. Keep rules stable because a
+change can race the final check before transmission. [Scenario 13](testing-netns.md#reflector-member-selection)
+covers both endpoints on virtual bonds. Physical qualification remains open.
 
 ### TLV-driven sender features
 
@@ -800,8 +852,8 @@ match exactly. Addresses must be concrete and ports nonzero. A reflector bound
 to a wildcard address can accept provisioned concrete destinations of the same
 address family and port. SSID 0 provisions a session without an SSID. An entry
 without a micro ID matches only packets that carry no Micro-session ID TLV; it
-is not a wildcard. `--reflector-member-link-id` sets the reflector's own
-micro-session ID.
+is not a wildcard. The reflector obtains its own ID from
+`--reflector-member-link-id` or the [bond inventory](#reflecting-probes-on-a-linux-bond).
 
 For a session with its own [BER pattern](#residual-bit-error-rate), append
 `,ber=HEX` after the destination or the optional micro ID. For example,

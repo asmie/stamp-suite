@@ -163,6 +163,11 @@ pub(super) struct ReceivedPacket<'a> {
     pub(super) ecn: u8,
     /// Arrival interface when replies can be pinned to it (RFC 9503 §4.1.1).
     pub(super) ingress_ifindex: Option<u32>,
+    #[cfg(all(
+        target_os = "linux",
+        any(feature = "ttl-nix", not(feature = "ttl-pnet"))
+    ))]
+    pub(super) member: Option<crate::lag::reflector::Member>,
     pub(super) src_mac: Option<[u8; 6]>,
     /// Raw IP headers: fixed and extension headers from packet capture, or
     /// IPv6 extension headers only from the nix backend on Linux.
@@ -226,33 +231,54 @@ impl ReflectorCore {
             keys.as_deref(),
             &self.session_manager,
         );
-        let transmission = process_session_packet_isolated(
+        let policy = LivePolicy {
+            counters: &self.counters,
+            drop_replayed: settings.drop_replayed,
+            #[cfg(all(
+                target_os = "linux",
+                any(feature = "ttl-nix", not(feature = "ttl-pnet"))
+            ))]
+            member_id: packet.member.map(|member| member.id),
+            #[cfg(not(all(
+                target_os = "linux",
+                any(feature = "ttl-nix", not(feature = "ttl-pnet"))
+            )))]
+            member_id: None,
+        };
+        let transmission = process_live_packet(
             packet.data,
             packet.src,
             packet.ttl,
             settings.use_auth,
             &ctx,
-            &self.counters,
-            settings.drop_replayed,
+            policy,
         )
         .map(|(response, session, signing_key)| {
-            reservation.attach(
-                Transmission::new(
-                    response,
-                    session,
-                    packet.src,
-                    settings.clock_source,
-                    settings.use_auth,
-                    settings.stateful_reflector,
-                    signing_key,
-                    packet.dscp,
-                    settings.srv6,
-                )
-                .with_pacing_limits(
-                    ctx.reflected_control_min_interval_ns,
-                    ctx.reflected_control_max_rate,
-                ),
+            let tx = Transmission::new(
+                response,
+                session,
+                packet.src,
+                settings.clock_source,
+                settings.use_auth,
+                settings.stateful_reflector,
+                signing_key,
+                packet.dscp,
+                settings.srv6,
             )
+            .with_pacing_limits(
+                ctx.reflected_control_min_interval_ns,
+                ctx.reflected_control_max_rate,
+            );
+            #[cfg(all(
+                target_os = "linux",
+                any(feature = "ttl-nix", not(feature = "ttl-pnet"))
+            ))]
+            let tx = if let Some(member) = packet.member {
+                tx.pin_member(member, packet.ingress_ifindex)
+            } else {
+                tx
+            };
+            reservation.attach(tx)
         });
         if transmission.is_none() {
             self.counters.record_drop("processing_rejected");
@@ -383,6 +409,11 @@ mod tests {
                 dscp: 0,
                 ecn: 0,
                 ingress_ifindex: None,
+                #[cfg(all(
+                    target_os = "linux",
+                    any(feature = "ttl-nix", not(feature = "ttl-pnet"))
+                ))]
+                member: None,
                 src_mac: None,
                 captured_headers: Some(&captured),
                 rx_timestamp: None,

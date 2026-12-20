@@ -63,6 +63,8 @@ fn keys(size: usize, ipv6: bool) -> Vec<RouteKey> {
             oif: 0,
             #[cfg(target_os = "linux")]
             same_link: false,
+            #[cfg(target_os = "linux")]
+            lag_mark: None,
         })
         .collect()
 }
@@ -259,6 +261,8 @@ fn loopback_capacity() -> Result<(), Box<dyn std::error::Error>> {
         tos: 184,
         source: None,
         mpls: None,
+        #[cfg(target_os = "linux")]
+        lag_mark: None,
         srh: None,
         dont_fragment: true,
     };
@@ -358,6 +362,8 @@ fn loopback_route_queries() -> Result<(), Box<dyn std::error::Error>> {
                 tos: 184,
                 oif: 0,
                 same_link: false,
+                #[cfg(target_os = "linux")]
+                lag_mark: None,
             };
             let mut latencies = Vec::with_capacity(1000);
             let expected = route_mtu(&key)?;

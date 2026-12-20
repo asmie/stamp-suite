@@ -39,6 +39,9 @@ struct RouteKey {
     /// output device, so the two lookups must not share cache entries.
     #[cfg(target_os = "linux")]
     same_link: bool,
+    /// Marked routes can have different MTUs even with identical endpoints.
+    #[cfg(target_os = "linux")]
+    lag_mark: Option<u32>,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -297,6 +300,8 @@ fn route_key(
             oif: options.egress_ifindex.unwrap_or(bound_oif),
             #[cfg(target_os = "linux")]
             same_link: options.egress_ifindex.is_some(),
+            #[cfg(target_os = "linux")]
+            lag_mark: options.lag_mark,
         },
         overhead,
     ))
@@ -338,7 +343,7 @@ fn linux_route_mtu(key: &RouteKey, mpls: Option<&crate::mpls::MplsPath>) -> io::
     }
     // SAFETY: successful socket() returned a fresh owned descriptor.
     let socket = unsafe { OwnedFd::from_raw_fd(raw) };
-    let request = route_request(key, mpls.map(|p| p.mark.get()));
+    let request = route_request(key, mpls.map(|p| p.mark.get()).or(key.lag_mark));
     // SAFETY: `sockaddr_nl` is a plain C struct of integers; all-zero is valid
     // and pid 0 addresses the kernel.
     let mut kernel: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
@@ -710,6 +715,8 @@ mod tests {
             oif: 0,
             #[cfg(target_os = "linux")]
             same_link: false,
+            #[cfg(target_os = "linux")]
+            lag_mark: None,
         }
     }
 
@@ -896,6 +903,8 @@ mod tests {
             tos: 184,
             source: None,
             mpls: None,
+            #[cfg(target_os = "linux")]
+            lag_mark: None,
             srh: None,
             dont_fragment: true,
         };
@@ -979,6 +988,8 @@ mod tests {
             tos: 0,
             oif,
             same_link: false,
+            #[cfg(target_os = "linux")]
+            lag_mark: None,
         };
         let request = route_request(&key(loopback), None);
         let attrs = attributes(&request[28..]).unwrap();
@@ -995,6 +1006,8 @@ mod tests {
             tos: 0,
             source: None,
             mpls: None,
+            #[cfg(target_os = "linux")]
+            lag_mark: None,
             srh: None,
             dont_fragment: true,
         };
@@ -1013,6 +1026,8 @@ mod tests {
             tos: 187,
             oif: 0,
             same_link: false,
+            #[cfg(target_os = "linux")]
+            lag_mark: None,
         };
         let request = route_request(&key, None);
         assert_eq!(request[16..20], [10, 128, 128, 184]);
@@ -1098,6 +1113,8 @@ mod tests {
                 tos: 184,
                 oif: 0,
                 same_link: false,
+                #[cfg(target_os = "linux")]
+                lag_mark: None,
             };
             assert!(route_mtu(&key).unwrap() >= 1280, "{key:?}");
         }
@@ -1113,6 +1130,8 @@ mod tests {
             tos: 0,
             source: Some("2001:db8::2".parse().unwrap()),
             mpls: None,
+            #[cfg(target_os = "linux")]
+            lag_mark: None,
             srh: crate::srv6::build_srh(&[
                 "2001:db8::1".parse().unwrap(),
                 "2001:db8::9".parse().unwrap(),
@@ -1142,6 +1161,8 @@ mod tests {
             tos: 0,
             source: None,
             mpls: None,
+            #[cfg(target_os = "linux")]
+            lag_mark: None,
             srh: None,
             dont_fragment: true,
         };

@@ -203,6 +203,11 @@ pub async fn run_receiver(
     conf: &Configuration,
     shared: &ReceiverSharedState,
 ) -> Result<(), crate::StartupError> {
+    if conf.lag_members.is_some() {
+        return Err(crate::StartupError::config(
+            "--lag-members requires the Linux nix reflector backend",
+        ));
+    }
     // Connected senders require the reply source port to match the selected
     // receive endpoint, including a port assigned by the kernel for zero.
     let (mut send_ctx, local_addr) = bind_reply_sockets(conf)?;

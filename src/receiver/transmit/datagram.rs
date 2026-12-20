@@ -250,12 +250,17 @@ pub(super) fn send_datagram(
         })
         .map_err(local_send_error)?;
         // A per-message mark cannot leak to subsequent replies on this socket.
-        if let Some(path) = &options.mpls {
-            control.append(
-                libc::SOL_SOCKET,
-                libc::SO_MARK,
-                &path.mark.get().to_ne_bytes(),
-            );
+        let mark = match (&options.mpls, options.lag_mark) {
+            (Some(_), Some(_)) => {
+                return Err(local_send_error(io::Error::other(
+                    "conflicting MPLS and LAG marks",
+                )))
+            }
+            (Some(path), None) => Some(path.mark.get()),
+            (None, mark) => mark,
+        };
+        if let Some(mark) = mark {
+            control.append(libc::SOL_SOCKET, libc::SO_MARK, &mark.to_ne_bytes());
         }
         // IP_TOS / IPV6_TCLASS ancillary data is a host-order c_int holding
         // the whole TOS / Traffic Class byte (DSCP and ECN).

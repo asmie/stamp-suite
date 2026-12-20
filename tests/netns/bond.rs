@@ -1,5 +1,5 @@
-//! Linux transport experiment for RFC 9534. Both endpoints are controlled
-//! UDP peers. No member IDs or routing rules come from stamp-suite.
+//! Linux RFC 9534 tests with controlled UDP peers and live stamp-suite
+//! endpoints. The fixture provisions the bond and traffic control rules.
 use super::{emit_pass, emit_skip, ip, require_env, NetnsFixture, NsGuard};
 use crate::wire_mode::Mode;
 use serde_json::Value;
@@ -12,6 +12,8 @@ use std::{
 };
 
 mod inventory;
+#[cfg(any(feature = "ttl-nix", not(feature = "ttl-pnet")))]
+mod reflector;
 mod sender;
 
 const BOND: &str = "lag0";

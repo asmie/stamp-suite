@@ -54,6 +54,8 @@ pub(super) struct SendOptions {
     pub egress_ifindex: Option<u32>,
     pub srh: Option<Arc<[u8]>>,
     pub mpls: Option<crate::mpls::MplsPath>,
+    #[cfg(target_os = "linux")]
+    pub lag_mark: Option<u32>,
     pub dont_fragment: bool,
 }
 
@@ -96,6 +98,8 @@ impl TransportPlan {
                 _ => None,
             },
             srh: None,
+            #[cfg(target_os = "linux")]
+            lag_mark: None,
             mpls: match &response.return_path_action {
                 ReturnPathAction::MplsForward { path, .. } => Some(path.clone()),
                 _ => None,
@@ -184,6 +188,39 @@ impl Transmission {
             first: true,
             marking_unavailable_for: None,
         }
+    }
+
+    /// A queued burst keeps the arrival member for its entire lifetime.
+    /// No redirect or route fallback may replace this local binding.
+    #[cfg(all(
+        target_os = "linux",
+        any(feature = "ttl-nix", not(feature = "ttl-pnet"))
+    ))]
+    pub(super) fn pin_member(
+        mut self,
+        member: crate::lag::reflector::Member,
+        bond: Option<u32>,
+    ) -> Self {
+        let base = if self.auth {
+            AUTH_BASE_SIZE
+        } else {
+            UNAUTH_BASE_SIZE
+        };
+        let compatible = matches!(
+            self.response.return_path_action,
+            ReturnPathAction::Normal
+                | ReturnPathAction::SameLink(_)
+                | ReturnPathAction::UnsupportedSr
+        );
+        if !compatible || !self.response.tlv_processed || bond.is_none() {
+            self.response.return_path_action = ReturnPathAction::SuppressReply;
+            return self;
+        }
+        let mut plan = TransportPlan::new(&self.response, self.source, base, self.srv6);
+        plan.options.lag_mark = Some(member.mark);
+        plan.options.egress_ifindex = bond;
+        self.plan = Some(plan);
+        self
     }
 
     /// One reflector socket per trace. OPT_ID identifies each successful
@@ -610,6 +647,10 @@ impl Attempt {
         reply_source: Option<IpAddr>,
         cos_policy: bool,
     ) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.options.lag_mark.is_some() {
+            return false;
+        }
         self.mtu_refreshed = false;
         if self.options.egress_ifindex.take().is_some()
             || self.options.srh.take().is_some()

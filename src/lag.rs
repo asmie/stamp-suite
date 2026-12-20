@@ -9,10 +9,33 @@ use std::{
 };
 
 mod linux;
+#[cfg(any(feature = "ttl-nix", not(feature = "ttl-pnet")))]
+pub(crate) mod reflector;
 mod sender;
 use linux::Links;
 pub(crate) use linux::ReceiveMark;
-pub(crate) use sender::{enable_receive_marks, Egress, Ingress};
+pub(crate) use sender::{Egress, Ingress};
+
+/// SO_RCVMARK reports the locally assigned skb mark as an SO_MARK cmsg.
+pub(crate) fn enable_receive_marks(socket: &impl std::os::fd::AsRawFd) -> std::io::Result<()> {
+    use nix::libc;
+    let enable: libc::c_int = 1;
+    // SAFETY: the live socket and aligned integer outlive setsockopt.
+    let rc = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_RCVMARK,
+            std::ptr::addr_of!(enable).cast(),
+            size_of_val(&enable) as _,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -734,11 +734,9 @@ learned ID is committed only for a validated reply to a pending probe. With a
 key, valid TLV integrity is also required. A rejected reply leaves the probe and
 the learned ID unchanged.
 
-The reflector validates the sender ID and fills in its own ID from
-`--reflector-member-link-id`. Without that option it sends Reflector ID 0 and
-logs a warning, and the sender rejects the reply, naming the missing option.
-Reflector member selection and physical NIC qualification remain
-[open](conformance/rfc9534.md).
+The reflector obtains its local ID from `--reflector-member-link-id` or
+the Linux bond inventory. Without either option it sends Reflector ID 0
+and logs a warning. The sender rejects this reply.
 
 The Linux [inventory check](usage.md#checking-a-linux-bond-inventory) uses
 `lag::Inventory`. Each base session has two indexes, from local ID to
@@ -771,6 +769,22 @@ and ECN in one pass over the same datagram. The sender ID selects a queue
 and its expected ingress mark. Missing, ambiguous or wrong marks fail
 before packet copying, peer learning or pending state changes. A matching
 mark also requires a fresh link check. Numeric sessions omit this check.
+
+For [Linux reflector steering](usage.md#reflecting-probes-on-a-linux-bond),
+the nix socket owner keeps one `lag::reflector::Reflector`. Startup builds
+a map from base session and receive mark to local ID and transmit mark.
+The reader collects the mark alongside packet information, timestamps and
+IP metadata in one pass. `RequestTlvs::admit_member` checks integrity and
+the IDs before session or replay updates. Reply assembly reuses the parsed
+TLVs and matched key.
+
+`Transmission::pin_member` binds the reply plan to the bond and its
+per-message mark. Route MTU lookups include the mark in the route query
+and cache key. The socket owner rechecks the associated link before every
+send, including delayed copies and CoS retries. The receive and transmit
+paths share the monitor without a lock. [Virtual bond tests](testing-netns.md#reflector-member-selection)
+cover both paths. [Physical NIC qualification](conformance/rfc9534.md)
+remains open.
 
 ### Reflected Test Packet Control TLV (RFC 10052)
 

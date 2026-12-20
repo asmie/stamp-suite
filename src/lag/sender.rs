@@ -35,26 +35,6 @@ impl Ingress {
     }
 }
 
-/// SO_RCVMARK reports the locally assigned skb mark as an SO_MARK cmsg.
-pub(crate) fn enable_receive_marks(socket: &UdpSocket) -> io::Result<()> {
-    let enable: libc::c_int = 1;
-    // SAFETY: the live socket and aligned integer outlive setsockopt.
-    let rc = unsafe {
-        libc::setsockopt(
-            socket.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_RCVMARK,
-            std::ptr::addr_of!(enable).cast(),
-            size_of_val(&enable) as _,
-        )
-    };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
 impl Egress {
     /// Resolve every ID and redirect before opening the measurement socket.
     pub(crate) fn bind(text: &str, key: SessionKey) -> Result<(String, Vec<(u16, Self)>), String> {

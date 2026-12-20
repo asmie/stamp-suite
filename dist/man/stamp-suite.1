@@ -60,6 +60,9 @@ Linux uses SO_BINDTODEVICE and macOS IP_BOUND_IF; the pnet backend captures on i
 .TP
 \fB\-i\fR, \fB\-\-is\-reflector\fR
 Run as Session Reflector instead of Session Sender
+.TP
+\fB\-\-lag\-members\fR \fI<PATH>\fR
+Select Linux bond members from a TOML inventory. Requires explicit endpoints, tc fw redirects and distinct skbedit ingress marks. The nix reflector accepts only mapped micro\-sessions and replies on the receiving member
 .SH "TIMESTAMPS AND CLOCK"
 .TP
 \fB\-K\fR, \fB\-\-clock\-source\fR \fI<CLOCK_SOURCE>\fR [default: NTP]
@@ -442,14 +445,11 @@ Enable Location TLV (RFC 8972 §4.2). The reflector fills in the observed source
 \fB\-\-follow\-up\-telemetry\fR
 Enable Follow\-Up Telemetry TLV (RFC 8972 §4.7). The reflector fills in the previous reflection\*(Aqs sequence number and timestamp
 .TP
-\fB\-\-lag\-members\fR \fI<PATH>\fR
-Run all members of one Linux bond inventory session from a TOML file. Requires explicit endpoints, tc fw redirects on the bond and distinct tc skbedit ingress marks on the members. Reject replies on the wrong link
-.TP
 \fB\-\-micro\-session\-id\fR \fI<MICRO_SESSION_ID>\fR
 Sender Micro\-session ID for RFC 9534 TLV validation; does not select a physical link. When set, includes a Micro\-session ID TLV in test packets. Accepts decimal (e.g. `255`) or `0x`\-prefixed hex (e.g. `0xff`)
 .TP
 \fB\-\-reflector\-member\-link\-id\fR \fI<REFLECTOR_MEMBER_LINK_ID>\fR
-Configured reflector ID for RFC 9534 TLV validation; no physical\-link association. When set, the reflector fills this ID into reflected Micro\-session ID TLVs; without it, it replies with ID 0, which micro\-session senders reject. Accepts decimal (e.g. `171`) or `0x`\-prefixed hex (e.g. `0xab`)
+Set a single RFC 9534 reflector ID for numeric validation. On a sender, require this peer ID. A reflector without this option or \-\-lag\-members replies with ID 0, which micro\-session senders reject. Accepts decimal (e.g. `171`) or `0x`\-prefixed hex (e.g. `0xab`)
 .TP
 \fB\-\-extra\-padding\fR \fI<BYTES>\fR
 Append an Extra Padding TLV with this many value octets (RFC 8972 §4.1). Uses pseudorandom bytes as §4.1 recommends, for MTU or fragmentation tests. With `\-\-ber`, BER measurement supplies the padding and its known pattern

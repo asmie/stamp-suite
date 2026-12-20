@@ -3670,10 +3670,41 @@ fn lag_members_requires_one_explicit_linux_sender_tuple() {
     ]);
     assert_eq!(conf.validate().is_ok(), cfg!(target_os = "linux"));
     for change in [
-        (|c: &mut Configuration| c.is_reflector = true) as fn(&mut Configuration),
-        |c| c.local_port = 0,
+        (|c: &mut Configuration| c.local_port = 0) as fn(&mut Configuration),
         |c| c.remote_port = 0,
         |c| c.remote_addr.push("192.0.2.3".parse().unwrap()),
+        |c| c.local_addr = "0.0.0.0".parse().unwrap(),
+        |c| c.micro_session_id = Some(11),
+        |c| c.reflector_member_link_id = Some(42),
+    ] {
+        let mut bad = conf.clone();
+        change(&mut bad);
+        assert!(bad.validate().is_err());
+    }
+}
+
+#[test]
+fn lag_reflector_requires_linux_nix_and_explicit_listener() {
+    let conf = Configuration::parse_from([
+        "test",
+        "-i",
+        "--lag-members",
+        "links.toml",
+        "--local-addr",
+        "192.0.2.2",
+        "--local-port",
+        "862",
+    ]);
+    assert_eq!(
+        conf.validate().is_ok(),
+        cfg!(all(
+            target_os = "linux",
+            any(feature = "ttl-nix", not(feature = "ttl-pnet"))
+        ))
+    );
+    for change in [
+        (|c: &mut Configuration| c.tlv_mode = TlvHandlingMode::Ignore) as fn(&mut Configuration),
+        |c| c.local_port = 0,
         |c| c.local_addr = "0.0.0.0".parse().unwrap(),
         |c| c.micro_session_id = Some(11),
         |c| c.reflector_member_link_id = Some(42),

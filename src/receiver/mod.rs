@@ -418,11 +418,7 @@ pub fn process_stamp_packet(
         .map(|processed| processed.response)
 }
 
-/// Live backend entry: authenticate, then acquire/update session state, classify
-/// replay, and assemble with the resulting counters. The caller holds one keyset
-/// read guard through this call. Return an owned snapshot of the exact key used
-/// for verification/assembly, so backends never resolve a different signing key.
-#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn process_session_packet_isolated(
     data: &[u8],
     src: SocketAddr,
@@ -432,15 +428,41 @@ fn process_session_packet_isolated(
     counters: &ReflectorCounters,
     drop_replayed: bool,
 ) -> Option<(StampResponse, Arc<crate::session::Session>, Option<HmacKey>)> {
+    process_live_packet(
+        data,
+        src,
+        ttl,
+        use_auth,
+        ctx,
+        LivePolicy {
+            counters,
+            drop_replayed,
+            member_id: None,
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+struct LivePolicy<'a> {
+    counters: &'a ReflectorCounters,
+    drop_replayed: bool,
+    member_id: Option<u16>,
+}
+
+/// Live backend entry: authenticate, then acquire/update session state, classify
+/// replay, and assemble with the resulting counters. The caller holds one keyset
+/// read guard through this call. Return an owned snapshot of the exact key used
+/// for verification/assembly, so backends never resolve a different signing key.
+fn process_live_packet(
+    data: &[u8],
+    src: SocketAddr,
+    ttl: u8,
+    use_auth: bool,
+    ctx: &ProcessingContext,
+    policy: LivePolicy<'_>,
+) -> Option<(StampResponse, Arc<crate::session::Session>, Option<HmacKey>)> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let processed = process_stamp_packet_inner(
-            data,
-            src,
-            ttl,
-            use_auth,
-            ctx,
-            Some((counters, drop_replayed)),
-        )?;
+        let processed = process_stamp_packet_inner(data, src, ttl, use_auth, ctx, Some(policy))?;
         Some((
             processed.response,
             processed.session?,
@@ -473,7 +495,7 @@ fn process_stamp_packet_inner(
     ttl: u8,
     use_auth: bool,
     ctx: &ProcessingContext,
-    tracking: Option<(&ReflectorCounters, bool)>,
+    tracking: Option<LivePolicy<'_>>,
 ) -> Option<ProcessedPacket> {
     let admission = if let Some(manager) = ctx.session_manager {
         let key = ctx.packet_session_key(data, src, use_auth)?;
@@ -558,6 +580,26 @@ fn process_stamp_packet_inner(
     // base-field/framing admission have passed. Complete frames still receive
     // the ordinary semantic and integrity-error handling after this boundary.
     let mut ctx = ctx.clone();
+    // Select open-mode keys once for both admission and reply assembly.
+    let open_keys = match &packet {
+        ValidatedBase::Open(base) if has_tlvs && ctx.tlv_mode == TlvHandlingMode::Echo => {
+            resolve_hmac_keys(&ctx, base.ssid)
+        }
+        _ => None,
+    };
+    // In inventory mode the member ID is part of admission. Check the
+    // request's integrity and the actual local ID before touching replay
+    // state, and reuse the verified list when assembling the reply.
+    let tlv_input = if let Some(id) = tracking.and_then(|policy| policy.member_id) {
+        let keys = match &packet {
+            ValidatedBase::Auth(_, key) => key.map(KeyCandidates::from),
+            ValidatedBase::Open(_) => open_keys,
+        };
+        ctx.reflector_member_link_id = Some(id);
+        RequestTlvs::admit_member(data, base_size, keys, id)?
+    } else {
+        RequestTlvs::from(ctx.tlv_mode)
+    };
     let mut standalone_pattern = None;
     let acquired_session = if tracking.is_some() || ctx.stateful_reflector {
         match admission {
@@ -570,7 +612,12 @@ fn process_stamp_packet_inner(
         standalone_pattern = admission.as_ref().map(|permit| permit.ber_pattern());
         None
     };
-    if let Some((counters, drop_replayed)) = tracking {
+    if let Some(LivePolicy {
+        counters,
+        drop_replayed,
+        ..
+    }) = tracking
+    {
         let session = acquired_session.as_ref()?;
         session.record_received();
         let verdict = evaluate_replay(session, data, counters);
@@ -618,7 +665,7 @@ fn process_stamp_packet_inner(
         None
     };
     let ctx = &ctx;
-    let counters = tracking.map(|(counters, _)| counters);
+    let counters = tracking.map(|policy| policy.counters);
     let ber = acquired_session
         .as_ref()
         .map(|session| &session.ber_pattern)
@@ -642,7 +689,7 @@ fn process_stamp_packet_inner(
                     ctx.error_estimate_wire,
                     key,
                     reflector_seq,
-                    ctx.tlv_mode,
+                    tlv_input,
                     ctx.verify_tlv_hmac || key.is_some(),
                     ctx,
                     ber,
@@ -661,29 +708,20 @@ fn process_stamp_packet_inner(
             };
             (response, key)
         }
-        ValidatedBase::Open(packet) if has_tlvs => {
-            // Open mode has no base signature. Only a processed TLV chain
-            // can select a signing key, so skip lookup for ignored tails.
-            let keys = if ctx.tlv_mode == TlvHandlingMode::Echo {
-                resolve_hmac_keys(ctx, packet.ssid)
-            } else {
-                None
-            };
-            assemble_unauth_answer_with_tlvs(
-                &packet,
-                data,
-                ctx.clock_source,
-                rcvt,
-                ttl,
-                ctx.error_estimate_wire,
-                reflector_seq,
-                ctx.tlv_mode,
-                keys,
-                ctx.verify_tlv_hmac || keys.is_some(),
-                ctx,
-                ber,
-            )
-        }
+        ValidatedBase::Open(packet) if has_tlvs => assemble_unauth_answer_with_tlvs(
+            &packet,
+            data,
+            ctx.clock_source,
+            rcvt,
+            ttl,
+            ctx.error_estimate_wire,
+            reflector_seq,
+            tlv_input,
+            open_keys,
+            ctx.verify_tlv_hmac || open_keys.is_some(),
+            ctx,
+            ber,
+        ),
         ValidatedBase::Open(packet) => (
             StampResponse::new(assemble_unauth_answer_symmetric(
                 &packet,

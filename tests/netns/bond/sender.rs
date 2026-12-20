@@ -4,7 +4,7 @@ use super::*;
 use crate::netns::BIN;
 use std::process::Stdio;
 
-fn command(
+pub(super) fn command(
     fx: &NetnsFixture,
     local: SocketAddr,
     remote: SocketAddr,

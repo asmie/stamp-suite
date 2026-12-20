@@ -89,6 +89,7 @@ Error Estimate multiplier or an invalid PTP nanoseconds value; see
   RFC 10052 reflected test packet control. Linux can
   [check a bond inventory](doc/usage.md#checking-a-linux-bond-inventory).
   Linux senders can [steer probes and verify the return member on a static bond](doc/usage.md#steering-probes-on-a-linux-bond).
+  Linux reflectors can [validate ingress and reply on the same member](doc/usage.md#reflecting-probes-on-a-linux-bond).
   Physical NIC qualification remains open. Linux reflectors can use
   [provisioned SR-MPLS routes](doc/usage.md#sr-mpls-return-paths).
 - Three IETF drafts: reflected IP headers (draft-ietf-ippm-stamp-ext-hdr-26,

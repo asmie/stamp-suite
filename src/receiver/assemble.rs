@@ -161,7 +161,7 @@ pub(crate) fn assemble_unauth_answer_with_tlvs<'a>(
     ttl: u8,
     reflector_error_estimate: u16,
     reflector_seq: Option<u32>,
-    tlv_mode: TlvHandlingMode,
+    tlv_mode: impl Into<RequestTlvs<'a>>,
     keys: Option<KeyCandidates<'a>>,
     verify_incoming_hmac: bool,
     ctx: &ProcessingContext,
@@ -178,7 +178,7 @@ pub(crate) fn assemble_unauth_answer_with_tlvs<'a>(
     assemble_tlv_reply(
         &base.to_bytes(),
         original_data,
-        tlv_mode,
+        tlv_mode.into(),
         TlvVerification {
             keys,
             verify: verify_incoming_hmac,
@@ -196,16 +196,16 @@ pub(crate) fn assemble_unauth_answer_with_tlvs<'a>(
 /// authenticated mode also requires an HMAC TLV unless the request carries
 /// only Extra Padding.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn assemble_auth_answer_with_tlvs(
+pub(crate) fn assemble_auth_answer_with_tlvs<'a>(
     packet: &PacketAuthenticated,
     original_data: &[u8],
     cs: ClockFormat,
     rcvt: u64,
     ttl: u8,
     reflector_error_estimate: u16,
-    hmac_key: Option<&HmacKey>,
+    hmac_key: Option<&'a HmacKey>,
     reflector_seq: Option<u32>,
-    tlv_mode: TlvHandlingMode,
+    tlv_mode: impl Into<RequestTlvs<'a>>,
     verify_incoming_hmac: bool,
     ctx: &ProcessingContext,
     ber: Option<BerContext<'_>>,
@@ -222,7 +222,7 @@ pub(crate) fn assemble_auth_answer_with_tlvs(
     assemble_tlv_reply(
         &base.to_bytes(),
         original_data,
-        tlv_mode,
+        tlv_mode.into(),
         TlvVerification {
             // A valid base fixes the only eligible extension key.
             keys: hmac_key.map(KeyCandidates::from),
@@ -233,6 +233,56 @@ pub(crate) fn assemble_auth_answer_with_tlvs(
         ber,
     )
     .0
+}
+
+/// Ordinary requests use RFC 8972 error echoes. An inventory listener
+/// needs a verified identity before acquiring a session.
+pub(crate) enum RequestTlvs<'a> {
+    Unchecked(TlvHandlingMode),
+    Admitted(TlvList, Option<&'a HmacKey>),
+}
+
+impl From<TlvHandlingMode> for RequestTlvs<'_> {
+    fn from(mode: TlvHandlingMode) -> Self {
+        Self::Unchecked(mode)
+    }
+}
+
+impl<'a> RequestTlvs<'a> {
+    pub(super) fn admit_member(
+        data: &[u8],
+        base: usize,
+        keys: Option<KeyCandidates<'a>>,
+        local_id: u16,
+    ) -> Option<Self> {
+        let bytes = data.get(base..)?;
+        let (mut tlvs, malformed) = TlvList::parse_lenient(bytes);
+        if malformed || tlvs.wire_size() != bytes.len() {
+            return None;
+        }
+        let matched = tlvs
+            .verify_reflector_tlvs(keys, &data[..4], bytes, base == AUTH_BASE_SIZE)
+            .ok()?;
+        if !tlvs.allows_processing() {
+            return None;
+        }
+        let mut ids = tlvs
+            .non_hmac_tlvs()
+            .iter()
+            .filter(|t| t.tlv_type == TlvType::MicroSessionId);
+        let tlv = ids.next()?;
+        if ids.next().is_some() || !tlv.is_processable() {
+            return None;
+        }
+        let value = crate::tlv::MicroSessionIdTlv::from_raw(tlv).ok()?;
+        if value.sender_micro_session_id == 0
+            || (value.reflector_micro_session_id != 0
+                && value.reflector_micro_session_id != local_id)
+        {
+            return None;
+        }
+        Some(Self::Admitted(tlvs, matched))
+    }
 }
 
 /// How the request's TLV HMAC is checked (RFC 8972 §4.8).
@@ -251,7 +301,7 @@ struct TlvVerification<'a> {
 fn assemble_tlv_reply<'a>(
     base_bytes: &[u8],
     original_data: &[u8],
-    tlv_mode: TlvHandlingMode,
+    input: RequestTlvs<'a>,
     verification: TlvVerification<'a>,
     ctx: &ProcessingContext,
     ber: Option<BerContext<'_>>,
@@ -273,15 +323,23 @@ fn assemble_tlv_reply<'a>(
     let Some(tlv_data) = original_data.get(base_size..).filter(|d| !d.is_empty()) else {
         return (StampResponse::new(response), None);
     };
-    if tlv_mode == TlvHandlingMode::Ignore {
-        // Act as a reflector without TLV support: copy the content beyond
-        // the base packet unprocessed (RFC 8762 §4.3, RFC 8972 §4).
-        response.extend_from_slice(tlv_data);
-        return (StampResponse::new(response), None);
-    }
-
-    // One lenient pass handles valid and malformed TLVs alike.
-    let (mut tlvs, _) = TlvList::parse_lenient(tlv_data);
+    let (mut tlvs, verified) = match input {
+        RequestTlvs::Unchecked(TlvHandlingMode::Ignore) => {
+            response.extend_from_slice(tlv_data);
+            return (StampResponse::new(response), None);
+        }
+        RequestTlvs::Unchecked(TlvHandlingMode::Echo) => {
+            let (mut tlvs, _) = TlvList::parse_lenient(tlv_data);
+            let verified = tlvs.verify_reflector_tlvs(
+                verification.keys.filter(|_| verification.verify),
+                &original_data[..4],
+                tlv_data,
+                verification.require_hmac_tlv,
+            );
+            (tlvs, verified)
+        }
+        RequestTlvs::Admitted(tlvs, matched) => (tlvs, Ok(matched)),
+    };
     // RFC 8972 §4.8: authenticated packets carrying TLVs MUST include an HMAC
     // TLV. In open mode the HMAC TLV is optional and the sender enables it, so
     // the reply carries one only when the request did, unless the reflector
@@ -297,15 +355,6 @@ fn assemble_tlv_reply<'a>(
     // for a TLV header.
     let unparsed_tail = &tlv_data[tlvs.wire_size().min(tlv_data.len())..];
 
-    // RFC 8972 §4.8: the TLV HMAC covers the Sequence Number (first 4 bytes)
-    // and the TLVs. Apply the reflector's U, M and I flags; on an HMAC failure
-    // the TLVs are echoed with I set, not dropped.
-    let verified = tlvs.verify_reflector_tlvs(
-        verification.keys.filter(|_| verification.verify),
-        &original_data[..4],
-        tlv_data,
-        verification.require_hmac_tlv,
-    );
     let process = verified.is_ok() && tlvs.allows_processing();
     // Unsigned open requests have no key identity. If policy requires a
     // generated HMAC, use the active key. Never sign a failed integrity echo.
