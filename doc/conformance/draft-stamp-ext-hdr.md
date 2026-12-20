@@ -63,18 +63,27 @@ support grants permission.
 
 ### Backend support
 
-| Capability | nix backend, Linux | nix backend, macOS | pnet backend |
+| Capability | nix on Linux | nix on macOS and FreeBSD | pnet |
 |---|---|---|---|
-| Type 13 reflection | Hop-by-Hop, Destination Options and Routing headers from ancillary data | C flag | All extension headers from raw capture |
-| Type 14 reflection | C flag | C flag | IPv4 and IPv6 fixed headers, including nested ones |
+| Type 13 reflection | Hop-by-Hop, Destination Options and Routing on IPv6 sockets with all three receive options enabled | C flag | Hop-by-Hop, Destination Options, Routing (including SRH) and atomic Fragment headers |
+| Type 14 reflection | C flag | C flag | IPv4 including options and IPv6, outermost first |
+| IP-in-IP capture | No outer headers | No outer headers | Up to four encapsulations using protocols 4 and 41 |
+| Fragmented datagrams | Kernel reassembly, no Fragment header | Kernel reassembly, no Fragment header | Dropped |
 | Reverse-path header attachment (sub-TLV 12) | C flag | C flag | C flag |
 
-The nix backend reads ancillary data in
-`src/receiver/nix.rs::extract_ip_metadata`. It never sees Fragment
-headers, because the kernel removes them during reassembly. Truncated
-ancillary data yields no headers, so the request gets C. Raw capture in
-`src/receiver/pnet.rs::checked_udp` validates IP framing and the UDP checksum
-for the innermost IP endpoints before STAMP admission.
+The [startup report](../usage.md#ipv6-extension-headers) separates capture
+support from permission to disclose headers. The Linux nix backend processes
+ancillary records in `src/receiver/nix.rs::extract_ip_metadata`. If a receive
+option fails, Type 13 gets C for the socket. An invalid extension record length
+makes Type 13 unavailable for that datagram. Truncated ancillary data
+(`MSG_CTRUNC`) causes a `processing_rejected` drop because other required
+metadata may also be missing.
+
+Raw capture in `src/receiver/pnet.rs::checked_udp` validates IP framing and
+the UDP checksum for the innermost IP endpoints before STAMP admission.
+The walker stops at AH and ESP and cannot reach UDP through them. It reads
+atomic Fragment headers as eight bytes. The Type 13 matcher still assumes
+their reserved second byte is zero when splitting concatenated records.
 
 ### Checksums and capture
 
@@ -139,7 +148,7 @@ loss. IOAM processing is not implemented.
 | ext-hdr-4.2-8 | Match each nonzero Requested octet exactly, and select only a unique unmatched header. | MUST | Reflector | Compliant | `src/tlv/list/processing.rs::apply_reflected_header`, `tests/tlv_flag_semantics.rs::revision25_wildcards_ambiguity_and_policy`. An ambiguous request consumes no header. |
 | ext-hdr-4.2-subset | Do not use identical first-eight-octet prefixes to select only some equal-length extension headers. | MUST NOT | Sender | Compliant (originated profile) | `src/configuration.rs::Configuration::validate_ext_hdr_flags`, `src/configuration/tests.rs::revision26_sender_subset_rules_apply_to_cli_and_toml`, `src/configuration/tests.rs::revision26_sender_rejects_profiles_with_indistinguishable_originated_headers`. The supported hbh/dest chain has distinct kernel-assigned Next Header octets; masking away that distinction cannot select an ambiguous subset. |
 | ext-hdr-4.2-identical | Allow all equal-length extension headers with identical prefixes to be reflected using repeated nonzero requests in packet order. | Descriptive | Reflector | Partial | `tests/tlv_flag_semantics.rs::revision26_identical_headers_use_strict_unmatched_selection`. Repeated nonzero selectors get C under explicit rule 1; all-zero requests reflect every header in order. See [revision 26 interpretation](#revision-26-interpretation). |
-| ext-hdr-4.3-1 | The reflector's data plane provides received IPv6 extension headers to the reflector. | MUST | Reflector | Partial | `src/receiver/pnet.rs::checked_udp`, `src/receiver/nix.rs::extract_ip_metadata`, `tests/netns_conformance.rs::scenario_4a_ext_hdr_nix_ancillary`. The nix backend on macOS and on Fragment headers cannot supply them. See [backend support](#backend-support). |
+| ext-hdr-4.3-1 | The reflector's data plane provides received IPv6 extension headers to the reflector. | MUST | Reflector | Partial | `src/receiver/pnet.rs::checked_udp`, `src/receiver/nix.rs::extract_ip_metadata`, `tests/netns_conformance.rs::scenario_4a_ext_hdr_nix_ancillary`. The nix backend lacks extension capture on macOS and FreeBSD and cannot supply Fragment headers on Linux. See [backend support](#backend-support). |
 | ext-hdr-4.3-2 | The sender's data plane provides reply extension headers to the sender for bidirectional measurement. | MUST | Sender | N-A | Bidirectional measurement is not supported (ext-hdr-5.2-1). |
 | ext-hdr-5-1 | In unidirectional mode omit matching reverse-path headers in response to received headers. | MUST | Reflector | Compliant | Neither backend adds matching reverse-path headers. Independent SRv6 Return Path requests remain separate. Tests: `tests/header_reflection_wire_test.rs::reflector_disclosure_order_and_control_use_actual_headers_without_reverse_attachment`. |
 | ext-hdr-5.2-1 | Add matching reverse-path extension headers when requested, or use the specified cannot-add fallback. | MUST | Reflector | Compliant | `src/receiver/mod.rs::apply_semantic_tlv_processing`, `src/tlv/list/processing.rs::mark_ipv6_ext_hdr_control_c`. Both backends use the fallback: C in the control sub-TLV. See [control sub-TLV](#control-sub-tlv). Tests: `tests/header_reflection_wire_test.rs::reflector_disclosure_order_and_control_use_actual_headers_without_reverse_attachment`. |

@@ -12,7 +12,7 @@ it spans independent changes. Keep each intermediate revision buildable.
 | [RFC 9503](conformance/rfc9503.md) | 1 partial. Nested flags on skipped or failed-integrity copies | 13–15 |
 | [RFC 9534](conformance/rfc9534.md) | 8 partial. Physical LAG qualification | 16–20 |
 | [RFC 10052](conformance/draft-asymmetrical-pkts.md) | 3 partial, 1 excluded. Initial request, exact MTU sizing, pacing and congestion review | 9–12, 24–26 |
-| [IP header reflection -26](conformance/draft-stamp-ext-hdr.md) | 9 partial. Registry migration, provisioning, capture, reverse headers and selector ambiguity | 1–2, 21–23 |
+| [IP header reflection -26](conformance/draft-stamp-ext-hdr.md) | 6 partial. Provisioning, capture, reverse headers and selector ambiguity | 1–2, 21–23 |
 | [CoS/ECN -00](conformance/draft-stamp-cos-ecn.md) | 3 partial. Reverse feedback, Classic ECN and L4S behavior | 24–26 |
 | [Residual BER -02](conformance/draft-stamp-ber.md) | 5 partial. Validation, sizing, Type 12 and per-member operation | 9–12, 16–20, 27–29 |
 
@@ -169,6 +169,12 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     repeated selectors, ambiguous prefixes and zero selectors against captures.
     Keep the [draft ambiguity](conformance/ext-hdr-26-clarification.md) visible
     until clarified. Retain the numbered rule and test both interpretations.
+
+    **21a implemented.** The [listener report](usage.md#ipv6-extension-headers)
+    exposes capture capabilities and disclosure policy. Linux wire tests check
+    the report on both backends. Further capture paths and selector tests
+    remain open.
+
 22. **Support bidirectional measurements.** Under explicit policy, locally
     generate matching reverse IPv6 extension headers in received order, as
     described in [revision 26, section 5](https://datatracker.ietf.org/doc/draft-ietf-ippm-stamp-ext-hdr/26/).

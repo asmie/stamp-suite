@@ -154,7 +154,7 @@ transmission code (see [Reflector packet path](#reflector-packet-path)).
 | Filtering and checksums | Kernel UDP stack | The capture parser validates framing and checksums |
 | IP fragments | Reassembled by the kernel | Not reassembled. A first UDP fragment to the reflector counts as a `fragmented` drop; later fragments are ignored |
 | Metadata | TTL/Hop Limit, DSCP/ECN, destination address and interface | Raw IP headers, source MAC and the same metadata |
-| Header reflection | Linux: Type 13 from ancillary data, C on Type 14. macOS: C on both. | Types 13 and 14 |
+| Header reflection | Linux supports Type 13 from IPv6 ancillary data and sets C on Type 14. macOS and FreeBSD set C on both. | Types 13 and 14 |
 | Requirements | Ordinary UDP socket permissions | Linux `CAP_NET_RAW`; Windows Npcap |
 | Scheduling | One async loop receives and sends | Blocking capture thread plus a send worker thread |
 
@@ -981,15 +981,19 @@ rules. The shared processor follows the rules: repeated ambiguous nonzero
 selectors get C without consuming a header, and all-zero requests select each
 capture once, in order. See the [conformance interpretation](conformance/draft-stamp-ext-hdr.md#revision-26-interpretation).
 
-Where headers come from:
+Each listener emits a `header_capture` event after socket or channel setup.
+It reports [capture capabilities and disclosure policy](usage.md#ipv6-extension-headers)
+separately.
 
-- **pnet** captures the full IP packet and fills both types. It requires
-  complete, valid wire checksums, so partial checksum-offloaded frames are
-  rejected.
+- **pnet** walks up to four IP-in-IP encapsulations and borrows each
+  contiguous IPv6 extension chain before copying it into the packet capture.
+  It requires complete, valid wire checksums.
 - **nix on Linux** enables `IPV6_RECVHOPOPTS`, `IPV6_RECVDSTOPTS` and
   `IPV6_RECVRTHDR` on IPv6 sockets and reflects Type 13 from that ancillary
-  data, in wire order. It cannot see fixed headers, so Type 14 gets C.
-- **nix on macOS** supplies no headers, so both types get C.
+  data, in wire order. It reuses one buffer per listener when all three
+  options succeed and the extension policy is enabled. A malformed record
+  invalidates the chain for that packet. Type 14 gets C.
+- **nix on macOS and FreeBSD** supplies no headers, so both types get C.
 
 Both backends set C on Type 12 IPv6 Extension Header Control sub-TLVs (§5.1),
 because inserting headers into replies is unsupported.

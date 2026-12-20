@@ -245,14 +245,9 @@ pub async fn run_receiver_with_socket(
     // Type 13 reflection (draft-ietf-ippm-stamp-ext-hdr-26 §4.2). Without
     // them those requests get the C flag.
     #[cfg(target_os = "linux")]
-    if is_ipv6 {
-        for option in [
-            libc::IPV6_RECVHOPOPTS,
-            libc::IPV6_RECVDSTOPTS,
-            libc::IPV6_RECVRTHDR,
-        ] {
-            // SAFETY: `fd` is the open socket owned by `std_socket`; the value
-            // pointer and length describe the live `enable` c_int.
+    let ipv6_options = is_ipv6
+        && enable_ipv6_options(|option| {
+            // SAFETY: fd is open and enable is live for the duration of the call.
             let result = unsafe {
                 libc::setsockopt(
                     fd,
@@ -263,14 +258,13 @@ pub async fn run_receiver_with_socket(
                 )
             };
             if result < 0 {
-                log::warn!(
-                    "Cannot receive IPv6 extension headers: {} (Type 13 requests get C)",
-                    std::io::Error::last_os_error()
-                );
-                break;
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
             }
-        }
-    }
+        });
+    #[cfg(not(target_os = "linux"))]
+    let ipv6_options = false;
 
     // Enable packet info reception for destination address (for Location TLV).
     // Without this, a wildcard bind (0.0.0.0/::) reports the bind address as dst_addr.
@@ -376,6 +370,14 @@ pub async fn run_receiver_with_socket(
     let start_time = shared.start_time;
     let output_format = conf.output_format;
 
+    let capture = super::HeaderCapture {
+        raw_tunnel_depth: None,
+        ipv6_options,
+    };
+    capture.report(conf, local_addr);
+    let mut header_buffer = (ipv6_options && super::HeaderCapture::extension_policy(conf))
+        .then(super::CapturedHeaders::default);
+
     log::info!(
         "STAMP Reflector listening on {} (nix mode, real TTL)",
         local_addr
@@ -388,9 +390,9 @@ pub async fn run_receiver_with_socket(
     let mut buf = vec![0u8; crate::packets::MAX_UDP_PAYLOAD];
     // 512 bytes: TTL + TOS + PKTINFO plus the 64-byte SCM_TIMESTAMPING
     // cmsg (feature "hwtstamp") with headroom. IPv6 adds room for Hop-by-Hop,
-    // Destination Options and Routing headers of up to 2048 bytes each (Hdr
-    // Ext Len 255), each behind a 16-byte cmsg header.
-    let mut cmsg_buf = vec![0u8; if is_ipv6 { 512 + 3 * (2048 + 16) } else { 512 }];
+    // Routing and both Destination Options positions (before and after Routing).
+    // Hdr Ext Len 255 gives 2048 bytes plus up to 16 bytes of cmsg overhead each.
+    let mut cmsg_buf = vec![0u8; if is_ipv6 { 512 + 4 * (2048 + 16) } else { 512 }];
 
     // One loop owns every send and its OPT_ID assignment, including burst copies.
     let mut replies = ReplyQueue::default();
@@ -602,7 +604,13 @@ pub async fn run_receiver_with_socket(
                     let len = msg.bytes;
                     let src_storage = msg.address;
 
-                    let metadata = msg.cmsgs().map(extract_ip_metadata).unwrap_or_default();
+                    let Ok(cmsgs) = msg.cmsgs() else {
+                        // MSG_CTRUNC can also hide TTL, packet info or a LAG mark.
+                        counters.record_drop("processing_rejected");
+                        crate::warn_throttled!("Truncated ancillary data, skipping packet");
+                        continue;
+                    };
+                    let metadata = extract_ip_metadata(cmsgs, header_buffer.as_mut());
                     let ttl = match metadata.ttl {
                         Some(t) => t,
                         None => {
@@ -704,12 +712,6 @@ pub async fn run_receiver_with_socket(
                     } else {
                         None
                     };
-                    #[cfg(target_os = "linux")]
-                    let captured = super::CapturedHeaders {
-                        fixed_headers: Vec::new(),
-                        ipv6_ext_headers: metadata.ipv6_ext_headers,
-                    };
-
                     let packet = ReceivedPacket {
                         data: &buf[..len],
                         src: src_addr,
@@ -722,14 +724,10 @@ pub async fn run_receiver_with_socket(
                         #[cfg(target_os = "linux")]
                         member,
                         src_mac: None, // a UDP socket does not see the link layer
-                        // A UDP socket cannot read fixed IP headers, so Type 14
-                        // requests get C (draft-ietf-ippm-stamp-ext-hdr-26 §6.1).
-                        // Linux supplies IPv6 extension headers for Type 13;
-                        // other systems supply none, so those requests get C too.
-                        #[cfg(target_os = "linux")]
-                        captured_headers: Some(&captured),
-                        #[cfg(not(target_os = "linux"))]
-                        captured_headers: None,
+                        // IPv4 on a dual-stack socket has no IPv6 extension chain.
+                        captured_headers: metadata
+                            .headers
+                            .filter(|_| src_addr.ip().to_canonical().is_ipv6()),
                         #[cfg(feature = "hwtstamp")]
                         rx_timestamp,
                         #[cfg(not(feature = "hwtstamp"))]
@@ -765,9 +763,26 @@ pub async fn run_receiver_with_socket(
     }
 }
 
+/// Type 13 pairs selectors in wire order. A missing option could shift all
+/// subsequent matches, so ignore even enabled options if any setup step fails.
+#[cfg(target_os = "linux")]
+fn enable_ipv6_options(mut enable: impl FnMut(libc::c_int) -> std::io::Result<()>) -> bool {
+    for (option, name) in [
+        (libc::IPV6_RECVHOPOPTS, "IPV6_RECVHOPOPTS"),
+        (libc::IPV6_RECVDSTOPTS, "IPV6_RECVDSTOPTS"),
+        (libc::IPV6_RECVRTHDR, "IPV6_RECVRTHDR"),
+    ] {
+        if let Err(err) = enable(option) {
+            log::warn!("Failed to set {name}: {err} (Type 13 capture disabled on this socket)");
+            return false;
+        }
+    }
+    true
+}
+
 /// Destination metadata includes an interface index only where the OS supplies one.
 #[derive(Default)]
-struct IpMetadata {
+struct IpMetadata<'a> {
     ttl: Option<u8>,
     tos: Option<u8>,
     destination: Option<(IpAddr, u32)>,
@@ -775,14 +790,19 @@ struct IpMetadata {
     timestamp: Option<crate::hwtstamp::KernelTimestamp>,
     #[cfg(target_os = "linux")]
     mark: crate::lag::ReceiveMark,
-    #[cfg(target_os = "linux")]
-    ipv6_ext_headers: Vec<u8>,
+    headers: Option<&'a super::CapturedHeaders>,
 }
 
 /// Decode the first value of each kind in a single pass. In particular, avoid
 /// decoding (and copying) unknown ancillary records once for each IP field.
-fn extract_ip_metadata(cmsgs: impl Iterator<Item = ControlMessageOwned>) -> IpMetadata {
+fn extract_ip_metadata(
+    cmsgs: impl Iterator<Item = ControlMessageOwned>,
+    mut headers: Option<&mut super::CapturedHeaders>,
+) -> IpMetadata<'_> {
     let mut meta = IpMetadata::default();
+    if let Some(buffer) = headers.as_deref_mut() {
+        buffer.ipv6_ext_headers.clear();
+    }
     for cmsg in cmsgs {
         match cmsg {
             #[cfg(target_os = "linux")]
@@ -814,10 +834,16 @@ fn extract_ip_metadata(cmsgs: impl Iterator<Item = ControlMessageOwned>) -> IpMe
                         header.cmsg_type,
                         libc::IPV6_HOPOPTS | libc::IPV6_DSTOPTS | libc::IPV6_RTHDR
                     );
-                let bytes = &raw.data_bytes;
-                // Preserve wire order. Hdr Ext Len counts 8-octet units after the first eight.
-                if is_ext && bytes.len() >= 2 && bytes.len() == (usize::from(bytes[1]) + 1) * 8 {
-                    meta.ipv6_ext_headers.extend_from_slice(bytes);
+                if is_ext {
+                    if let Some(buffer) = headers.as_deref_mut() {
+                        let bytes = &raw.data_bytes;
+                        if bytes.len() >= 2 && bytes.len() == (usize::from(bytes[1]) + 1) * 8 {
+                            buffer.ipv6_ext_headers.extend_from_slice(bytes);
+                        } else {
+                            // Never pair a later header with the missing record's selector.
+                            headers = None;
+                        }
+                    }
                 }
             }
             #[cfg(target_os = "macos")]
@@ -857,6 +883,9 @@ fn extract_ip_metadata(cmsgs: impl Iterator<Item = ControlMessageOwned>) -> IpMe
             }
             _ => continue,
         }
+    }
+    if let Some(buffer) = headers {
+        meta.headers = Some(buffer);
     }
     meta
 }
@@ -1013,19 +1042,97 @@ mod tests {
                 }),
                 7,
             );
-            let meta = extract_ip_metadata(std::iter::once(cmsg));
+            let meta = extract_ip_metadata(std::iter::once(cmsg), None);
             assert_eq!(meta.destination, Some((IpAddr::V4(ip), index)));
             assert_eq!(meta.ttl, None);
             assert_eq!(meta.tos, None);
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ipv6_capture_requires_every_socket_option() {
+        let options = [
+            libc::IPV6_RECVHOPOPTS,
+            libc::IPV6_RECVDSTOPTS,
+            libc::IPV6_RECVRTHDR,
+        ];
+        for failed in 0..=options.len() {
+            let mut attempted = Vec::new();
+            let active = enable_ipv6_options(|option| {
+                attempted.push(option);
+                if Some(&option) == options.get(failed) {
+                    Err(std::io::ErrorKind::Unsupported.into())
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(active, failed == options.len());
+            assert_eq!(attempted, &options[..(failed + 1).min(options.len())]);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ipv6_capture_is_complete_and_scoped_to_one_datagram() {
+        use ::nix::sys::socket::UnknownCmsg;
+        let record = |kind, bytes: &[u8]| {
+            ControlMessageOwned::Unknown(UnknownCmsg {
+                cmsg_header: libc::cmsghdr {
+                    cmsg_level: libc::IPPROTO_IPV6,
+                    cmsg_type: kind,
+                    cmsg_len: std::mem::size_of::<libc::cmsghdr>() + bytes.len(),
+                },
+                data_bytes: bytes.to_vec(),
+            })
+        };
+        let first = record(libc::IPV6_HOPOPTS, &[43, 0, 1, 4, 0, 0, 0, 0]);
+        let last = record(libc::IPV6_DSTOPTS, &[17, 0, 1, 4, 0, 0, 0, 0]);
+        let mut buffer = super::super::CapturedHeaders::default();
+        for middle in [
+            &[60][..],
+            &[60, 1, 0, 0, 0, 0, 0, 0],
+            &[60, 0, 0, 0, 0, 0, 0, 0, 0],
+        ] {
+            let records = [
+                first.clone(),
+                record(libc::IPV6_RTHDR, middle),
+                last.clone(),
+                ControlMessageOwned::Ipv6HopLimit(64),
+            ];
+            let meta = extract_ip_metadata(records.into_iter(), Some(&mut buffer));
+            assert_eq!(meta.ttl, Some(64));
+            assert!(meta.headers.is_none());
+        }
+        let records = [
+            first,
+            record(libc::IPV6_RTHDR, &[60, 0, 4, 0, 0, 0, 0, 0]),
+            last,
+        ];
+        assert!(extract_ip_metadata(records.clone().into_iter(), None)
+            .headers
+            .is_none());
+        let meta = extract_ip_metadata(records.into_iter(), Some(&mut buffer));
+        let bytes = &meta.headers.unwrap().ipv6_ext_headers;
+        assert_eq!(
+            bytes,
+            &[43, 0, 1, 4, 0, 0, 0, 0, 60, 0, 4, 0, 0, 0, 0, 0, 17, 0, 1, 4, 0, 0, 0, 0]
+        );
+        let capacity = bytes.capacity();
+        let meta = extract_ip_metadata(std::iter::empty(), Some(&mut buffer));
+        let empty = &meta.headers.unwrap().ipv6_ext_headers;
+        assert!(empty.is_empty());
+        assert_eq!(empty.capacity(), capacity);
+    }
+
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     #[test]
     fn ip_metadata_preserves_first_values_and_ipv6_scope() {
         use ControlMessageOwned::*;
-        let meta =
-            extract_ip_metadata([Ipv4Tos(0), Ipv4Ttl(0), Ipv4Ttl(255), Ipv4Tos(186)].into_iter());
+        let meta = extract_ip_metadata(
+            [Ipv4Tos(0), Ipv4Ttl(0), Ipv4Ttl(255), Ipv4Tos(186)].into_iter(),
+            None,
+        );
         assert_eq!(
             (meta.ttl, meta.tos, meta.destination),
             (Some(0), Some(0), None)
@@ -1039,6 +1146,7 @@ mod tests {
         };
         let meta = extract_ip_metadata(
             [Ipv6PacketInfo(info), Ipv6TClass(186), Ipv6HopLimit(255)].into_iter(),
+            None,
         );
         assert_eq!((meta.ttl, meta.tos), (Some(255), Some(186)));
         assert_eq!(meta.destination, Some((IpAddr::V6(Ipv6Addr::LOCALHOST), 9)));

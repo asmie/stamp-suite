@@ -364,6 +364,41 @@ pub struct ProcessingContext<'a> {
     pub last_reflection_method: TimestampMethod,
 }
 
+/// Report the receive path once, after socket or channel setup. A configured
+/// allowlist is separate from the ability to observe a header on this socket.
+struct HeaderCapture {
+    /// Raw capture can see the outer IP header plus this many inner layers.
+    raw_tunnel_depth: Option<usize>,
+    ipv6_options: bool,
+}
+
+impl HeaderCapture {
+    fn extension_policy(conf: &Configuration) -> bool {
+        conf.tlv_mode == TlvHandlingMode::Echo && !conf.reflect_ipv6_ext_header_from.is_empty()
+    }
+
+    fn report(&self, conf: &Configuration, local: SocketAddr) {
+        let raw = self.raw_tunnel_depth.is_some();
+        let echo = conf.tlv_mode == TlvHandlingMode::Echo;
+        tracing::info!(
+            target: "stamp_suite::receiver",
+            %local,
+            backend = if raw { "pnet" } else { "nix" },
+            fixed_ipv4 = raw,
+            fixed_ipv6 = raw,
+            max_tunnel_depth = self.raw_tunnel_depth.unwrap_or(0),
+            hop_by_hop = self.ipv6_options,
+            destination_options = self.ipv6_options,
+            routing = self.ipv6_options,
+            atomic_fragment = raw,
+            fragments = if raw { "drop" } else { "kernel_reassembly" },
+            fixed_policy = echo && !conf.reflect_fixed_header_from.is_empty(),
+            extension_policy = Self::extension_policy(conf),
+            "header_capture"
+        );
+    }
+}
+
 /// Raw IP-layer bytes captured at receive time for reflecting back to the
 /// sender via TLV Types 13 and 14 (draft-ietf-ippm-stamp-ext-hdr-26).
 ///
@@ -373,7 +408,7 @@ pub struct ProcessingContext<'a> {
 /// the C flag there. The nix backend on other systems supplies no struct.
 #[derive(Debug, Clone, Default)]
 pub struct CapturedHeaders {
-    /// Raw IP fixed headers (20 bytes for IPv4, 40 bytes for IPv6), ordered
+    /// Raw IP fixed headers (including IPv4 options, 40 bytes for IPv6), ordered
     /// outer→inner. In the common (non-tunneled) case this holds exactly one
     /// header; an IP-in-IP tunnel (IP protocol 4 / next-header 41) contributes
     /// one record per stacked IP header for draft-ietf-ippm-stamp-ext-hdr-26
@@ -381,7 +416,7 @@ pub struct CapturedHeaders {
     /// the backend cannot observe fixed headers; a captured IP packet always
     /// has at least one.
     pub fixed_headers: Vec<Vec<u8>>,
-    /// IPv6 Hop-by-Hop, Destination Options, Routing (incl. SRH) and Fragment
+    /// IPv6 Hop-by-Hop, Destination Options, Routing (incl. SRH) and atomic Fragment
     /// extension headers concatenated verbatim as on the wire: each record
     /// starts with its own Next Header octet (naming what follows it), then
     /// HdrExtLen, then the header body.

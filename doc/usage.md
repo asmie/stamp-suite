@@ -1459,9 +1459,25 @@ repeated nonzero selector returns C under the ambiguity rule of revision 26.
 The draft's example that conflicts with this rule is discussed in the
 [conformance interpretation](conformance/draft-stamp-ext-hdr.md#revision-26-interpretation).
 
-On Linux, the nix reflector reads IPv6 extension headers from the socket's
-ancillary data and reflects them. It cannot read the fixed IP header, so Type
-14 requests get the C flag; use the pnet backend to reflect fixed headers.
+At startup, each reflector logs one `header_capture` event at info level
+with its bound `local` address and `backend`. With `--log-format json`, check
+the following fields before sending a header request.
+
+- `fixed_ipv4` and `fixed_ipv6` indicate fixed-header capture. A
+  `max_tunnel_depth` of four means the outer header plus up to four inner
+  IP headers.
+- `hop_by_hop`, `destination_options`, `routing` and `atomic_fragment`
+  indicate IPv6 extension capture. `fragments` reports `kernel_reassembly`
+  or `drop` for packets that need reassembly.
+- `fixed_policy` and `extension_policy` indicate echo mode with a nonempty
+  allowlist for that type. Each sender must still match its own allowlist.
+
+Linux nix can supply Type 13 on IPv6 sockets. If any of the three receive
+options fails, the reflector logs the failed option and sets C on Type 13
+requests. Type 14 always gets C on nix. Use pnet for fixed and nested IP
+headers. See [backend support](conformance/draft-stamp-ext-hdr.md#backend-support)
+for fragment handling and capture limits.
+
 Reflected-header replies need the Linux, Windows or macOS route MTU lookup
 described in [Reply size and route MTU](#reply-size-and-route-mtu). The pnet
 capture path drops packets with a zero, corrupt or incomplete UDP checksum, so

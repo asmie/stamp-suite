@@ -125,6 +125,41 @@ fn check_reply(bytes: &[u8], mode: Mode, seq: u32, expected: &[u8]) {
     mode.assert_sealed(bytes);
 }
 
+fn check_capture(child: &reflector::Reflector, fixed_policy: bool, extension_policy: bool) {
+    let diagnostics = child.diagnostics();
+    let reports: Vec<_> = diagnostics
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|row| row["fields"]["message"] == "header_capture")
+        .collect();
+    assert_eq!(reports.len(), 1, "{diagnostics}");
+    let fields = &reports[0]["fields"];
+    assert_eq!(fields["local"], child.address.to_string());
+    assert_eq!(fields["backend"], if PNET { "pnet" } else { "nix" });
+    for name in ["fixed_ipv4", "fixed_ipv6", "atomic_fragment"] {
+        assert_eq!(fields[name], PNET, "{name}");
+    }
+    assert_eq!(fields["max_tunnel_depth"], if PNET { 4 } else { 0 });
+    for name in ["hop_by_hop", "destination_options", "routing"] {
+        assert_eq!(fields[name], PNET || child.address.is_ipv6(), "{name}");
+    }
+    assert_eq!(
+        fields["fragments"],
+        if PNET { "drop" } else { "kernel_reassembly" }
+    );
+    assert_eq!(fields["fixed_policy"], fixed_policy);
+    assert_eq!(fields["extension_policy"], extension_policy);
+}
+
+#[cfg(any(feature = "ttl-nix", not(feature = "ttl-pnet")))]
+#[test]
+fn udp_capture_capabilities_follow_the_socket_family_with_default_deny() {
+    for ip in ["127.0.0.1", "::1"] {
+        let child = reflector::Reflector::spawn(reflector::Reflector::command(ip)).unwrap();
+        check_capture(&child, false, false);
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires STAMP_HEADER_NETNS_TESTS=1 inside unshare -Urn"]
 async fn reflector_disclosure_order_and_control_use_actual_headers_without_reverse_attachment() {
@@ -176,6 +211,7 @@ async fn reflector_disclosure_order_and_control_use_actual_headers_without_rever
                     command.arg("--strict-packets");
                 }
                 let child = reflector::Reflector::spawn(command).unwrap();
+                check_capture(&child, matches!(policy, 2 | 4), matches!(policy, 1 | 3 | 4));
                 let peer = UdpSocket::bind(("::1", 0)).await.unwrap();
                 peer.connect(child.address).await.unwrap();
                 ipv6_headers::enable_capture(&peer);

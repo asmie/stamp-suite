@@ -296,6 +296,11 @@ pub async fn run_receiver(
 
     let session_manager = Arc::clone(&shared.session_manager);
 
+    super::HeaderCapture {
+        raw_tunnel_depth: Some(MAX_IP_TUNNEL_DEPTH),
+        ipv6_options: true,
+    }
+    .report(conf, local_addr);
     log::info!(
         "STAMP Reflector listening on {} (pnet mode, real TTL)",
         local_addr
@@ -695,7 +700,7 @@ fn checked_udp(mut bytes: &[u8], mut version: u8) -> Option<Captured<'_>> {
                     IpAddr::V6(ip.get_destination()),
                 );
             }
-            captured.ipv6_ext_headers.extend_from_slice(&ext);
+            captured.ipv6_ext_headers.extend_from_slice(ext);
             (
                 IpAddr::V6(ip.get_source()),
                 IpAddr::V6(ip.get_destination()),
@@ -762,9 +767,9 @@ fn checked_udp(mut bytes: &[u8], mut version: u8) -> Option<Captured<'_>> {
 /// Lengths are (HdrExtLen + 1) * 8, except Fragment (8 bytes).
 /// Stop at AH (51, different length encoding), ESP (50, encrypted), or
 /// an upper-layer protocol.
-fn extract_ipv6_ext_headers(
-    header: &Ipv6Packet,
-) -> (Vec<u8>, pnet::packet::ip::IpNextHeaderProtocol, usize) {
+fn extract_ipv6_ext_headers<'a>(
+    header: &'a Ipv6Packet<'_>,
+) -> (&'a [u8], pnet::packet::ip::IpNextHeaderProtocol, usize) {
     use pnet::packet::ip::IpNextHeaderProtocol;
 
     let (out, final_next, walked) =
@@ -809,14 +814,14 @@ fn ext_header_len(hdr_type: u8, rec: &[u8]) -> Option<usize> {
 /// Pure core of [`extract_ipv6_ext_headers`], operating on the IPv6 payload
 /// bytes and the fixed header's Next Header value. Returns the captured
 /// extension-header bytes (verbatim), the final Next Header value, and the
-/// number of payload bytes consumed by the walked headers.
-fn walk_ipv6_ext_header_chain(payload: &[u8], first_next: u8) -> (Vec<u8>, u8, usize) {
+/// number of payload bytes consumed by the walked headers. Borrow the contiguous
+/// prefix so each accepted chain is copied only once, including nested IPv6.
+fn walk_ipv6_ext_header_chain(payload: &[u8], first_next: u8) -> (&[u8], u8, usize) {
     let mut this_header_type = first_next;
     let mut offset = 0usize;
-    let mut out = Vec::new();
 
     loop {
-        let rec = &payload[offset.min(payload.len())..];
+        let rec = &payload[offset..];
         let Some(len) = ext_header_len(this_header_type, rec) else {
             break; // Upper-layer protocol, AH, ESP, or unrecognised → stop.
         };
@@ -834,12 +839,11 @@ fn walk_ipv6_ext_header_chain(payload: &[u8], first_next: u8) -> (Vec<u8>, u8, u
             break; // No reassembly at the capture layer; only atomic fragments proceed.
         }
         let this_next = rec[0];
-        out.extend_from_slice(&rec[..len]);
         this_header_type = this_next;
         offset += len;
     }
 
-    (out, this_header_type, offset)
+    (&payload[..offset], this_header_type, offset)
 }
 
 /// Per-packet metadata extracted from IP/UDP headers.
@@ -1437,7 +1441,7 @@ mod tests {
 
         assert_eq!(
             records,
-            vec![17, 0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6],
+            &[17, 0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6],
             "record byte 0 must be the header's own Next Header field (17=UDP), \
              not the header's type (0=HBH)"
         );
@@ -1461,6 +1465,7 @@ mod tests {
         let (out, final_next, walked) = walk_ipv6_ext_header_chain(&payload, HOP_BY_HOP);
         assert_eq!(walked, 24, "8-byte HBH + 16-byte SRH walked");
         assert_eq!(final_next, 17, "chain terminates at UDP");
+        assert_eq!(out.as_ptr(), payload.as_ptr(), "borrow the original chain");
         // Two records captured verbatim, in order.
         assert_eq!(&out[..8], &payload[..8], "HBH captured first");
         assert_eq!(
@@ -1482,7 +1487,19 @@ mod tests {
         let (out, final_next, walked) = walk_ipv6_ext_header_chain(&payload, FRAGMENT);
         assert_eq!(walked, 8, "Fragment header is always 8 octets");
         assert_eq!(final_next, 17, "terminates at UDP");
-        assert_eq!(out, payload.to_vec(), "captured verbatim");
+        assert_eq!(out, &payload, "captured verbatim");
+    }
+
+    #[test]
+    fn truncated_routing_header_after_hop_by_hop_cannot_reach_udp() {
+        let mut packet = [0u8; 56];
+        packet[0] = 0x60;
+        packet[5] = 16;
+        packet[6] = HOP_BY_HOP;
+        packet[40] = 43;
+        packet[48] = 17;
+        packet[49] = 1; // 16-byte Routing header with only eight bytes available.
+        assert!(checked_udp(&packet, 6).is_none());
     }
 
     /// The walk terminates at AH (51) and ESP (50): those cannot be reflected,
