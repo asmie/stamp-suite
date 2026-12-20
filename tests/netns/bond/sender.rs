@@ -197,10 +197,15 @@ fn scenario_11_lag_sender_steering() {
 fn reply(mode: Mode, probe: &[u8], peer_id: u16) -> Vec<u8> {
     let mut data = vec![0; mode.base()];
     data[..4].copy_from_slice(&probe[..4]);
+    let time = mode.timestamp();
+    let received = if mode.authenticated() { 32 } else { 16 };
+    data[time..time + 10].copy_from_slice(&probe[time..time + 10]);
+    data[received..received + 8].copy_from_slice(&probe[time..time + 8]);
+    data[mode.sender_ttl()] = 255;
     data[mode.ssid()..mode.ssid() + 2].copy_from_slice(&[0, 7]);
     data[mode.sender_sequence()..mode.sender_sequence() + 4].copy_from_slice(&probe[..4]);
-    data[mode.sender_timestamp()..mode.sender_timestamp() + 8]
-        .copy_from_slice(&probe[mode.timestamp()..mode.timestamp() + 8]);
+    data[mode.sender_timestamp()..mode.sender_timestamp() + 10]
+        .copy_from_slice(&probe[mode.timestamp()..mode.timestamp() + 10]);
     data.extend_from_slice(&[0, 11, 0, 4]);
     data.extend_from_slice(&probe[mode.base() + 4..mode.base() + 6]);
     data.extend_from_slice(&peer_id.to_be_bytes());
@@ -215,6 +220,7 @@ fn reply(mode: Mode, probe: &[u8], peer_id: u16) -> Vec<u8> {
 
 fn check_replies(fx: &NetnsFixture, local: SocketAddr, remote: SocketAddr, mode: Mode) {
     let peer = endpoint(&fx.ns_refl, remote, local);
+    let trace = evidence::Trace::start(fx, evidence::directory("crossed", local, remote, mode));
     let (mut cmd, _file) = command(fx, local, remote, mode);
     let child = cmd
         .args(["--count", "2", "--timeout", "1", "--send-delay", "500"])
@@ -240,7 +246,8 @@ fn check_replies(fx: &NetnsFixture, local: SocketAddr, remote: SocketAddr, mode:
             assert_eq!(&ids[2..], &[0, 0]);
             // A correctly signed response on the opposite link must leave
             // this probe pending and the peer ID unknown.
-            send(&peer, &reply(mode, probe, 999), TX[1 - i]);
+            send(&peer, &reply(mode, probe, [502, 501][i]), TX[1 - i]);
+            std::thread::sleep(Duration::from_millis(25));
             send(&peer, &reply(mode, probe, learned), TX[i]);
         } else {
             assert_eq!(&ids[2..], &learned.to_be_bytes());
@@ -252,6 +259,10 @@ fn check_replies(fx: &NetnsFixture, local: SocketAddr, remote: SocketAddr, mode:
     assert_eq!(next, [2, 2]);
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{out:?}");
+    for frames in trace.finish(Some(&out.stdout)) {
+        // Two probes, one valid reply and two crossed replies from the peer.
+        assert_eq!(frames.len(), 5);
+    }
     let rows = serde_json::Deserializer::from_slice(&out.stdout)
         .into_iter::<Value>()
         .collect::<Result<Vec<_>, _>>()

@@ -156,9 +156,10 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     captures and per-port counters. Run open and signed sessions, member
     removal and restoration. Record evidence for every [RFC 9534](https://www.rfc-editor.org/rfc/rfc9534.html)
     member check. Keep numeric-only operation available for existing users.
-    The [two-host baseline checker](testing-lag.md) compares captures and
-    counters from both ends of each link. CI exercises it on virtual bonds.
-    Physical runs and failure evidence remain open.
+    The [two-host checker](testing-lag.md) compares captures and counters
+    from both ends of each link. CI verifies the baseline, crossed requests
+    and replies, and interrupted bursts with recovery on each virtual member.
+    Physical runs and independent hardware evidence remain open.
 
 ## E. Header reflection and congestion response
 

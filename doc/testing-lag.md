@@ -1,11 +1,15 @@
 # Checking a two-member Linux bond
 
-Use [lag_evidence.py](../scripts/lag_evidence.py) to compare a clean
-[RFC 9534](conformance/rfc9534.md) run across two hosts. It reads four
-classic Ethernet pcaps, two sets of port counters and the sender's JSON
-summaries. It needs Python 3.10 or later and no capture privileges.
-[Scenario 13](testing-netns.md#reflector-member-selection) exercises this
-procedure on virtual links in CI. Physical NIC qualification remains open.
+Use [lag_evidence.py](../scripts/lag_evidence.py) to compare [RFC 9534](conformance/rfc9534.md)
+captures and per-port counters from two hosts. It needs Python 3.10 or
+later and no capture privileges. CI exercises all three profiles on virtual
+links. Physical NIC qualification remains open.
+
+| Profile | Evidence checked |
+|---|---|
+| `baseline` (default) | Four classic Ethernet pcaps, port counters and sender summaries from an uninterrupted run |
+| [`crossed-replies`](#crossed-replies) | A controlled peer replies on the wrong link before and after the sender learns its peer ID |
+| [`recovery`](#member-loss-and-recovery) | Baseline plus a crossed request, a burst interrupted by carrier loss and restoration on each member in turn |
 
 ## Record the intended wiring
 
@@ -99,7 +103,7 @@ For IPv6, use bracketed addresses in the manifest and inventory.
 python3 scripts/lag_evidence.py /path/to/signed-run --key-file /path/to/lab.key > signed-report.json
 ```
 
-## Interpret the report
+## Interpret the baseline report
 
 A successful run reports the number of verified exchanges, per-port RX and
 TX packet deltas and SHA-256 hashes of all four captures. Each member must
@@ -118,9 +122,75 @@ switch captures and hardware counters from each port alongside the host
 captures. Check the driver, firmware, link identity and offload settings.
 The checker cannot establish the provenance of submitted files.
 
-Keep negative cases separate. Record crossed probes and replies, removal
-of each link in turn, continued operation of the other link and recovery.
-Confirm that no copy migrates to the surviving link. Repeat the clean run
-after restoration with fresh processes. The baseline report covers only
-the uninterrupted run. Keep the physical rows in the conformance matrix
-open pending review of the hardware and failure evidence.
+## Crossed replies
+
+Use a separate run directory with the same ten filenames. The sender runs
+with `--count 2` and a controlled UDP peer replaces the reflector. Record
+`"count": 2` in `run.json`. [Scenario 12](testing-netns.md#sender-member-ingress)
+provides the [peer implementation](../tests/netns/bond/sender.rs). For each
+sender ID, perform the following steps.
+
+1. Answer probe 0 on the opposite link with that link's reflector ID.
+   Then answer on the correct link with the correct ID.
+2. Check that probe 1 carries the ID from the correct link. Return it only
+   on the opposite link, this time with the correct learned ID.
+3. Confirm that each sender summary shows two probes, one accepted reply
+   and one loss. Each port carries two requests and three replies.
+
+```sh
+python3 scripts/lag_evidence.py /path/to/crossed-run --profile crossed-replies
+```
+
+Both failure profiles check event order across interfaces separately on
+each host. Capture both interfaces with the same local clock and use
+sufficient timestamp resolution to distinguish successive events. Use
+`--key-file` for authenticated runs as in the baseline.
+
+## Member loss and recovery
+
+Start a fresh baseline with the reflector configured for
+`--stateful-reflector --drop-replayed --reflected-control-max-count 3`.
+Keep that reflector running. A controlled sender then takes over the same
+source address and UDP port. The [scenario 13 fixture](../tests/netns/bond/reflector.rs)
+generates the failure traffic in private namespaces. The offline checker
+only reads the supplied evidence. It does not change host links.
+
+Use `outage-0/` and `outage-1/` under the baseline directory, in the order
+of the links in `run.json`. Keep the four named captures running throughout
+each outage. On each host save `ip -j -s link show master bond0` as
+`ROLE-before.json`, `ROLE-down.json`, `ROLE-held.json` and `ROLE-after.json`
+in that outage directory. Substitute `sender` or `reflector` for `ROLE`.
+Keep the same interfaces and counters across all phases.
+
+The controlled sender uses the configured IDs at both ends. Set N to 10
+for the first outage and 20 for the second. Use a two-probe baseline as in
+the fixture, so the sequence numbers below are fresh. Each burst requests
+two replies 400 ms apart with a Type 12 value of 12 bytes, no filters,
+and a requested length equal to the UDP payload length of the request.
+
+| Sender sequence | Action and expected evidence |
+|---|---|
+| N | After the before snapshot, send over the wrong member. Expect silence. Resend the identical request over the intended member and receive one reply. |
+| N + 1 | On the intended member receive both copies of a healthy burst with distinct reflector sequences. |
+| N + 2 | Request the same burst. After the first reply interrupt carrier and take both down snapshots. No second copy may arrive on either member. |
+| N + 3 | Complete one exchange on the surviving member before the missing copy is due. |
+| N + 4 | Start another exchange on the survivor after the deadline. Take both held snapshots before restoring carrier. |
+| N + 5 | Restore the link. Verify a fresh exchange on that member and collect both after snapshots. |
+
+```sh
+python3 scripts/lag_evidence.py /path/to/run --profile recovery
+```
+
+The report includes the baseline and both outage records. The survivor
+offsets measure time from the first interrupted reply to the N + 3 reply
+and N + 4 request on the reflector host. The checker requires both snapshots
+during the interruption to show the intended member down, its packet counters
+unchanged between them, and traffic on the surviving member. Missing records,
+counter resets, changed interface identity, extra UDP copies or incomplete
+restoration fail the check. A NIC with delayed statistics may need a separate
+measurement method if its snapshots cannot resolve these phases.
+
+For physical qualification, repeat the clean run after restoration with
+fresh processes. Retain the independent hardware evidence described above.
+These profiles do not establish that physical ports were used or qualify
+dynamic aggregation.

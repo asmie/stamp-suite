@@ -37,14 +37,22 @@ def packet(link, seq, reply, signed):
 
 
 def pcap(link, side, signed, change=None):
-    # Use different byte orders and capture times on the two hosts.
-    order = ">" if side == "sender" else "<"
-    trace = struct.pack(order + "IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1)
+    events = []
     for pos in range(4):
         reply = pos % 2 == 1
         data = packet(link, pos // 2, reply, signed)
         if change and pos == change[0]:
             data = change[1](data)
+        events.append((pos * 1000, reply, data))
+    return trace_bytes(side, events)
+
+
+def trace_bytes(side, events):
+    # Different byte orders, clock origins and timestamp units per host.
+    order, epoch, magic, scale = ((">", 100, 0xa1b2c3d4, 1000) if side == "sender"
+                                  else ("<", 1, 0xa1b23c4d, 1_000_000))
+    trace = struct.pack(order + "IHHIIII", magic, 2, 4, 0, 0, 65535, 1)
+    for ms, reply, data in events:
         ports = (862, 49152) if reply else (49152, 862)
         udp = struct.pack("!HHHH", *ports, len(data) + 8, 0) + data
         ip = bytearray(20)
@@ -52,7 +60,9 @@ def pcap(link, side, signed, change=None):
         struct.pack_into("!H", ip, 2, len(ip) + len(udp))
         ip[12:] = bytes([192, 0, 2, 1 + reply, 192, 0, 2, 2 - reply])
         frame = bytes(12) + b"\x08\x00" + ip + udp
-        trace += struct.pack(order + "IIII", pos + 1, 0, len(frame), len(frame)) + frame
+        seconds, fraction = divmod(ms, 1000)
+        trace += struct.pack(order + "IIII", epoch + seconds, fraction * scale,
+                             len(frame), len(frame)) + frame
     return trace
 
 
@@ -160,3 +170,109 @@ class Evidence(unittest.TestCase):
             self.summaries(rows)
             with self.assertRaises(ValueError):
                 lag.analyze(self.root)
+
+
+    def trace(self, directory, link, events):
+        for role in lag.ROLES:
+            path = directory / f"{role}-{link[role]}.pcap"
+            path.write_bytes(trace_bytes(role, events))
+
+    def test_crossed_replies_must_precede_learning_and_stay_lost_afterward(self):
+        for role in lag.ROLES:
+            name = f"{role}-after.json"
+            rows = json.loads((self.root / name).read_bytes())
+            for row in rows:
+                row["stats64"]["rx" if role == "sender" else "tx"]["packets"] += 1
+            self.write(name, rows)
+        for i, link in enumerate(LINKS):
+            other = LINKS[1 - i]
+            spoof = dict(other, reflector_id=link["reflector_id"])
+            events = [(1, False, packet(link, 0, False, False)),
+                      (2, True, packet(spoof, 0, True, False)),
+                      (3, True, packet(link, 0, True, False)),
+                      (4, False, packet(link, 1, False, False)),
+                      (5, True, packet(other, 1, True, False))]
+            self.trace(self.root, link, events)
+        with self.assertRaisesRegex(ValueError, "packets_received"):
+            lag.analyze(self.root, profile="crossed-replies")
+        self.summaries([dict(row, packets_received=1, packets_lost=1) for row in self.rows])
+        report = lag.analyze(self.root, profile="crossed-replies")
+        self.assertEqual(report["crossed_replies_verified"], 4)
+        events[1] = (3, *events[1][1:])
+        self.trace(self.root, link, events)
+        with self.assertRaisesRegex(ValueError, "event order"):
+            lag.analyze(self.root, profile="crossed-replies")
+
+    def outages(self):
+        for failed in range(2):
+            directory = self.root / f"outage-{failed}"
+            directory.mkdir()
+            member, survivor = LINKS[failed], LINKS[1 - failed]
+            for role in lag.ROLES:
+                for phase, delta in (("before", 0), ("down", 5), ("held", 7), ("after", 10)):
+                    rows = json.loads((self.root / f"{role}-after.json").read_bytes())
+                    for i, row in enumerate(rows):
+                        step = delta
+                        if phase in ("down", "held") and i == failed:
+                            row["flags"] = ["UP", "NO-CARRIER", "SLAVE"]
+                            step = 5
+                        for direction in ("rx", "tx"):
+                            row["stats64"][direction]["packets"] += 10 * failed + step
+                    self.write(directory / f"{role}-{phase}.json", rows)
+            base = 10 * (failed + 1)
+
+            def event(ms, offset, reply=False):
+                link = survivor if offset in (3, 4) else member
+                data = packet(link, base + offset, reply, False)
+                if offset in (1, 2):
+                    data += struct.pack("!BBHHHII", 0 if reply else 128, 12, 12,
+                                        68, 2, 400_000_000, 0)
+                    if reply:
+                        data = struct.pack("!I", ms) + data[4:]
+                return ms, reply, data
+
+            main = [event(10, 0), event(11, 0, True), event(20, 1), event(21, 1, True),
+                    event(421, 1, True), event(500, 2), event(501, 2, True),
+                    event(1200, 5), event(1201, 5, True)]
+            live = [event(1, 0), event(510, 3), event(511, 3, True),
+                    event(1100, 4), event(1101, 4, True)]
+            self.trace(directory, member, main)
+            self.trace(directory, survivor, live)
+        return directory, main, live
+
+    def test_recovery_requires_both_outages_and_a_clean_survivor(self):
+        directory, main, live = self.outages()
+        report = lag.analyze(self.root, profile="recovery")
+        self.assertEqual([o["failed_member"] for o in report["outages"]], LINKS)
+        self.assertEqual(report["outages"][0]["survivor_offsets_ns"], [10_000_000, 599_000_000])
+        for bad, reason in ((live[1:], "incomplete"), (live + [main[6]], "rerouted"),
+                            ([(15, *live[0][1:])] + live[1:], "event order"),
+                            (live[:3] + [(600, *live[3][1:])] + live[4:], "bracket")):
+            self.trace(directory, LINKS[0], bad)
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                lag.analyze(self.root, profile="recovery")
+        self.trace(directory, LINKS[0], live)
+        for bad in (main[:-2], main[:4] + [(421, *main[3][1:])] + main[5:]):
+            self.trace(directory, LINKS[1], bad)
+            with self.assertRaises(ValueError):
+                lag.analyze(self.root, profile="recovery")
+
+    def test_recovery_requires_carrier_and_counter_evidence_at_both_ends(self):
+        directory, _, _ = self.outages()
+        for role in lag.ROLES:
+            path = directory / f"{role}-held.json"
+            original = path.read_bytes()
+            for field in ("carrier", "survivor", "inactive", "replacement"):
+                rows = json.loads(original)
+                if field == "carrier":
+                    rows[1]["flags"] = ["UP", "LOWER_UP", "SLAVE"]
+                elif field == "survivor":
+                    rows[0]["stats64"]["tx"]["packets"] -= 1
+                elif field == "inactive":
+                    rows[1]["stats64"]["rx"]["packets"] += 1
+                else:
+                    rows[1]["ifindex"] = 99
+                self.write(path, rows)
+                with self.subTest(role=role, field=field), self.assertRaises(ValueError):
+                    lag.analyze(self.root, profile="recovery")
+            path.write_bytes(original)

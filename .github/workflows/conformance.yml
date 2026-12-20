@@ -206,10 +206,14 @@ jobs:
       - name: Compare both endpoints of each virtual bond member
         shell: bash
         run: |
-          python3 scripts/lag_evidence.py netns-captures/lag-v4 > lag-v4.json
           # Public fixture key from tests/common/wire_mode.rs.
-          python3 scripts/lag_evidence.py netns-captures/lag-v6 \
-            --key-file <(printf '%s' abababababababababababababababab) > lag-v6.json
+          key=abababababababababababababababab
+          python3 scripts/lag_evidence.py netns-captures/lag-v4 --profile recovery > lag-v4.json
+          python3 scripts/lag_evidence.py netns-captures/lag-v6 --profile recovery \
+            --key-file <(printf '%s' "$key") > lag-v6.json
+          python3 scripts/lag_evidence.py netns-captures/crossed-v4 --profile crossed-replies > lag-crossed-v4.json
+          python3 scripts/lag_evidence.py netns-captures/crossed-v6 --profile crossed-replies \
+            --key-file <(printf '%s' "$key") > lag-crossed-v6.json
       - name: Require sender and reply-route MTU tests
         run: python3 scripts/run_privileged_test.py netns-artifacts.json route_mtu_test 2 sudo -n unshare --net --fork env STAMP_REQUIRE_PRIVILEGED=1 STAMP_MTU_NETNS_TESTS=1 TOKIO_WORKER_THREADS=2
       - uses: actions/upload-artifact@v7.0.1
@@ -220,5 +224,5 @@ jobs:
             *-artifacts.json
             netns.log
             netns-captures/
-            lag-v*.json
+            lag-*.json
             ecn-captures/

@@ -260,11 +260,18 @@ only. The peer does not reflect probes.
 Run `netns::bond::sender::scenario_12_lag_sender_ingress` with the
 [scenario 9 command](#bond-member-experiment). A controlled UDP peer
 answers both sender IDs on open IPv4 and authenticated IPv6. It first
-sends an otherwise valid reply with reflector ID 999 on the opposite
-link, then returns the correct ID on the expected link. The next probe
+sends an otherwise valid reply on the opposite link with that link's
+reflector ID, then returns the correct ID on the expected link. The next probe
 must carry the correct learned ID. The peer sends the second response
 only on the wrong link with the correct ID. Each sender must report one
-received packet and one loss.
+received packet and one loss. With `STAMP_NETNS_CAPTURE_DIR` set, replay
+the [crossed replies](testing-lag.md#crossed-replies) evidence in Bash.
+
+```bash
+python3 scripts/lag_evidence.py "$evidence/crossed-v4" --profile crossed-replies
+python3 scripts/lag_evidence.py "$evidence/crossed-v6" --profile crossed-replies \
+  --key-file <(printf '%s' abababababababababababababababab)
+```
 
 A separate run deletes a member ingress filter after both final probes
 and answers on the other member. The shared reader must stop the run.
@@ -285,12 +292,13 @@ respectively. The second probe on each link must carry the learned ID.
 
 With `STAMP_NETNS_CAPTURE_DIR` set, the clean runs retain four pcaps,
 per-port counters, expected mappings and sender summaries in `lag-v4`
-and `lag-v6`. CI runs the [offline checker](testing-lag.md) on both.
-To replay the fixture with its public test key in Bash, run
+and `lag-v6`. The `outage-0` and `outage-1` subdirectories hold each
+[loss and recovery trace](testing-lag.md#member-loss-and-recovery).
+Replay both address families in Bash, using the public test key for IPv6.
 
 ```bash
-python3 scripts/lag_evidence.py "$evidence/lag-v4"
-python3 scripts/lag_evidence.py "$evidence/lag-v6" \
+python3 scripts/lag_evidence.py "$evidence/lag-v4" --profile recovery
+python3 scripts/lag_evidence.py "$evidence/lag-v6" --profile recovery \
   --key-file <(printf '%s' abababababababababababababababab)
 ```
 
@@ -300,8 +308,10 @@ request with the same sequence must still work with replay protection.
 Same Link returns on the arrival member. An enabled alternate address and
 No Reply both suppress the response.
 
-The peer receives two copies of a Type 12 burst, then drops one link
-between copies of the next burst. The other member must still work and
+For each member the peer first sends a request on the wrong link, then
+reuses it on the correct link. It receives two copies of a Type 12 burst
+and then drops that link between copies of the next burst.
+The other member must still work and
 must never carry the missing copy. New probes succeed after restoration.
 Removing the egress redirect during a final authenticated burst must stop
 the reflector before the next copy. These checks cover virtual links only.

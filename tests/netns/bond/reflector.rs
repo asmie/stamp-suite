@@ -1,7 +1,7 @@
 //! Exercise both binaries and independently inject requests on each link.
 use super::*;
 use crate::netns::BIN;
-use std::{fs, path::Path};
+use std::path::Path;
 
 fn start(
     fx: &NetnsFixture,
@@ -55,9 +55,16 @@ members = [{{id = 803, interface = "rx1"}}]
 }
 
 fn request(mode: Mode, ssid: u16, seq: u32, member: u16, tail: &[u8]) -> Vec<u8> {
+    probe(mode, ssid, seq, 91, member, tail)
+}
+
+fn probe(mode: Mode, ssid: u16, seq: u32, sender: u16, member: u16, tail: &[u8]) -> Vec<u8> {
     let mut wire = mode.request(seq);
+    // A distinct test timestamp lets the offline checker match each echo.
+    wire[mode.timestamp()..mode.timestamp() + 4].copy_from_slice(&seq.to_be_bytes());
     wire[mode.ssid()..mode.ssid() + 2].copy_from_slice(&ssid.to_be_bytes());
-    wire.extend([0x80, 11, 0, 4, 0, 91]);
+    wire.extend([0x80, 11, 0, 4]);
+    wire.extend(sender.to_be_bytes());
     wire.extend(member.to_be_bytes());
     wire.extend(tail);
     mode.append_hmac_tlv(&mut wire);
@@ -66,6 +73,10 @@ fn request(mode: Mode, ssid: u16, seq: u32, member: u16, tail: &[u8]) -> Vec<u8>
 }
 
 fn expect(socket: &UdpSocket, mode: Mode, seq: u32, id: u16) {
+    expect_ids(socket, mode, seq, 91, id);
+}
+
+fn expect_ids(socket: &UdpSocket, mode: Mode, seq: u32, sender: u16, id: u16) {
     let mut buf = [0; 1024];
     let len = socket
         .recv(&mut buf)
@@ -77,57 +88,30 @@ fn expect(socket: &UdpSocket, mode: Mode, seq: u32, id: u16) {
         &wire[mode.sender_sequence()..mode.sender_sequence() + 4],
         &seq.to_be_bytes()
     );
-    assert_eq!(&wire[mode.base()..mode.base() + 6], &[0, 11, 0, 4, 0, 91]);
+    assert_eq!(&wire[mode.base()..mode.base() + 4], &[0, 11, 0, 4]);
+    assert_eq!(
+        &wire[mode.base() + 4..mode.base() + 6],
+        &sender.to_be_bytes()
+    );
     assert_eq!(&wire[mode.base() + 6..mode.base() + 8], &id.to_be_bytes());
-}
-
-fn counters(dir: &Path, fx: &NetnsFixture, phase: &str) {
-    for (role, ns) in [("sender", &fx.ns_send), ("reflector", &fx.ns_refl)] {
-        let output = Command::new("ip")
-            .args(["-n", ns, "-j", "-s", "link", "show", "master", BOND])
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        fs::write(dir.join(format!("{role}-{phase}.json")), output.stdout).unwrap();
-    }
 }
 
 // Keep the clean run separate from deliberately crossed and damaged requests.
 // The offline checker uses the same files on real NICs.
-fn capture_baseline(fx: &NetnsFixture, local: SocketAddr, remote: SocketAddr, mode: Mode) {
-    let evidence = std::env::var_os("STAMP_NETNS_CAPTURE_DIR").map(|root| {
-        let dir = Path::new(&root).join(if local.is_ipv4() { "lag-v4" } else { "lag-v6" });
-        fs::create_dir_all(&dir).unwrap();
-        let run = serde_json::json!({
-            "sender": local, "reflector": remote, "ssid": 7, "count": 2,
-            "mode": if mode.authenticated() { "authenticated" } else { "open" },
-            "links": [
-                {"sender": SENDER[0], "sender_id": 42, "reflector": REFLECTOR[0], "reflector_id": 501},
-                {"sender": SENDER[1], "sender_id": 7, "reflector": REFLECTOR[1], "reflector_id": 502}
-            ]
-        });
-        fs::write(dir.join("run.json"), run.to_string()).unwrap();
-        dir
-    });
-    let captures = [0, 1].map(|i| {
-        [
-            fx.capture_on(&fx.ns_send, SENDER[i]).unwrap(),
-            fx.capture_on(&fx.ns_refl, REFLECTOR[i]).unwrap(),
-        ]
-    });
-    if let Some(dir) = &evidence {
-        counters(dir, fx, "before");
-    }
+fn capture_baseline(
+    fx: &NetnsFixture,
+    local: SocketAddr,
+    remote: SocketAddr,
+    mode: Mode,
+    dir: Option<&Path>,
+) {
+    let trace = evidence::Trace::start(fx, dir.map(Path::to_owned));
     let (mut cmd, _file) = sender::command(fx, local, remote, mode);
     let out = cmd
         .args(["--count", "2", "--send-delay", "500", "--timeout", "1"])
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
-    if let Some(dir) = &evidence {
-        counters(dir, fx, "after");
-        fs::write(dir.join("sender.json"), &out.stdout).unwrap();
-    }
     let rows = serde_json::Deserializer::from_slice(&out.stdout)
         .into_iter::<Value>()
         .collect::<Result<Vec<_>, _>>()
@@ -136,19 +120,9 @@ fn capture_baseline(fx: &NetnsFixture, local: SocketAddr, remote: SocketAddr, mo
     for row in rows {
         assert_eq!(row["packets_received"], 2, "{row}");
     }
-    std::thread::sleep(Duration::from_millis(100));
-    for (i, [sender, reflector]) in captures.into_iter().enumerate() {
-        let path = |role: &str, dev: &str| {
-            evidence
-                .as_ref()
-                .map(|dir| dir.join(format!("{role}-{dev}.pcap")))
-        };
-        let sent = sender.stop_to(path("sender", SENDER[i]));
-        let frames = reflector.stop_to(path("reflector", REFLECTOR[i]));
-        assert_eq!(sent.len(), frames.len(), "member {i} endpoint counts");
+    for (i, frames) in trace.finish(Some(&out.stdout)).into_iter().enumerate() {
         assert_eq!(frames.len(), 4, "member {i}");
         for (pos, frame) in frames.iter().enumerate() {
-            assert_eq!(sent[pos].payload, frame.payload, "member {i} packet {pos}");
             let reply = pos % 2 == 1;
             let (src, dst) = if reply {
                 (remote, local)
@@ -173,9 +147,77 @@ fn capture_baseline(fx: &NetnsFixture, local: SocketAddr, remote: SocketAddr, mo
     }
 }
 
+fn burst(mode: Mode) -> Vec<u8> {
+    // Exactly the request length, so no additional padding TLV is needed.
+    let length = mode.base() + 8 + 16 + if mode.keyed() { 20 } else { 0 };
+    let mut control = vec![0x80, 12, 0, 12];
+    control.extend((length as u16).to_be_bytes());
+    control.extend(2u16.to_be_bytes());
+    control.extend(400_000_000u32.to_be_bytes());
+    control.extend([0; 4]);
+    control
+}
+
+fn expect_silence(peer: &UdpSocket, duration: Duration) {
+    peer.set_read_timeout(Some(duration)).unwrap();
+    assert_eq!(
+        peer.recv(&mut [0; 512]).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+}
+
+fn outage(fx: &NetnsFixture, peer: &UdpSocket, mode: Mode, dir: Option<&Path>, failed: usize) {
+    let trace = evidence::Trace::start(fx, dir.map(|d| d.join(format!("outage-{failed}"))));
+    let other = 1 - failed;
+    let base = 10 * (failed as u32 + 1);
+    let ids = [(42, 501), (7, 502)];
+    let probe_on = |i: usize, offset, tail: &[u8]| {
+        let (sender, member) = ids[i];
+        probe(mode, 7, base + offset, sender, member, tail)
+    };
+    let expect_on = |i: usize, offset| {
+        let (sender, member) = ids[i];
+        expect_ids(peer, mode, base + offset, sender, member);
+    };
+    // Only the correctly routed copy may consume the sequence number.
+    let crossed = probe_on(failed, 0, &[]);
+    send(peer, &crossed, TX[other]);
+    expect_silence(peer, Duration::from_millis(50));
+    send(peer, &crossed, TX[failed]);
+    expect_on(failed, 0);
+
+    // Check normal burst delivery first. Cut carrier between the next two
+    // copies and bracket the missed deadline with successful survivor probes.
+    let control = burst(mode);
+    send(peer, &probe_on(failed, 1, &control), TX[failed]);
+    expect_on(failed, 1);
+    expect_on(failed, 1);
+    send(peer, &probe_on(failed, 2, &control), TX[failed]);
+    expect_on(failed, 2);
+    let set_link = |state| {
+        ip(&["-n", &fx.ns_send, "link", "set", SENDER[failed], state]).unwrap();
+    };
+    set_link("down");
+    trace.snapshot("down");
+    send(peer, &probe_on(other, 3, &[]), TX[other]);
+    expect_on(other, 3);
+    expect_silence(peer, Duration::from_millis(650));
+    send(peer, &probe_on(other, 4, &[]), TX[other]);
+    expect_on(other, 4);
+    trace.snapshot("held");
+    set_link("up");
+    send(peer, &probe_on(failed, 5, &[]), TX[failed]);
+    expect_on(failed, 5);
+    let frames = trace.finish(None);
+    assert_eq!(frames[failed].len(), 9);
+    assert_eq!(frames[other].len(), 5);
+}
+
 fn exercise(fx: &NetnsFixture, local: SocketAddr, remote: SocketAddr, mode: Mode) {
     let mut reflector = start(fx, local, remote, mode);
-    capture_baseline(fx, local, remote, mode);
+    let dir = evidence::directory("lag", local, remote, mode);
+    capture_baseline(fx, local, remote, mode, dir.as_deref());
     let peer = endpoint(&fx.ns_send, local, remote);
     // Unknown SSID, unprovisioned member, duplicate ID and wrong nonzero
     // reflector ID. Reusing the sequence on the correct member also checks
@@ -230,33 +272,14 @@ fn exercise(fx: &NetnsFixture, local: SocketAddr, remote: SocketAddr, mode: Mode
     send(&peer, &request(mode, 7, 6, 501, &[]), TX[0]);
     expect(&peer, mode, 6, 501);
 
-    // Check an uninterrupted burst before exercising a real carrier outage.
-    // The second copy must never migrate to the surviving link.
-    let mut burst = vec![0x80, 12, 0, 12, 1, 0, 0, 2];
-    burst.extend(400_000_000u32.to_be_bytes());
-    burst.extend([0; 4]);
-    send(&peer, &request(mode, 7, 7, 501, &burst), TX[0]);
-    expect(&peer, mode, 7, 501);
-    expect(&peer, mode, 7, 501);
-    send(&peer, &request(mode, 7, 8, 501, &burst), TX[0]);
-    expect(&peer, mode, 8, 501);
-    ip(&["-n", &fx.ns_send, "link", "set", "tx0", "down"]).unwrap();
-    send(&peer, &request(mode, 8, 3, 803, &[]), TX[1]);
-    expect(&peer, mode, 3, 803);
-    peer.set_read_timeout(Some(Duration::from_millis(650)))
-        .unwrap();
-    assert_eq!(
-        peer.recv(&mut [0; 512]).unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
-    );
-    ip(&["-n", &fx.ns_send, "link", "set", "tx0", "up"]).unwrap();
-    send(&peer, &request(mode, 7, 9, 501, &[]), TX[0]);
-    expect(&peer, mode, 9, 501);
+    for failed in [0, 1] {
+        outage(fx, &peer, mode, dir.as_deref(), failed);
+    }
 
     if mode.authenticated() {
         // Only a queued send remains. Removing its redirect must invalidate
         // the listener without sending a second copy through ordinary hashing.
-        send(&peer, &request(mode, 7, 10, 501, &burst), TX[0]);
+        send(&peer, &request(mode, 7, 10, 501, &burst(mode)), TX[0]);
         expect(&peer, mode, 10, 501);
         let status = Command::new("tc")
             .args([

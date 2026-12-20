@@ -121,6 +121,7 @@ Shared helpers and data:
 | `common/hops.rs` | Independent reception of IPv4 TTL and IPv6 Hop Limit metadata on Linux and macOS. |
 | `netns/mod.rs` | Namespace fixture for `netns_conformance.rs`: namespaces, veth links, tcpdump capture and pcap parsing. |
 | `netns/bond.rs` | Linux transport experiment with synthetic STAMP traffic. Checks per-datagram selection and receive marks against four independent lower-interface captures. |
+| `netns/bond/evidence.rs` | Paired captures, per-port counter snapshots and test session metadata for the offline LAG checks. |
 | `netns/bond/inventory.rs` | Linux bond inventory preflight and session lookups under link loss, recovery, detachment and replacement with the same interface index. |
 | `netns/bond/sender.rs` | Linux sender captures, crossed replies before and after peer learning, and rejection of missing, conflicting or changed rules. |
 | `netns/bond/reflector.rs` | End-to-end bond captures, reflector admission, return paths, member loss and steering changes during queued replies. |
@@ -212,8 +213,8 @@ needs Linux MPLS support. Scenario 4b requires `STAMP_NETNS_PNET_BIN`, which
 also runs scenario 3d with pnet. Scenarios 9 through 13 use `tc`, Linux bonding and
 support for sending and receiving packet marks. Commands, prerequisites and what each
 scenario proves are in [testing-netns.md](../doc/testing-netns.md).
-CI also checks the four captures, counters and sender summaries from each
-scenario 13 baseline with [lag_evidence.py](../doc/testing-lag.md).
+CI also checks crossed replies in scenario 12 and the baseline and both
+member outages in scenario 13 with [lag_evidence.py](../doc/testing-lag.md).
 
 ### User-namespace tests
 
