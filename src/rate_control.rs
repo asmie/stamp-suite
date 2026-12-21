@@ -40,8 +40,7 @@ pub struct AimdStats {
     /// Distinct CE-marked replies, including those grouped into an earlier
     /// backoff. A reply marked in both directions counts once.
     pub ce_observations: u64,
-    /// Number of interval increases. Grouped marks and marks at the
-    /// configured cap still count toward `ce_observations`.
+    /// Number of interval increases from CE or Classic ECN timeouts.
     pub backoffs_applied: u64,
     /// Current controlled interval.
     pub current_interval: Duration,
@@ -115,6 +114,11 @@ impl AimdController {
     /// §3.4 (observe EC2 and be capable of reducing the rate on CE).
     pub fn on_ce_observed(&mut self) {
         self.count_ce();
+        self.back_off();
+    }
+
+    /// Apply the same rate reduction for an admitted CE or loss signal.
+    pub(crate) fn back_off(&mut self) {
         // Multiplying zero cannot grow it; bump to a floor first so backoff
         // from "as fast as possible" is real.
         let floor = if self.current.is_zero() {

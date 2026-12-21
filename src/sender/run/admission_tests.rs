@@ -38,7 +38,7 @@ async fn open_profile(
         "--hwtstamp",
         "off",
         "--timeout",
-        "0",
+        "1",
         "--micro-session-id",
         "7",
         "--access-report",
@@ -213,15 +213,50 @@ async fn reused_sequence_rejects_old_signed_echo_before_measurement_or_control_s
 }
 
 #[tokio::test]
+async fn classic_reply_at_deadline_cannot_beat_the_timeout_sweep() {
+    let output = crate::stats::StatsOutput::new(crate::stats::OutputFormat::Json).unwrap();
+    for limit in [0, 2] {
+        for late in [false, true] {
+            let (mut sender, peer) = open("127.0.0.1", true, limit, ClockFormat::NTP).await;
+            // Ordinary sessions retain late first replies. Micro-sessions
+            // require a pending probe to admit the first reply.
+            Arc::make_mut(&mut sender.conf).micro_session_id = None;
+            let request = probe(&mut sender, &peer).await;
+            let mut fields = reply_fields(&request, true, 1);
+            fields[112 + 8 + 8 + 5] = 8; // ECT(0), no CE
+            let reply = signed_reply(fields, true);
+            sender.recv_buf[..reply.len()].copy_from_slice(&reply);
+            let deadline = sender.pending[&0].send_time + sender.timeout;
+            let mut arrival = Arrival::new(ClockFormat::NTP, None, None);
+            arrival.at = if late {
+                deadline
+            } else {
+                deadline - Duration::from_nanos(1)
+            };
+            sender.on_reply_at(&output, reply.len(), arrival);
+            sender.expire_at(deadline);
+            assert_eq!(sender.packets_lost, u64::from(late));
+            assert_eq!(sender.packets_received, u64::from(!late));
+            assert_eq!(sender.measurements.snapshot().late_replies, u64::from(late));
+            let congestion = sender.congestion.as_ref().unwrap().summary();
+            assert_eq!(congestion.ce_replies, 0);
+            assert_eq!(congestion.backoffs_applied, u64::from(late));
+        }
+    }
+}
+
+#[tokio::test]
 async fn retained_late_and_additional_copies_require_the_original_echo() {
     for ip in ["127.0.0.1", "::1"] {
         for auth in [false, true] {
             let (mut sender, peer) = open(ip, auth, 2, ClockFormat::NTP).await;
             Arc::make_mut(&mut sender.conf).micro_session_id = None;
             let request = probe(&mut sender, &peer).await;
-            sender.timeout = Duration::from_secs(1);
             sender.expire_at(Instant::now() + Duration::from_secs(2));
             assert!(sender.pending.is_empty() && (sender.pending.index_lens().0 == 0));
+            let congestion = sender.congestion.as_ref().unwrap().summary();
+            assert_eq!(congestion.ce_replies, 0);
+            assert_eq!(congestion.backoffs_applied, 1);
             let valid = reflected(&request, auth, 1);
             receive(&mut sender, &valid);
             let summary = sender.measurements.snapshot();
@@ -251,8 +286,8 @@ async fn retained_late_and_additional_copies_require_the_original_echo() {
             receive(&mut sender, &copy);
             assert_eq!(sender.measurements.snapshot().additional_replies, 1);
             assert_eq!(sender.measurements.snapshot().unique_replies, 2);
-            // A late first mark still backs off. The replay is ignored and
-            // the distinct second copy counts without multiplying again.
+            // Both late marks count, but the timeout already backed off
+            // for this flight. The replay contributes nothing.
             let congestion = sender.congestion.as_ref().unwrap().summary();
             assert_eq!(congestion.ce_replies, 2);
             assert_eq!(congestion.backoffs_applied, 1);

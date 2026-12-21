@@ -16,6 +16,14 @@ pub(super) struct Displaced {
     pub limit_reached: bool,
 }
 
+/// One sweep makes one congestion decision. If the newest expired probe
+/// was already covered by a backoff, every older one was covered too.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Expired {
+    pub count: u32,
+    pub newest_sent: Instant,
+}
+
 /// Unanswered probes by sequence number.
 ///
 /// With a limit (`--max-pending-probes`), probes are aged by the ordinal of
@@ -99,41 +107,41 @@ impl PendingTable {
         Some(probe)
     }
 
-    /// Removes the probes whose reply `timeout` has passed by `now` and
-    /// returns how many. Both indexes are in send order, so this stops at the
-    /// first probe still within its timeout.
-    pub(super) fn expire(&mut self, now: Instant, timeout: Duration) -> u32 {
-        let mut lost = 0;
+    /// Both indexes are in send order. Stop at the first unexpired probe.
+    pub(super) fn expire(&mut self, now: Instant, timeout: Duration) -> Option<Expired> {
         if timeout.is_zero() {
-            return lost;
+            return None;
         }
+        let mut count = 0;
+        let mut newest = None;
         if self.bounded() {
             while let Some((_, &(sent, seq))) = self.order.first_key_value() {
                 if sent + timeout > now {
                     break;
                 }
                 self.remove(&seq).expect("indexed pending probe");
-                lost += 1;
+                count += 1;
+                newest = Some(sent);
             }
-            return lost;
+        } else {
+            while let Some(&(deadline, seq)) = self.deadlines.front() {
+                if deadline > now {
+                    break;
+                }
+                self.deadlines.pop_front();
+                // Skip answered probes and older generations of a reused sequence.
+                if let Some(probe) = self
+                    .probes
+                    .get(&seq)
+                    .filter(|p| p.send_time + timeout == deadline)
+                {
+                    newest = Some(probe.send_time);
+                    self.probes.remove(&seq);
+                    count += 1;
+                }
+            }
         }
-        while let Some(&(deadline, seq)) = self.deadlines.front() {
-            if deadline > now {
-                break;
-            }
-            self.deadlines.pop_front();
-            // Answered probes, and older generations of a reused sequence,
-            // are skipped here rather than searched for on removal.
-            if self
-                .probes
-                .get(&seq)
-                .is_some_and(|p| p.send_time + timeout == deadline)
-            {
-                self.probes.remove(&seq);
-                lost += 1;
-            }
-        }
-        lost
+        newest.map(|newest_sent| Expired { count, newest_sent })
     }
 
     pub(super) fn get(&self, seq: &u32) -> Option<&PendingPacket> {
@@ -250,7 +258,13 @@ mod tests {
         assert_eq!(table.newest_ordinal(), Some(4));
         assert_eq!(table.index_lens(), (1, 1));
         assert_eq!(table.high_watermark(), 2);
-        assert_eq!(table.expire(start + Duration::from_secs(1), SECOND), 1);
+        assert_eq!(
+            table.expire(start + SECOND, SECOND),
+            Some(Expired {
+                count: 1,
+                newest_sent: start
+            })
+        );
         assert!(table.is_empty());
         assert_eq!(table.index_lens(), (0, 0));
     }
@@ -270,9 +284,17 @@ mod tests {
         assert!(table.remove(&0).is_some());
         assert_eq!(table.index_lens(), (0, 0));
         assert_eq!(table.deadline_len(), 3);
-        assert_eq!(table.expire(start + Duration::from_millis(1000), SECOND), 0);
-        assert_eq!(table.expire(start + Duration::from_millis(1001), SECOND), 1);
-        assert_eq!(table.expire(start + Duration::from_secs(5), SECOND), 1);
+        assert_eq!(table.expire(start + SECOND, SECOND), None);
+        for ms in 1..=2 {
+            let sent = start + Duration::from_millis(ms);
+            assert_eq!(
+                table.expire(sent + SECOND, SECOND),
+                Some(Expired {
+                    count: 1,
+                    newest_sent: sent
+                })
+            );
+        }
         assert!(table.is_empty() && table.deadline_len() == 0);
 
         // Without a timeout nothing is queued or expired.
@@ -281,7 +303,7 @@ mod tests {
         assert_eq!(forever.deadline_len(), 0);
         assert_eq!(
             forever.expire(start + Duration::from_secs(3600), Duration::ZERO),
-            0
+            None
         );
         assert_eq!(forever.len(), 1);
     }

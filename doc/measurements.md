@@ -508,9 +508,12 @@ echoed timestamps and rejected replies are not counted.
 For an active [ECN controller](usage.md#cos-profiles), `congestion.ce_replies`
 counts distinct accepted replies with CE in either direction. A reply
 marked in both directions counts once. `congestion.backoffs_applied` counts
-actual interval increases. With ECT(0), several marks from probes already
-in flight can cause one increase. At the interval cap, further CE marks
-increase only the observation count.
+actual interval increases. With ECT(0), CE and expired first-reply
+deadlines for probes already in flight share one backoff. A timeout
+counts toward `packets_lost` and can increase `backoffs_applied` even
+when `ce_replies` is zero. Local evictions and unresolved probes at
+early shutdown do not trigger backoff. At the interval cap, further CE
+marks increase only the observation count.
 
 `cos_profile` records the [CoS profile](usage.md#cos-profiles).
 `requested_ecn` is the configured probe marking and, in the default `draft`

@@ -201,8 +201,8 @@ Upgrade both peers together when they use BER or reflected headers.
 
 ### Fixed
 
-- With ECT(0), several CE-marked replies from probes already in flight
-  now cause one sender backoff. Delayed clean replies and additional burst
+- With ECT(0), CE marks and first-reply timeouts from probes already in
+  flight now cause one sender backoff. Delayed clean replies and additional burst
   copies cannot undo that backoff. [ECN counters](doc/measurements.md#ecn-observations)
   still record every distinct marked reply.
 

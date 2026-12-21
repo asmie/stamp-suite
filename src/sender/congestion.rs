@@ -1,5 +1,4 @@
-//! Sender congestion state driven by CE-marked replies
-//! (draft-ietf-bpm-stamp-cos-ecn-00 §3.4).
+//! Sender response to CE (draft-ietf-bpm-stamp-cos-ecn-00 §3.4) and loss.
 
 use super::*;
 
@@ -9,13 +8,26 @@ use super::*;
 #[derive(Default)]
 struct ClassicWindow {
     /// Probes sent at or before this point have already backed off.
-    last_ce: Option<Instant>,
+    last_backoff: Option<Instant>,
     /// Recovery needs feedback from a probe sent after the last rate decision.
     last_change: Option<Instant>,
     timeout: Duration,
 }
 
-/// CE-driven congestion state (draft-ietf-bpm-stamp-cos-ecn-00 §3.4).
+impl ClassicWindow {
+    /// CE and loss share one boundary. A clean reply cannot consume the
+    /// backoff for its flight, and repeated signals cannot extend it.
+    fn admit_backoff(&mut self, sent: Instant, now: Instant) -> bool {
+        if self.last_backoff.is_some_and(|at| sent <= at) {
+            return false;
+        }
+        // Even at the cap, older clean replies must not undo this decision.
+        self.last_backoff = Some(now);
+        self.last_change = Some(now);
+        true
+    }
+}
+
 /// Active with `--cos` and ECT0/ECT1.
 pub(super) struct CongestionState {
     pub(super) controller: AimdController,
@@ -42,17 +54,26 @@ impl CongestionState {
 
     pub(super) fn on_ce(&mut self, sent: Instant, received: Instant) {
         if let Some(window) = &mut self.classic {
-            // A clean reply cannot consume the CE response for its flight.
-            // A second mark must not move the boundary forward either.
-            if window.last_ce.is_some_and(|at| sent <= at) {
+            if !window.admit_backoff(sent, received) {
                 self.controller.count_ce();
                 return;
             }
-            // Even at the cap, older clean replies must not undo this mark.
-            window.last_ce = Some(received);
-            window.last_change = Some(received);
         }
         self.controller.on_ce_observed();
+    }
+
+    pub(super) fn on_timeout(&mut self, newest_sent: Instant, now: Instant) {
+        if self
+            .classic
+            .as_mut()
+            .is_some_and(|window| window.admit_backoff(newest_sent, now))
+        {
+            self.controller.back_off();
+            log::info!(
+                "Classic ECN reply timeout, current send interval {:?}",
+                self.controller.current_interval()
+            );
+        }
     }
 
     pub(super) fn on_clean(&mut self, sent: Instant, received: Instant, pending: bool) {

@@ -1695,6 +1695,57 @@ fn sender_reports_ipv6_ext_control_only_for_admitted_unique_replies() {
 }
 
 #[test]
+fn classic_timeout_delays_the_next_probe_and_counts_only_actual_losses() {
+    for (ip, answer_second) in [("127.0.0.1", true), ("::1", false)] {
+        let peer = UdpSocket::bind((ip, 0)).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let sender = Sender::start_profile(
+            &peer,
+            true,
+            2,
+            1,
+            false,
+            &[
+                "--cos",
+                "--ecn",
+                "2",
+                "--timeout",
+                "1",
+                "--send-delay",
+                "1100",
+                "--ecn-recovery-step",
+                "10",
+            ],
+        );
+        let mut request = [0; 512];
+        peer.recv_from(&mut request).unwrap();
+        let first = Instant::now();
+        // Drop the first request. Its deadline precedes the original 1.1 s
+        // gap. Allow generous scheduling jitter around the new 2.2 s gap.
+        let (len, source) = peer.recv_from(&mut request).unwrap();
+        let gap = first.elapsed();
+        assert!(gap >= Duration::from_millis(1700), "{ip}: {gap:?}");
+        if answer_second {
+            let reply = reply_with_extensions(&request[..len], true, &[0, 4, 0, 4, 0, 8, 0xb0, 0]);
+            peer.send_to(&reply, source).unwrap();
+        }
+        let stats = sender.finish();
+        let losses = if answer_second { 1 } else { 2 };
+        assert_eq!(stats["packets_lost"], losses);
+        assert_eq!(stats["packets_received"], 2 - losses);
+        let c = &stats["congestion"];
+        assert_eq!(c["ce_replies"], 0);
+        assert_eq!(c["backoffs_applied"], losses);
+        // A timely reply earns one recovery step. An unanswered final
+        // probe must expire during drain, even without another send.
+        assert_eq!(
+            c["current_interval_ms"],
+            if answer_second { 2190.0 } else { 4400.0 }
+        );
+    }
+}
+
+#[test]
 fn classic_ecn_counts_signed_burst_marks_but_backs_off_once() {
     for ip in ["127.0.0.1", "::1"] {
         for ecn in ["2", "1"] {

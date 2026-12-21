@@ -683,17 +683,26 @@ same interval, the sender adds 1 ns instead (the resolution of the duration
 type), still without going past the cap. This keeps factors very close to 1
 from stalling. It does not mean the wire timing is accurate to a nanosecond.
 
-With **ECT(0)** (`--ecn 2`), the first CE mark in either direction covers
-all probes already sent when that feedback arrives. Further marks from
-those probes still count, including marks on other burst copies. Only a
-probe sent after that response can trigger another backoff. For example,
-three marked copies of one probe at a 100 ms base interval produce one
-backoff to 200 ms with the default factor.
+With **ECT(0)** (`--ecn 2`), either a CE mark or a reply timeout triggers
+backoff. The first signal covers all probes already sent when the sender
+processes it. Later timeouts and CE marks from those probes still count
+in the statistics. Only a probe sent after that response can trigger
+another backoff. For example, at a 100 ms base interval, a mark followed
+by two timeouts from the same group raises the interval to 200 ms with
+the default factor.
+
+Choose `--timeout` above the expected round-trip delay. An expected first
+reply must arrive strictly before the deadline. A timeout can reflect delay,
+filtering or a silent peer as well as network loss. Missing additional
+Type 12 copies reset burst growth separately. Pending table evictions,
+sequence reuse and stopping early do not trigger backoff. Timeout backoff
+is disabled with `--timeout 0`, `--return-path-cc 0` or
+`--reflected-control-count 0`.
 
 Recovery subtracts `--ecn-recovery-step` milliseconds, down to
 `--send-delay`. With ECT(0), only the first accepted reply to a pending
 probe sent after the previous backoff or recovery can shorten the interval.
-The reply must arrive before any configured timeout. A CE mark at the
+The reply must arrive before any configured timeout. A new signal at the
 interval cap still blocks recovery from older probes.
 
 With **ECT(1)** (`--ecn 1`), each distinct marked reply triggers backoff

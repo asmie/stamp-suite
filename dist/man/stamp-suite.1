@@ -446,10 +446,10 @@ DSCP value to request for reflected packets (0\-63). Only used when \-\-cos is e
 Probe ECN (0\-3). In draft mode also requests this ECN on replies. Only used when \-\-cos is enabled. 0=Not\-ECT, 1=ECT(1), 2=ECT(0), 3=CE (Congestion Experienced)
 .TP
 \fB\-\-ecn\-backoff\-factor\fR \fI<ECN_BACKOFF_FACTOR>\fR [default: 2]
-Multiply the send interval on CE, capped at `\-\-ecn\-max\-delay`. ECT(0) backs off once for probes already in flight. ECT(1) backs off per marked reply (draft\-ietf\-bpm\-stamp\-cos\-ecn\-00 §3.4). Must exceed 1.0. Active with `\-\-cos` and `\-\-ecn` ECT0 (2) or ECT1 (1). See `\-\-ecn\-recovery\-step` for recovery pacing
+Multiply the send interval up to `\-\-ecn\-max\-delay`. ECT(0) backs off once on CE or reply timeout for probes in flight. ECT(1) backs off per marked reply (draft\-ietf\-bpm\-stamp\-cos\-ecn\-00 §3.4). Must exceed 1.0. Active with `\-\-cos` and `\-\-ecn` ECT0 (2) or ECT1 (1). See `\-\-ecn\-recovery\-step` for recovery pacing
 .TP
 \fB\-\-ecn\-max\-delay\fR \fI<ECN_MAX_DELAY>\fR [default: 30000]
-Upper bound (milliseconds) on the AIMD\-controlled send interval: how far repeated CE observations can back the sender off (draft\-ietf\-bpm\-stamp\-cos\-ecn\-00 §3.4). Must be >= `\-\-send\-delay` when the controller is active
+Upper bound (milliseconds) on the AIMD\-controlled send interval: how far repeated congestion signals can back the sender off (draft\-ietf\-bpm\-stamp\-cos\-ecn\-00 §3.4). Must be >= `\-\-send\-delay` when the controller is active
 .TP
 \fB\-\-ecn\-recovery\-step\fR \fI<ECN_RECOVERY_STEP>\fR [default: 50]
 Subtract this many milliseconds on usable non\-CE feedback, down to \-\-send\-delay. ECT(0) requires a timely first reply to a probe sent after the last rate decision. ECT(1) recovers per usable clean reply

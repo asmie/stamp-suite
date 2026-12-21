@@ -281,8 +281,12 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     **25a implemented.** [Classic ECN feedback](conformance/draft-stamp-cos-ecn.md#sender-rate-response)
     groups CE from probes in flight and limits recovery to fresh, timely
     feedback. Tests cover reordering, duplicates, the interval cap and
-    signed Type 12 copies. Loss response, the RFC 8085 review and controlled
-    bottleneck tests remain open.
+    signed Type 12 copies.
+
+    **25b implemented.** ECT(0) treats an expired first-reply deadline
+    like CE for pacing. Both signals share one backoff per flight.
+    Local evictions and intentional silence have no effect on pacing.
+    The RFC 8085 review and controlled bottleneck tests remain open.
 
 26. **Implement and qualify L4S separately.** Specify scalable response,
     feedback accuracy and fallback conditions before enabling ECT(1) operation

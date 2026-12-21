@@ -541,8 +541,8 @@ pub struct CongestionSummary {
     /// TLV, or reverse-path wire ECN on the reply itself). A reply flagged
     /// by both counts once.
     pub ce_replies: u64,
-    /// Number of times a CE observation actually grew the send interval
-    /// (excludes marks in an already covered flight or at the interval cap).
+    /// Interval increases from CE or Classic ECN reply timeouts. Signals
+    /// in an already covered flight or at the cap do not increase it.
     pub backoffs_applied: u64,
     /// The send interval in effect when the run ended, milliseconds.
     pub current_interval_ms: f64,

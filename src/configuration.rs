@@ -821,8 +821,8 @@ pub struct Configuration {
     #[clap(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..4), help_heading = "Class of Service and ECN", hide_short_help = true)]
     pub ecn: u8,
 
-    /// Multiply the send interval on CE, capped at `--ecn-max-delay`.
-    /// ECT(0) backs off once for probes already in flight. ECT(1) backs
+    /// Multiply the send interval up to `--ecn-max-delay`. ECT(0) backs
+    /// off once on CE or reply timeout for probes in flight. ECT(1) backs
     /// off per marked reply (draft-ietf-bpm-stamp-cos-ecn-00 §3.4).
     /// Must exceed 1.0. Active with `--cos` and `--ecn` ECT0 (2) or ECT1 (1).
     /// See `--ecn-recovery-step` for recovery pacing.
@@ -835,7 +835,7 @@ pub struct Configuration {
     pub ecn_backoff_factor: f64,
 
     /// Upper bound (milliseconds) on the AIMD-controlled send interval: how
-    /// far repeated CE observations can back the sender off
+    /// far repeated congestion signals can back the sender off
     /// (draft-ietf-bpm-stamp-cos-ecn-00 §3.4). Must be >= `--send-delay`
     /// when the controller is active.
     #[clap(

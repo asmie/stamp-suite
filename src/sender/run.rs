@@ -228,6 +228,7 @@ pub(super) struct SenderRun {
     expected_ssid: Option<u16>,
     zero_ssid_seen: bool,
     congestion: Option<CongestionState>,
+    respond_to_loss: bool,
     access_report_state: Option<AccessReportRetransmitState>,
     /// Reply window of the last successfully sent report retry. A delivery
     /// acknowledgement must not discard that probe's later burst copies.
@@ -376,6 +377,13 @@ impl SenderRun {
         let zero_ssid_seen = false;
 
         let congestion = setup::congestion_controller(conf, ecn_response_active, dynamic_control);
+        // Intentional silence (RFC 9503 CC=0 or Type 12 count=0) cannot
+        // signal congestion. Resolve this once per target, outside the loop.
+        let respond_to_loss = ecn_response_active
+            && conf.ecn == 2
+            && !timeout.is_zero()
+            && conf.return_path_cc != Some(0)
+            && conf.reflected_control_count != 0;
 
         let access_report_state = setup::access_report_state(conf);
         let (mut extra_tlvs, ber_pattern) = setup::static_tlvs(conf, dynamic_control)?;
@@ -485,6 +493,7 @@ impl SenderRun {
             expected_ssid,
             zero_ssid_seen,
             congestion,
+            respond_to_loss,
             access_report_state,
             access_report_reply_deadline: None,
             extra_tlvs,
@@ -549,7 +558,6 @@ impl SenderRun {
                 output,
             )
             .await?;
-            self.expire();
             if self.stopping() {
                 break;
             }
@@ -663,6 +671,20 @@ impl SenderRun {
         }
     }
 
+    /// A timeout can coincide with the send deadline. Give the timeline a
+    /// chance to extend the existing draw before releasing the next probe.
+    /// Drains and Access Report timers keep their original deadlines.
+    fn finish_wait(&mut self, wait: &Wait<'_>) -> bool {
+        if let Wait::NextSend { interval, .. } = wait {
+            self.expire_at(Instant::now());
+            return self.send_interval() <= *interval;
+        }
+        if self.respond_to_loss {
+            self.expire_at(Instant::now());
+        }
+        true
+    }
+
     /// Receives and processes replies until `deadline` or until `wait` is
     /// satisfied. Returns false when a receive error ended the wait early.
     async fn receive_until(
@@ -704,7 +726,10 @@ impl SenderRun {
                 return Ok(true);
             }
             if spin && tokio::time::Instant::now() >= deadline {
-                return Ok(true);
+                if self.finish_wait(&wait) {
+                    return Ok(true);
+                }
+                continue;
             }
             let monitor_due = self
                 .measurements
@@ -803,8 +828,12 @@ impl SenderRun {
                     }
                 }
                 Event::MonitorDue => {
+                    let now = Instant::now();
                     if let Some(m) = self.measurements.monitor.as_mut() {
-                        m.advance(Instant::now());
+                        m.advance(now);
+                    }
+                    if self.respond_to_loss {
+                        self.expire_at(now);
                     }
                 }
                 Event::AccessReportDue => {
@@ -812,7 +841,13 @@ impl SenderRun {
                     // A due scheduled probe can carry this report without an
                     // extra send; duration and final-drain limits still win.
                     if tokio::time::Instant::now() >= deadline {
-                        return Ok(true);
+                        if self.finish_wait(&wait) {
+                            return Ok(true);
+                        }
+                        continue;
+                    }
+                    if self.respond_to_loss {
+                        self.expire_at(Instant::now());
                     }
                     if self
                         .access_report_state
@@ -822,7 +857,7 @@ impl SenderRun {
                         self.send_probe(true).await?;
                     }
                 }
-                Event::Deadline if !spin => return Ok(true),
+                Event::Deadline if !spin && self.finish_wait(&wait) => return Ok(true),
                 Event::Deadline => {}
                 Event::Report => {
                     output
@@ -1218,6 +1253,11 @@ impl SenderRun {
     }
 
     fn on_reply_at(&mut self, output: &crate::stats::StatsOutput, len: usize, arrival: Arrival) {
+        // The socket may win the select at the deadline. Use its captured
+        // arrival time so a late reply cannot erase an outstanding timeout.
+        if self.respond_to_loss {
+            self.expire_at(arrival.at);
+        }
         let conf = &self.conf;
         let previous_peer = self.latched_reflector_msid;
         let mut ctx = SenderRecvContext {
@@ -1271,20 +1311,18 @@ impl SenderRun {
         }
     }
 
-    /// Counts probes whose reply timeout has passed as lost. The queue is in
-    /// send order, so this stops at the first probe still within its timeout.
-    fn expire(&mut self) {
-        self.expire_at(Instant::now());
-    }
-
+    /// Only actual reply deadlines signal loss. Local eviction, sequence
+    /// reuse and early shutdown still count separately in packet statistics.
     fn expire_at(&mut self, now: Instant) {
         if let Some(burst) = self.measurements.burst.as_mut() {
             burst.expire(now);
         }
-        let lost = self.pending.expire(now, self.timeout);
-        if lost > 0 {
-            self.packets_lost += u64::from(lost);
-            self.observers.probes_lost(lost);
+        if let Some(expired) = self.pending.expire(now, self.timeout) {
+            self.packets_lost += u64::from(expired.count);
+            self.observers.probes_lost(expired.count);
+            if let Some(state) = self.congestion.as_mut().filter(|_| self.respond_to_loss) {
+                state.on_timeout(expired.newest_sent, now);
+            }
         }
     }
 

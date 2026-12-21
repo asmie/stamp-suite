@@ -2,8 +2,12 @@ use super::*;
 use clap::Parser;
 
 async fn run(limit: u32, timeout: u8) -> (SenderRun, UdpSocket) {
+    run_with(limit, timeout, &[]).await
+}
+
+async fn run_with(limit: u32, timeout: u8, extra: &[&str]) -> (SenderRun, UdpSocket) {
     let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let conf = Configuration::parse_from([
+    let args = [
         "test",
         "--local-addr",
         "127.0.0.1",
@@ -21,7 +25,9 @@ async fn run(limit: u32, timeout: u8) -> (SenderRun, UdpSocket) {
         "off",
         "--count",
         "1",
-    ]);
+    ];
+    let conf = Configuration::parse_from(args.into_iter().chain(extra.iter().copied()));
+    conf.validate().unwrap();
     (
         SenderRun::open(
             Arc::new(conf),
@@ -36,6 +42,95 @@ async fn run(limit: u32, timeout: u8) -> (SenderRun, UdpSocket) {
 
 fn record(run: &mut SenderRun, seq: u32, time: Instant) {
     run.record_sent(seq, time, generate_timestamp(ClockFormat::NTP));
+}
+
+#[tokio::test]
+async fn classic_timeouts_share_the_ce_window_across_sweeps_and_sequence_wrap() {
+    for limit in [0, 8] {
+        let (mut sender, _peer) =
+            run_with(limit, 1, &["--cos", "--ecn", "2", "--send-delay", "100"]).await;
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        record(&mut sender, u32::MAX, at(0));
+        record(&mut sender, 0, at(1));
+        sender.congestion.as_mut().unwrap().on_ce(at(0), at(2));
+        record(&mut sender, 1, at(3));
+        record(&mut sender, 2, at(4));
+        sender.expire_at(at(1000)); // covered by CE
+        assert_eq!(sender.send_interval(), Duration::from_millis(200));
+        sender.expire_at(at(1003)); // both covered and fresh expirations
+        assert_eq!(sender.packets_lost, 3);
+        assert_eq!(sender.send_interval(), Duration::from_millis(400));
+        sender.expire_at(at(1004)); // covered by the previous timeout
+        assert_eq!(sender.packets_lost, 4);
+        let state = sender.congestion.as_mut().unwrap();
+        state.on_ce(at(4), at(1005));
+        state.on_clean(at(900), at(1006), true);
+        assert_eq!(state.summary().ce_replies, 2);
+        assert_eq!(state.summary().backoffs_applied, 2);
+        assert_eq!(state.summary().current_interval_ms, 400.0);
+    }
+}
+
+#[tokio::test]
+async fn classic_loss_requires_an_expected_reply_and_a_real_deadline() {
+    for (timeout, args) in [
+        (0, &["--cos", "--ecn", "2"][..]),
+        (1, &["--cos", "--ecn", "1"]),
+        (1, &["--cos", "--ecn", "2", "--return-path-cc", "0"]),
+        (
+            1,
+            &["--cos", "--ecn", "2", "--reflected-control-count", "0"],
+        ),
+    ] {
+        let (mut sender, _peer) = run_with(1, timeout, args).await;
+        let start = Instant::now();
+        record(&mut sender, 0, start);
+        sender.expire_at(start + Duration::from_secs(2));
+        let state = sender.congestion.as_ref().unwrap().summary();
+        assert_eq!(state.backoffs_applied, 0, "{args:?}");
+        assert_eq!(state.ce_replies, 0);
+    }
+    let (mut sender, _peer) = run_with(1, 1, &["--cos", "--ecn", "2"]).await;
+    let start = Instant::now();
+    record(&mut sender, 0, start);
+    record(&mut sender, 0, start); // sequence reuse
+    record(&mut sender, 1, start); // local cap
+    sender.expire_at(start + Duration::from_millis(999));
+    assert_eq!(sender.packets_lost, 2);
+    assert_eq!(sender.pending_evictions, 2);
+    assert_eq!(sender.snapshot().congestion.unwrap().backoffs_applied, 0);
+    sender.expire_at(start + Duration::from_secs(1));
+    assert_eq!(sender.packets_lost, 3);
+    assert_eq!(sender.snapshot().congestion.unwrap().backoffs_applied, 1);
+}
+
+#[tokio::test]
+async fn timeout_at_send_deadline_extends_the_draw_even_without_a_monitor_wakeup() {
+    let (mut sender, _peer) = run_with(0, 1, &["--cos", "--ecn", "2", "--send-delay", "100"]).await;
+    record(&mut sender, 0, Instant::now() - Duration::from_secs(1));
+    let start = tokio::time::Instant::now();
+    let mut timeline = SendTimeline::new(start, 0, None);
+    let gap = Duration::from_millis(37);
+    let interval = sender.send_interval();
+    timeline.after_probe(gap, || start);
+    let mut wait = Wait::NextSend {
+        timeline: &mut timeline,
+        gap,
+        interval,
+    };
+    assert!(!sender.finish_wait(&wait));
+    if let Wait::NextSend {
+        timeline,
+        gap,
+        interval,
+    } = &mut wait
+    {
+        let updated = timeline.back_off(gap, interval, sender.send_interval());
+        assert_eq!(updated.deadline, start + Duration::from_millis(74));
+    }
+    assert!(sender.finish_wait(&wait));
+    assert_eq!(sender.packets_lost, 1);
 }
 
 fn reply(run: &mut SenderRun, seq: u32, valid_ssid: bool) {
