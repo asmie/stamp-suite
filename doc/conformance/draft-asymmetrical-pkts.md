@@ -71,7 +71,7 @@ trimmed with `...`.
 | asym-5-06 | "a Session-Sender SHOULD sign packets using the HMAC TLV when sending such messages in unauthenticated mode [RFC8762]." | SHOULD | Sender | Compliant | `src/configuration.rs::Configuration::hmac_key` and `--hmac-key-file` work in unauthenticated mode together with `--reflected-control-*`; `src/configuration.rs::Configuration::validate` places no restriction on the combination. |
 | asym-5-07 | "a STAMP Session-Reflector SHOULD use the value of the Sequence Number field [RFC8762] of the received STAMP test packet" [to detect replays] | SHOULD | Reflector | Compliant | `src/receiver/replay.rs::evaluate_replay`, `Session::classify_replay` and `Session::commit_replay` (`src/session.rs`); see [Replay handling](#replay-handling). Tests: `non_monotonic_control_gets_one_u_flagged_reply`, `tests/replay_control_test.rs`. |
 | asym-5-08 | "If that value ... is not monotonically increasing, then the Session-Reflector MUST respond with a single reflected packet, setting the U flag to 1" | MUST | Reflector | Compliant | `src/receiver/mod.rs::apply_semantic_tlv_processing` sets U and ignores count, padding and interval. Tests: `non_monotonic_control_preserves_tlv_validation_and_group_filters`, `non_monotonic_control_does_not_execute_zero_count_or_disabled_requests`, `tests/replay_control_test.rs`. |
-| asym-5-09 | "A Session-Sender SHOULD NOT send the next STAMP test packet with the Reflected Test Packet Control TLV before the Session-Reflector is expected to complete transmitting all reflected packets ..." | SHOULD NOT | Sender | Partial | `src/configuration.rs::Configuration::reflected_burst_pacing_warning` compares configured spacing with the nominal burst duration. It only warns. Poisson gaps and Access Report retries can overlap a burst. Tests: `src/configuration/tests.rs::test_reflected_burst_pacing_warning_fires_when_send_delay_too_short`, `src/sender/run/access_report_tests.rs::pacing_retries_preserve_poisson_draw_and_ce_backoff`. See [burst timing](#burst-timing). |
+| asym-5-09 | "A Session-Sender SHOULD NOT send the next STAMP test packet with the Reflected Test Packet Control TLV before the Session-Reflector is expected to complete transmitting all reflected packets ..." | SHOULD NOT | Sender | Partial | `src/sender/run.rs::SenderRun::finish_probe_send` enforces the requested span per session, including retries. The estimate omits forward transit and reflector dispatch delay. Tests: `tests/sender_measurement_test.rs::type12_span_holds_scheduled_probes_and_access_report_retries`, `src/sender/schedule/timeline_tests.rs::burst_floor_preserves_the_draw_and_rebases_the_following_gap`, `src/sender/run/congestion_tests.rs::backed_off_zero_base_bursts_keep_the_floor_on_wire`. See [burst timing](#burst-timing). |
 | asym-5-10 | "When planning In-Service capacity measurement operators SHOULD follow recommendations formulated in Sections 3 and 7 of [RFC7497]." | SHOULD | N-A | N-A | Operator planning guidance that refers to another document. |
 | asym-5-11 | "Implementations and operational procedures SHOULD ensure that the use of STAMP for In-Service measurement does not unintentionally degrade data traffic or lead to misinterpretation of ECN-related congestion signals." | SHOULD | Both | Partial | The sender starts conservatively, the reflector enforces [Type 12 limits](#type-12-limits), and [ECN diagnostics](../measurements.md#directional-ecn-diagnostics) distinguish unknown feedback from observed changes. [Bottleneck measurements](../testing-netns.md#classic-ecn-bottleneck) cover one competing TCP flow on a Linux virtual link. Tests: `tests/netns/congestion.rs::scenario_14_classic_ecn_bottleneck`, `tests/type12_policy_test.rs::exact_rate_volume_and_zero_count_decisions_reach_the_wire`, `src/sender/ecn/tests.rs::ecn_unknown_reasons_are_exclusive_and_do_not_fabricate_transitions`. |
 | asym-5-12 | "Appropriate thresholds and mitigation actions remain deployment-specific and SHOULD be guided by operator policy and network performance objectives." | SHOULD | N-A | N-A | Operator policy guidance with no protocol action. |
@@ -163,7 +163,7 @@ whether a measurement is suitable for a shared path.
 | [§3.1](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1) and [§3.1.4](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.4) on aggregate and bidirectional traffic | Include every session to the same host, retries and all reflected copies. `src/sender.rs::run_senders_with_key_updates` and `src/sender/run/multiplex.rs::run_members` create independent schedules. Even micro-sessions sharing a socket lack a shared destination controller. The reflector limits individual requests and can limit each source. It has no feedback loop for congestion on its own outgoing path. |
 | [§§3.1.2–3.1.3](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.2) on traffic volume | Assess datagrams per RTT in each direction. One sparse request can generate a bulk reply stream. For sparse exchanges the guidance favors at most one datagram per RTT on average per destination. With no return traffic and no RTT estimate, the recommendation is at most one every three seconds. The CLI does not enforce these bounds. Sustained bulk traffic needs evidence of TCP-compatible sharing. |
 | [§3.1.1](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.1) and [§3.1.5](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.5) on latency, loss and reaction time | A loss timer based on estimated latency must trigger conservative pacing on expiry. Here the timeout is operator-set. Classic ECN can extend the pending send gap on a mark or expiry. `src/rate_control.rs::AimdController` uses configured steps. The RTT and loss statistics do not select a new rate. A fixed timeout can span many RTTs. |
-| [§3.1.6](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.6) on pacing | The reflector [paces copies](#burst-timing) and [limits each request](#type-12-limits). Bursts can overlap, and retries have a separate timer. |
+| [§3.1.6](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.6) on pacing | The reflector [paces copies](#burst-timing) and [limits each request](#type-12-limits). Each session spaces probes and retries by the requested burst span. Independent sessions can overlap. |
 | [§3.1.7](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.7) on ECN | ECN use requires compatible feedback, per-datagram observation, CE reporting and a congestion response. The [CoS profile](draft-stamp-cos-ecn.md#response-limits) depends on peer support and OS metadata. Diagnostics can flag bleaching or missing feedback. There is no automatic negotiation or fallback based on those observations. |
 | [§§3.1.9–3.1.10](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.9) and [§3.6](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.6) on restricted deployments | Relying on reserved capacity requires explicit provisioning and containment. A run limit ends a test at a preset point. It cannot detect sustained congestion and stop a test in response. See [operator precautions](../usage.md#planning-type-12-traffic). |
 
@@ -225,12 +225,18 @@ Limits behind the Partial score of asym-3-08:
 
 ### Burst timing
 
-The sender's startup warning compares `--send-delay` with
-`(count - 1) × interval` at the configured maximum count.
-`src/sender/schedule.rs::Schedule::next_gap` uses that delay as a mean
-for Poisson runs. The sender does not wait for the previous burst to
-finish. `src/sender/access_report.rs` arms retries independently of the
-measurement gap. These limits leave asym-5-09 Partial.
+`src/sender/burst.rs::Burst::prepare` computes `(count - 1) × interval`
+from the actual request, including ECN scaling. A successful send starts
+this minimum wait at socket acceptance. A periodic or Poisson probe uses
+the later of that deadline and its congestion-adjusted schedule.
+`src/sender/access_report.rs::AccessReportRetransmitState::defer_retry_until`
+applies the same minimum to pending retransmissions through the final
+reply wait. The startup warning uses the configured maximum count.
+
+The sender does not estimate when the reflector starts dispatching
+copies. Forward transit time and reflector queueing can put the last
+dispatch after the sender's deadline, especially if path delay changes.
+The nominal spacing alone leaves asym-5-09 Partial.
 
 Both backends use [absolute deadlines](../architecture.md) from the first
 successful dispatch. A late copy can shorten the next gap, subject to the

@@ -834,6 +834,15 @@ restores the initial request. Older replies can still contribute to
 measurements. The pending record holds the actual requested count so
 a later change cannot alter the reply totals for that probe.
 
+Each successful multi-copy send sets a monotonic deadline from socket
+acceptance plus the requested first-to-last copy span. The timeline keeps
+this deadline separate from the drawn gap so congestion backoff scales
+only that gap. The later deadline wins, subject to the run duration. The
+next draw starts from that deadline to avoid catch-up after a long burst.
+A retry can extend the wait and a scheduled probe can postpone a retry.
+Neither changes the final drain deadline. Feedback resets and history
+eviction leave the deadline intact.
+
 Type 12 reflection is disabled by default.
 With `--reflected-control-max-count 0` the reflector treats the TLV as
 unsupported and sends one reply with U set. When enabled, a request that

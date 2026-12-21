@@ -96,6 +96,17 @@ impl AccessReportRetransmitState {
         true
     }
 
+    /// A retry carries Type 12 too. It must wait for the previous request's
+    /// burst, even if an intervening measurement started that burst. Keep
+    /// the final acknowledgement timeout unchanged when no send remains.
+    pub(super) fn defer_retry_until(&mut self, end: Instant) {
+        if let AccessReportPhase::Armed { attempt, deadline } = &mut self.phase {
+            if *attempt < self.max_retries {
+                *deadline = (*deadline).max(end);
+            }
+        }
+    }
+
     /// Postpones a due retransmission whose datagram was not sent by one timer
     /// period, without spending retry budget. Otherwise the expired deadline
     /// keeps the report due, and every wait would retry at once until the
@@ -176,6 +187,29 @@ impl AccessReportRetransmitState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn burst_floor_delays_only_transmissions_and_allows_early_ack() {
+        let now = Instant::now();
+        let timeout = Duration::from_secs(1);
+        let report = AccessReportTlv::new(1, 1);
+        let mut state = AccessReportRetransmitState::new(timeout, 1, report);
+        state.record_sent(now);
+        state.defer_retry_until(now);
+        assert_eq!(state.armed_deadline(), Some(now + timeout));
+        let end = now + timeout * 2;
+        state.defer_retry_until(end);
+        assert!(!state.due(end - Duration::from_nanos(1)));
+        assert_eq!(state.retransmissions(), 0);
+        let mut acknowledged = state.clone();
+        acknowledged.acknowledge(report);
+        assert!(!acknowledged.due(end));
+        assert_eq!(acknowledged.outcome(), AccessReportOutcome::Acknowledged);
+        assert!(state.record_sent(end));
+        state.defer_retry_until(end + timeout * 2);
+        assert!(!state.due(end + timeout));
+        assert_eq!(state.outcome(), AccessReportOutcome::Aborted);
+    }
 
     #[test]
     fn defer_postpones_only_an_expired_attempt_and_keeps_its_budget() {

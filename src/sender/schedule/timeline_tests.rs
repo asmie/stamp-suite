@@ -8,6 +8,47 @@ fn start() -> Instant {
     Instant::from_std(std::time::Instant::now())
 }
 
+#[test]
+fn burst_floor_preserves_the_draw_and_rebases_the_following_gap() {
+    let start = start();
+    let mut timeline = SendTimeline::new(start, 0, None);
+    let mut interval = Duration::from_millis(10);
+    let mut gap = Duration::from_micros(500);
+    timeline.after_probe(gap, || start);
+    let end = start + Duration::from_millis(5);
+    timeline.hold_until(end);
+    let wait = timeline.back_off(&mut gap, &mut interval, Duration::from_millis(15));
+    assert_eq!(gap, Duration::from_micros(750));
+    assert_eq!(wait.deadline, end);
+    assert!(!wait.spin);
+    // A retry starts a new burst before the scheduled probe is released.
+    let retry_end = end + Duration::from_millis(5);
+    timeline.hold_until(retry_end);
+    let wait = timeline.back_off(&mut gap, &mut interval, Duration::from_millis(20));
+    assert_eq!(wait.deadline, retry_end);
+    assert_eq!(gap, Duration::from_millis(1));
+    assert_eq!(
+        timeline.after_probe(gap, || retry_end).deadline,
+        retry_end + gap
+    );
+}
+
+#[test]
+fn burst_floor_yields_to_longer_backoff_and_the_duration_limit() {
+    let start = start();
+    let mut timeline = SendTimeline::new(start, 0, Some(1));
+    let mut interval = Duration::from_millis(300);
+    let mut gap = interval;
+    timeline.after_probe(gap, || start);
+    timeline.hold_until(start + Duration::from_millis(500));
+    let wait = timeline.back_off(&mut gap, &mut interval, Duration::from_millis(600));
+    assert_eq!(wait.deadline, start + Duration::from_millis(600));
+    timeline.hold_until(start + Duration::from_secs(2));
+    let wait = timeline.back_off(&mut gap, &mut interval, Duration::from_millis(600));
+    assert_eq!(wait.deadline, start + Duration::from_secs(1));
+    assert!(!timeline.can_send(1, || wait.deadline));
+}
+
 fn millis(values: &[u64]) -> Vec<Duration> {
     values.iter().copied().map(Duration::from_millis).collect()
 }

@@ -41,6 +41,8 @@ pub(super) struct Burst {
     flights: VecDeque<Flight>,
     // Reuse the fixed-size control TLV, including its child, across sends.
     request: RawTlv,
+    /// Nominal first-to-last copy spacing of the prepared wire request.
+    pub(super) span: Duration,
 }
 
 impl Burst {
@@ -60,6 +62,7 @@ impl Burst {
             timeout,
             flights: VecDeque::new(),
             request,
+            span: Duration::ZERO,
         })
     }
 
@@ -85,6 +88,7 @@ impl Burst {
         value[..2].copy_from_slice(&length.to_be_bytes());
         value[2..4].copy_from_slice(&self.copies.to_be_bytes());
         value[4..8].copy_from_slice(&interval.to_be_bytes());
+        self.span = Duration::from_nanos(u64::from(self.copies - 1) * u64::from(interval));
     }
 
     pub(super) fn sent(&mut self, ordinal: u32, sent: Instant) -> u16 {

@@ -295,8 +295,12 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     measures competing TCP throughput with two simultaneous STAMP sessions,
     shapes each direction independently and checks repeated timeout backoff
     in a separate outage. CI retains packet captures and decision timings.
-    Aggregate pacing, burst overlap prevention and rate selection using
-    measured loss and RTT remain open.
+
+    **25e implemented.** [Type 12 pacing](conformance/draft-asymmetrical-pkts.md#burst-timing)
+    enforces each request's nominal burst span across periodic probes,
+    Poisson probes and Access Report retries. Path delay variation and
+    reflector dispatch lag can still cause overlap. Aggregate pacing and
+    rate selection using measured loss and RTT remain open.
 
 26. **Implement and qualify L4S separately.** Specify scalable response,
     feedback accuracy and fallback conditions before enabling ECT(1) operation

@@ -716,9 +716,15 @@ fn peer(auth: bool) -> UdpSocket {
 // Acknowledge the first two levels without acknowledging any Access Report.
 // Echo the actual Type 12 fields and give each reply an independent sequence.
 fn warm_up_burst(peer: &UdpSocket, mode: Mode) {
+    warm_up_with_gap(peer, mode, 1_000_000);
+}
+
+fn warm_up_with_gap(peer: &UdpSocket, mode: Mode, gap_ns: u32) -> Instant {
+    let mut received = Instant::now();
     for expected in [1u16, 2] {
         let mut request = [0; 2048];
         let (size, source) = peer.recv_from(&mut request).unwrap();
+        received = Instant::now();
         let request = &request[..size];
         mode.assert_sealed(request);
         let mut offset = mode.base();
@@ -731,7 +737,7 @@ fn warm_up_burst(peer: &UdpSocket, mode: Mode) {
         let mut control = request[offset..offset + 16].to_vec();
         assert_eq!(&control[..6], &[0x80, 12, 0, 12, 0, 0]);
         assert_eq!(&control[6..8], &expected.to_be_bytes());
-        let gap = if expected == 1 { 0u32 } else { 1_000_000 };
+        let gap = if expected == 1 { 0 } else { gap_ns };
         assert_eq!(&control[8..12], &gap.to_be_bytes());
         control[0] = 0;
         for copy in 0..expected {
@@ -745,6 +751,85 @@ fn warm_up_burst(peer: &UdpSocket, mode: Mode) {
             }
             mode.seal(&mut response);
             peer.send_to(&response, source).unwrap();
+        }
+    }
+    received
+}
+
+#[test]
+fn type12_span_holds_scheduled_probes_and_access_report_retries() {
+    // The second request starts a burst. Exercise both orders of a retry
+    // and a scheduled probe as well as a session without retries.
+    for (retry_at, delay, gap_ns) in [
+        (None, "100ms", 350_000_000u32),
+        (Some(3), "100ms", 1_400_000_000),
+        (Some(2), "1300ms", 700_000_000),
+    ] {
+        let peer = peer(false);
+        let interval = gap_ns.to_string();
+        let mut args = vec![
+            "--send-delay",
+            delay,
+            "--timeout",
+            "2",
+            "--reflected-control-interval-ns",
+            &interval,
+        ];
+        let has_report = retry_at.is_some();
+        if has_report {
+            args.extend([
+                "--access-report",
+                "1",
+                "--access-report-timeout",
+                "1",
+                "--access-report-retries",
+                "1",
+            ]);
+        }
+        let sender = Sender::start_profile(
+            &peer,
+            false,
+            if has_report { 2 } else { 3 },
+            3,
+            false,
+            &args,
+        );
+        // Even immediate completion of both copies must not release the
+        // next request early. A third-packet retry runs after the probe loop.
+        let second = warm_up_with_gap(&peer, Mode::Open, gap_ns);
+        let mut request = [0; 2048];
+        let (size, source) = peer.recv_from(&mut request).unwrap();
+        let elapsed = second.elapsed();
+        assert!(
+            elapsed + Duration::from_millis(50) >= Duration::from_nanos(u64::from(gap_ns)),
+            "early Type 12 request after {elapsed:?}, args={args:?}"
+        );
+        let mut tail = request[44..size].to_vec();
+        let control = if retry_at == Some(3) {
+            assert_eq!(&tail[..8], &[0x80, 6, 0, 4, 0x10, 1, 0, 0]);
+            tail[0] = 0;
+            8
+        } else {
+            0
+        };
+        assert_eq!(&tail[control..control + 8], &[0x80, 12, 0, 12, 0, 0, 0, 3]);
+        tail[control] = 0;
+        for copy in 0u32..3 {
+            let mut response = reply_with_extensions(&request[..size], false, &tail);
+            response[..4].copy_from_slice(&(10 + copy).to_be_bytes());
+            peer.send_to(&response, source).unwrap();
+        }
+        let stats = sender.finish();
+        assert_eq!(stats["packets_sent"], 3);
+        assert_eq!(stats["measurements"]["unique_replies"], 6);
+        if has_report {
+            let outcome = if retry_at == Some(3) {
+                "acknowledged"
+            } else {
+                "aborted"
+            };
+            assert_eq!(stats["access_report"]["outcome"], outcome);
+            assert_eq!(stats["access_report"]["retransmissions"], 1);
         }
     }
 }

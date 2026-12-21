@@ -1476,8 +1476,8 @@ impl Configuration {
     /// Returns a warning if `--send-delay` would overlap reflected bursts
     /// (RFC 10052 §5), otherwise `None`.
     ///
-    /// A burst lasts `(count - 1) * interval_ns`. Overlap is advisory and does
-    /// not prevent startup.
+    /// The sender enforces the requested span at runtime. Warn if that can
+    /// slow the configured probe rate at the maximum count.
     #[must_use]
     pub fn reflected_burst_pacing_warning(&self) -> Option<String> {
         if self.reflected_control_count <= 1 {
@@ -1491,11 +1491,9 @@ impl Configuration {
             return None;
         }
         Some(format!(
-            "--send-delay {:?} is shorter than the {:.3} ms the reflected burst \
-             is expected to take (--reflected-control-count {} x \
-             --reflected-control-interval-ns {}); the next test packet will be \
-             sent while the reflector is still replying to the previous one \
-             (RFC 10052 §5 SHOULD NOT). Raise \
+            "--send-delay {:?} is shorter than the {:.3} ms span of {} replies \
+             spaced {} ns apart. The sender waits for the requested burst span \
+             before sending another probe (RFC 10052 §5). Raise \
              --send-delay to at least {} ms, or lower the count/interval.",
             self.send_delay.duration(),
             burst_ns as f64 / 1_000_000.0,

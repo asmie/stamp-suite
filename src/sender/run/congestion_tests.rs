@@ -111,7 +111,17 @@ async fn backed_off_zero_base_bursts_keep_the_floor_on_wire() {
                         // Include and omit Access Reports to exercise both
                         // callers of the shared per-probe TLV construction.
                         let attach_report = step % 2 == 1;
+                        let before = Instant::now();
                         sender.send_probe(attach_report).await.unwrap();
+                        // This test drives send_probe directly, so consume the
+                        // floor as the normal receive loop would.
+                        let end = sender.burst_end.take();
+                        if expected_ns == 0 {
+                            assert!(end.is_none());
+                        } else {
+                            let span = Duration::from_nanos(2 * u64::from(expected_ns));
+                            assert!((before + span..=Instant::now() + span).contains(&end.unwrap()));
+                        }
                         let mut buf = [0; 2048];
                         let len = tokio::time::timeout(Duration::from_secs(2), peer.recv(&mut buf))
                             .await

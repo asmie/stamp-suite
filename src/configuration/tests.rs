@@ -2542,7 +2542,7 @@ fn test_reflected_burst_pacing_warning_absent_without_a_burst() {
 #[test]
 fn test_reflected_burst_pacing_warning_fires_when_send_delay_too_short() {
     // 20 packets, 10 ms apart => the burst runs 190 ms; a 50 ms
-    // --send-delay starts the next request mid-burst.
+    // --send-delay will be limited by burst pacing.
     let conf = load_from_args(&[
         "test",
         "--send-delay",
@@ -2557,6 +2557,7 @@ fn test_reflected_burst_pacing_warning_fires_when_send_delay_too_short() {
         .reflected_burst_pacing_warning()
         .expect("overlapping pacing must warn");
     assert!(w.contains("190.000 ms"), "expected burst duration in: {w}");
+    assert!(w.contains("sender waits"));
     assert!(w.contains("at least 190 ms"), "expected remedy in: {w}");
 }
 

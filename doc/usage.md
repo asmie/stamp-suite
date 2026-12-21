@@ -228,7 +228,8 @@ sender busy-waits gaps shorter than 1 ms, and rates above 1000 probes per
 second keep one CPU core busy. A gap of exactly 1 ms uses the timer. If the
 sender falls more than 2 ms behind its timeline, it restarts the timeline
 instead of sending a burst to catch up. At exactly 2 ms behind it stays on the
-original timeline.
+original timeline. [Type 12 pacing](#burst-replies-type-12) can extend
+short gaps in either schedule, increasing the observed mean.
 
 On Windows, active senders request 1 ms timer resolution and ask Windows to
 honor it even when the process is hidden. When the last sender exits, also by
@@ -624,10 +625,11 @@ reflector acknowledges the report or the retries run out. A silent peer can
 therefore make a short run last longer, by the retry budget plus the reply
 window after the final retry. The Access Report timer runs both while probes
 are being paced and during the final reply wait, so long scheduled gaps or a
-longer `--timeout` do not delay retries. Retries follow
-`--access-report-timeout` even when congestion backoff has stretched the
-measurement gap. The pacing of reflected bursts within each retry still uses
-the current congestion factor.
+longer `--timeout` do not delay retries. A retry can precede a scheduled
+probe delayed by congestion backoff. If a [Type 12 burst](#burst-replies-type-12)
+is still within its requested span, the retry waits until that span ends.
+An acknowledgement during the wait cancels the retry. The final
+acknowledgement timeout stays unchanged when no retries remain.
 
 Retries do not restart the initial reply-drain deadline; an unfinished
 exchange continues after it. Once the report is acknowledged or the
@@ -1162,8 +1164,15 @@ backoff can lengthen the interval. For example, with `--count 4` and
 Missing copies at the reply timeout, C on Type 12, CE in either direction
 or unusable control feedback return the sender to one unpadded reply.
 A fresh valid exchange allows growth again. Access Report retries use
-the same rules. The sender keeps its normal probe schedule, so allow
-enough time between probes for the whole burst and the round trip.
+the same rules.
+
+After a successful send, the session waits at least
+`(requested copies - 1) × requested interval` before the next probe or
+Access Report retry. The interval includes any ECN scaling. A longer
+scheduled gap still applies to the next measurement. Early replies and
+loss of feedback leave the minimum wait in place. A single reply or a
+zero interval adds no delay. The final probe goes straight to reply
+collection.
 
 Every copy gets its own T3 and, in stateful mode, a sequence number assigned in
 transmission order. T2 and the echoed sender fields identify the original
@@ -1192,9 +1201,10 @@ apart. Include headers and retries in the
 
 Use periodic spacing with room for the round trip, the longest burst
 after backoff and timing variation. Set `--timeout` long enough to see
-the last reply. The overlap warning checks only the configured values.
-A Poisson mean gives no minimum gap, and Access Report retries can
-start another burst during a scheduled wait.
+the last reply. The startup warning compares configured values, while
+the runtime minimum uses each request. It covers the nominal copy span
+within one session. Variable path delay, late reflector dispatch and
+independently paced sessions can still cause overlapping replies.
 
 On shared paths, agree on limits for delay, loss and CE with the operator
 before starting. Monitor other traffic and stop the test if those limits

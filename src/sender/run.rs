@@ -233,6 +233,8 @@ pub(super) struct SenderRun {
     /// Reply window of the last successfully sent report retry. A delivery
     /// acknowledgement must not discard that probe's later burst copies.
     access_report_reply_deadline: Option<Instant>,
+    /// Earliest next Type 12 request, independent of feedback and eviction.
+    burst_end: Option<Instant>,
     /// TLVs sent with every probe; per-probe TLVs are added at build time.
     extra_tlvs: Vec<RawTlv>,
     /// Original TLVs for header reflection or BER on a known route; each
@@ -366,7 +368,7 @@ impl SenderRun {
         measurements.burst = burst::Burst::new(conf, timeout);
         let dynamic_control = measurements.burst.is_some();
 
-        // Warn once about overlapping bursts (RFC 10052 §5).
+        // Warn when burst pacing can lower the configured probe rate.
         if let Some(warning) = conf.reflected_burst_pacing_warning() {
             log::warn!("{warning}");
         }
@@ -496,6 +498,7 @@ impl SenderRun {
             respond_to_loss,
             access_report_state,
             access_report_reply_deadline: None,
+            burst_end: None,
             extra_tlvs,
             probe_template,
             probe_size,
@@ -715,6 +718,10 @@ impl SenderRun {
                 interval,
             } = &mut wait
             {
+                // A timer-driven retry can start another burst mid-wait.
+                if let Some(end) = self.burst_end.take() {
+                    timeline.hold_until(end.into());
+                }
                 let updated = timeline.back_off(gap, interval, self.send_interval());
                 deadline = updated.deadline;
                 updated.spin
@@ -736,9 +743,8 @@ impl SenderRun {
                 .monitor
                 .as_ref()
                 .and_then(|m| m.deadline());
-            // Neither a drawn probe gap nor the final reply timeout may
-            // postpone report delivery. Retries leave the measurement timeline
-            // (including its Poisson draw and CE backoff) and drain deadline alone.
+            // Report timing is independent of the drawn gap and drain.
+            // Only a successful burst request can postpone a due retry.
             let access_report_due = if matches!(wait, Wait::NextSend { .. } | Wait::Drain) {
                 self.access_report_state
                     .as_ref()
@@ -1002,6 +1008,17 @@ impl SenderRun {
                 if attach_access_report {
                     if let Some(state) = self.access_report_state.as_mut() {
                         state.record_sent(Instant::now());
+                    }
+                }
+                if let Some(burst) = &self.measurements.burst {
+                    if !burst.span.is_zero() {
+                        // T1 can precede a socket writability wait. Anchor the
+                        // hold at acceptance, before record_sent can evict state.
+                        let end = Instant::now() + burst.span;
+                        self.burst_end = Some(end);
+                        if let Some(state) = self.access_report_state.as_mut() {
+                            state.defer_retry_until(end);
+                        }
                     }
                 }
                 self.record_sent(seq, stamp.at, stamp.t1);

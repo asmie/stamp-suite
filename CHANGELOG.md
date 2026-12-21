@@ -11,7 +11,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 - `--reflected-control-count` now sets a maximum. Burst sessions start
   with one unpadded reply and increase by one after each complete, valid
-  exchange. An explicit zero requests no replies. See
+  exchange. The sender waits at least the requested first-to-last copy
+  interval before the next probe, including Access Report retries.
+  An explicit zero requests no replies. See
   [Type 12 behavior](doc/usage.md#burst-replies-type-12).
 
 - Header reflection now uses the IANA assignments. IPv6 extension and fixed
