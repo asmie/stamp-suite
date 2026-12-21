@@ -708,6 +708,73 @@ async fn rotation_verifies_the_probe_key_after_replacement_and_first_reply() {
     }
 }
 
+// Read the Type 12 request independently of the sender's TLV codec.
+fn authenticated_control(request: &[u8]) -> [u8; 16] {
+    let mut offset = 112;
+    while request[offset + 1] != 12 {
+        offset += 4 + usize::from(u16::from_be_bytes([
+            request[offset + 2],
+            request[offset + 3],
+        ]));
+    }
+    request[offset..offset + 16].try_into().unwrap()
+}
+
+#[tokio::test]
+async fn classic_type12_distinguishes_missing_copies_from_an_unanswered_probe() {
+    let output = crate::stats::StatsOutput::new(crate::stats::OutputFormat::Json).unwrap();
+    for (received, before, after, losses) in [(0u16, 2u16, 1u16, 1u64), (1, 2, 1, 0), (2, 3, 3, 0)]
+    {
+        let (mut run, peer) = open("127.0.0.1", true, 16, ClockFormat::NTP).await;
+        // Earn a two-copy burst, then vary only the number of replies to it.
+        for (requested, replies) in [(1u16, 1), (2, received)] {
+            let request = next_probe(&mut run, &peer).await;
+            let seq = u32::from_be_bytes(request[..4].try_into().unwrap());
+            let sent = run.pending[&seq].send_time;
+            let mut control = authenticated_control(&request);
+            assert_eq!(control[6..8], requested.to_be_bytes());
+            control[0] = 0;
+            for copy in 0..replies {
+                let mut fields = reply_fields(&request, true, 1);
+                fields.truncate(112 + 8); // retain the micro-session binding
+                fields[..4].copy_from_slice(&u32::from(copy).to_be_bytes());
+                fields.extend_from_slice(&[0, 4, 0, 4, 0, 8, 0xb0, 0]); // clean ECT(0)
+                fields.extend_from_slice(&control);
+                let reply = signed_reply(fields, true);
+                run.recv_buf[..reply.len()].copy_from_slice(&reply);
+                let mut arrival = Arrival::new(ClockFormat::NTP, None, Some(2));
+                arrival.at = sent + Duration::from_millis(1 + u64::from(copy));
+                run.on_reply_at(&output, reply.len(), arrival);
+            }
+            if requested == 2 {
+                let deadline = sent + run.timeout;
+                for (at, count) in [
+                    (deadline - Duration::from_nanos(1), before),
+                    (deadline, after),
+                ] {
+                    run.expire_at(at);
+                    let burst = run.measurements.burst.as_mut().unwrap();
+                    burst.prepare(at, run.congestion.as_ref());
+                    assert_eq!(
+                        burst.request().value[2..4],
+                        count.to_be_bytes(),
+                        "received={received}"
+                    );
+                }
+            }
+        }
+        let summary = run.measurements.snapshot();
+        assert_eq!(
+            summary.unobserved_requested_replies,
+            2 - u64::from(received)
+        );
+        assert_eq!(run.packets_lost, losses);
+        let congestion = run.congestion.as_ref().unwrap().summary();
+        assert_eq!(congestion.ce_replies, 0);
+        assert_eq!(congestion.backoffs_applied, losses);
+    }
+}
+
 #[tokio::test]
 async fn type12_growth_requires_distinct_signed_copies_and_restarts_after_c_or_ce() {
     let (mut run, peer) = open("::1", true, 16, ClockFormat::NTP).await;
@@ -722,14 +789,7 @@ async fn type12_growth_requires_distinct_signed_copies_and_restarts_after_c_or_c
             .unwrap()
             .unwrap();
         let request = &buffer[..size];
-        let mut offset = 112;
-        while request[offset + 1] != 12 {
-            offset += 4 + usize::from(u16::from_be_bytes([
-                request[offset + 2],
-                request[offset + 3],
-            ]));
-        }
-        let mut control = request[offset..offset + 16].to_vec();
+        let mut control = authenticated_control(request);
         assert_eq!(&control[6..8], &expected.to_be_bytes(), "step {index}");
         control[0] = if index == 2 { 0x10 } else { 0 };
         let mut response = reply_fields(request, true, index as u32 + 1);

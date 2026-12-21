@@ -370,7 +370,9 @@ estimating RTT or maintaining a congestion window. Recovery subtracts a
 fixed interval. The fixed timeout cannot distinguish packet loss from
 delayed or filtered replies. [RFC 8085 §3.1.5](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.5)
 calls for considering loss rate and response time. Rate selection under
-loss and coexistence at a bottleneck still need evaluation. In particular,
+loss and coexistence at a bottleneck still need evaluation. See the
+[Type 12 review](draft-asymmetrical-pkts.md#udp-congestion-control) for
+the effects of partial bursts, concurrent sessions and retries. In particular,
 using ECT(1) does not establish compliance with the L4S architecture in
 [RFC 9330 §4.3](https://www.rfc-editor.org/rfc/rfc9330.html#section-4.3).
 [RFC 3168 §6.1.2](https://www.rfc-editor.org/rfc/rfc3168.html#section-6.1.2)

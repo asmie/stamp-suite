@@ -5,7 +5,7 @@ RFC 10052 Type-12 requirements, implementation and tests.
 Revision frozen: RFC 10052, September 2026.
 Source: [RFC 10052](https://www.rfc-editor.org/rfc/rfc10052).
 
-Summary: 47 clauses: 37 Compliant, 2 Partial, 0 Gap, 7 N-A, 1 Excluded.
+Summary: 47 clauses: 36 Compliant, 5 Partial, 0 Gap, 6 N-A, 0 Excluded.
 
 ## Scope
 
@@ -71,11 +71,11 @@ trimmed with `...`.
 | asym-5-06 | "a Session-Sender SHOULD sign packets using the HMAC TLV when sending such messages in unauthenticated mode [RFC8762]." | SHOULD | Sender | Compliant | `src/configuration.rs::Configuration::hmac_key` and `--hmac-key-file` work in unauthenticated mode together with `--reflected-control-*`; `src/configuration.rs::Configuration::validate` places no restriction on the combination. |
 | asym-5-07 | "a STAMP Session-Reflector SHOULD use the value of the Sequence Number field [RFC8762] of the received STAMP test packet" [to detect replays] | SHOULD | Reflector | Compliant | `src/receiver/replay.rs::evaluate_replay`, `Session::classify_replay` and `Session::commit_replay` (`src/session.rs`); see [Replay handling](#replay-handling). Tests: `non_monotonic_control_gets_one_u_flagged_reply`, `tests/replay_control_test.rs`. |
 | asym-5-08 | "If that value ... is not monotonically increasing, then the Session-Reflector MUST respond with a single reflected packet, setting the U flag to 1" | MUST | Reflector | Compliant | `src/receiver/mod.rs::apply_semantic_tlv_processing` sets U and ignores count, padding and interval. Tests: `non_monotonic_control_preserves_tlv_validation_and_group_filters`, `non_monotonic_control_does_not_execute_zero_count_or_disabled_requests`, `tests/replay_control_test.rs`. |
-| asym-5-09 | "A Session-Sender SHOULD NOT send the next STAMP test packet with the Reflected Test Packet Control TLV before the Session-Reflector is expected to complete transmitting all reflected packets ..." | SHOULD NOT | Sender | Compliant | `src/configuration.rs::Configuration::reflected_burst_pacing_warning` warns when `--send-delay` is below (count - 1) x interval. Pacing is unchanged. |
+| asym-5-09 | "A Session-Sender SHOULD NOT send the next STAMP test packet with the Reflected Test Packet Control TLV before the Session-Reflector is expected to complete transmitting all reflected packets ..." | SHOULD NOT | Sender | Partial | `src/configuration.rs::Configuration::reflected_burst_pacing_warning` compares configured spacing with the nominal burst duration. It only warns. Poisson gaps and Access Report retries can overlap a burst. Tests: `src/configuration/tests.rs::test_reflected_burst_pacing_warning_fires_when_send_delay_too_short`, `src/sender/run/access_report_tests.rs::pacing_retries_preserve_poisson_draw_and_ce_backoff`. See [burst timing](#burst-timing). |
 | asym-5-10 | "When planning In-Service capacity measurement operators SHOULD follow recommendations formulated in Sections 3 and 7 of [RFC7497]." | SHOULD | N-A | N-A | Operator planning guidance that refers to another document. |
-| asym-5-11 | "Implementations and operational procedures SHOULD ensure that the use of STAMP for In-Service measurement does not unintentionally degrade data traffic or lead to misinterpretation of ECN-related congestion signals." | SHOULD | N-A | N-A | Deployment goal with no concrete action. CoS/ECN behavior is covered in the [CoS/ECN matrix](draft-stamp-cos-ecn.md). |
+| asym-5-11 | "Implementations and operational procedures SHOULD ensure that the use of STAMP for In-Service measurement does not unintentionally degrade data traffic or lead to misinterpretation of ECN-related congestion signals." | SHOULD | Both | Partial | The sender starts conservatively, the reflector enforces [Type 12 limits](#type-12-limits), and [ECN diagnostics](../measurements.md#directional-ecn-diagnostics) distinguish unknown feedback from observed changes. Impact on competing traffic remains unverified. Tests: `tests/type12_policy_test.rs::exact_rate_volume_and_zero_count_decisions_reach_the_wire`, `src/sender/ecn/tests.rs::ecn_unknown_reasons_are_exclusive_and_do_not_fabricate_transitions`. |
 | asym-5-12 | "Appropriate thresholds and mitigation actions remain deployment-specific and SHOULD be guided by operator policy and network performance objectives." | SHOULD | N-A | N-A | Operator policy guidance with no protocol action. |
-| asym-5-13 | "Section 3.1.5 of [RFC8085] determines that a UDP congestion control SHOULD respond quickly to experienced congestion and account for loss rate and response time when choosing a new rate." | SHOULD | Both | Excluded | The RFC cites RFC 8085 informatively in its security discussion. General RFC 8085 congestion-control conformance is outside this Type 12 matrix. |
+| asym-5-13 | "Section 3.1.5 of [RFC8085] determines that a UDP congestion control SHOULD respond quickly to experienced congestion and account for loss rate and response time when choosing a new rate." | SHOULD | Both | Partial | `src/sender/congestion.rs` and `src/sender/burst.rs` reduce future load on feedback. The interval calculation does not use a measured loss rate or smoothed RTT. Reflector caps are fixed by policy. Test: `src/sender/run/admission_tests.rs::classic_type12_distinguishes_missing_copies_from_an_unanswered_probe`. See [UDP congestion control](#udp-congestion-control). |
 
 ## Notes
 
@@ -129,6 +129,54 @@ TOML file can set every limit; `RuntimeCaps` (`src/receiver/limits.rs`) holds
 the live values. `--max-pps` limits replies per source address and counts
 every copy.
 
+### UDP congestion control
+
+[RFC 10052 §5](https://www.rfc-editor.org/info/rfc10052/#section-5)
+explicitly discusses the rate response of a UDP controller during
+in-service tests. Section 7.2 lists RFC 8085 as informative. We assess
+the recommendation repeated in §5 under asym-5-13 and use the surrounding
+UDP guidance to explain its limits. This review covers unicast STAMP.
+Multicast network controls remain separate under asym-3.1-01 and -02.
+
+**What changes after a loss.** With `--cos --ecn 2`, a nonzero reply
+timeout and an active two-copy request, the following outcomes apply
+to otherwise clean, matching feedback. The configured ceiling is three.
+
+| Distinct replies before the deadline | Next requested count | Effect of expiry on probe pacing |
+|---|---:|---|
+| Zero | 1 | One Classic ECN backoff if the flight is still eligible |
+| One | 1 | None. The first reply already answered the probe. |
+| Two | 3 | None. The complete burst earns growth. |
+
+`src/sender/run/admission_tests.rs::classic_type12_distinguishes_missing_copies_from_an_unanswered_probe`
+checks signed replies and the request count immediately before and at
+expiry. The [Classic controller](draft-stamp-cos-ecn.md#sender-rate-response)
+groups timeouts and CE from the same flight. ECT(1) backs off per marked
+reply. Without CoS and an ECT codepoint, Type 12 can still reduce the
+requested count, but there is no adaptive probe interval.
+
+**Which UDP guidance applies.** The following limits matter when deciding
+whether a measurement is suitable for a shared path.
+
+| RFC 8085 guidance | Application to stamp-suite |
+|---|---|
+| [§3.1](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1) and [§3.1.4](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.4) on aggregate and bidirectional traffic | Include every session to the same host, retries and all reflected copies. `src/sender.rs::run_senders_with_key_updates` and `src/sender/run/multiplex.rs::run_members` create independent schedules. Even micro-sessions sharing a socket lack a shared destination controller. The reflector limits individual requests and can limit each source. It has no feedback loop for congestion on its own outgoing path. |
+| [§§3.1.2–3.1.3](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.2) on traffic volume | Assess datagrams per RTT in each direction. One sparse request can generate a bulk reply stream. For sparse exchanges the guidance favors at most one datagram per RTT on average per destination. With no return traffic and no RTT estimate, the recommendation is at most one every three seconds. The CLI does not enforce these bounds. Sustained bulk traffic needs evidence of TCP-compatible sharing. |
+| [§3.1.1](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.1) and [§3.1.5](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.5) on latency, loss and reaction time | A loss timer based on estimated latency must trigger conservative pacing on expiry. Here the timeout is operator-set. Classic ECN can extend the pending send gap on a mark or expiry. `src/rate_control.rs::AimdController` uses configured steps. The RTT and loss statistics do not select a new rate. A fixed timeout can span many RTTs. |
+| [§3.1.6](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.6) on pacing | The reflector [paces copies](#burst-timing) and [limits each request](#type-12-limits). Bursts can overlap, and retries have a separate timer. |
+| [§3.1.7](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.7) on ECN | ECN use requires compatible feedback, per-datagram observation, CE reporting and a congestion response. The [CoS profile](draft-stamp-cos-ecn.md#response-limits) depends on peer support and OS metadata. Diagnostics can flag bleaching or missing feedback. There is no automatic negotiation or fallback based on those observations. |
+| [§§3.1.9–3.1.10](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.9) and [§3.6](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.6) on restricted deployments | Relying on reserved capacity requires explicit provisioning and containment. A run limit ends a test at a preset point. It cannot detect sustained congestion and stop a test in response. See [operator precautions](../usage.md#planning-type-12-traffic). |
+
+To assess asym-5-11 and asym-5-13 on a controlled bottleneck, compare
+competing TCP traffic alone and with STAMP. Record both directions,
+including payload sizes, CE and drops, the delay from each signal to the
+rate change in RTTs, and throughput for each flow. Compare with
+[§3.1.5](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.5),
+which gives a response within the next RTT as an example and recommends
+bandwidth use within an order of magnitude of TCP. Include repeated loss,
+overlapping sessions and reverse bursts. Loopback tests establish the
+rate decisions only.
+
 ### Reply size and route MTU
 
 On Linux the reflector looks up the route MTU for the reply destination before
@@ -174,6 +222,13 @@ Limits behind the Partial score of asym-3-08:
 - This is route MTU lookup, not active path MTU probing.
 
 ### Burst timing
+
+The sender's startup warning compares `--send-delay` with
+`(count - 1) × interval` at the configured maximum count.
+`src/sender/schedule.rs::Schedule::next_gap` uses that delay as a mean
+for Poisson runs. The sender does not wait for the previous burst to
+finish. `src/sender/access_report.rs` arms retries independently of the
+measurement gap. These limits leave asym-5-09 Partial.
 
 Both backends use [absolute deadlines](../architecture.md) from the first
 successful dispatch. A late copy can shorten the next gap, subject to the

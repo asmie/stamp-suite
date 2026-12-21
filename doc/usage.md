@@ -1180,6 +1180,29 @@ lateness the reflector restarts the schedule from that dispatch. Copy
 timing remains best effort. See [measuring Type 12 pacing](testing-hardware-timestamps.md#measuring-type-12-pacing)
 for TX gap distributions and missing timestamp reports.
 
+#### Planning Type 12 traffic
+
+Budget probes and replies separately across all sessions to each host.
+For example, one probe every 100 ms requesting up to four 1,000-byte
+STAMP payloads at 10 ms intervals can produce 40,000 payload bytes/s
+on average once the burst reaches four copies. The nominal rate between
+copies is 100,000 payload bytes/s. The first and last copies are 30 ms
+apart. Include headers and retries in the
+[deployment capacity check](#check-deployment-capacity).
+
+Use periodic spacing with room for the round trip, the longest burst
+after backoff and timing variation. Set `--timeout` long enough to see
+the last reply. The overlap warning checks only the configured values.
+A Poisson mean gives no minimum gap, and Access Report retries can
+start another burst during a scheduled wait.
+
+On shared paths, agree on limits for delay, loss and CE with the operator
+before starting. Monitor other traffic and stop the test if those limits
+are crossed. Keep fixed high-rate tests on isolated, provisioned paths
+with an independent stop mechanism. The [UDP congestion review](conformance/draft-asymmetrical-pkts.md#udp-congestion-control)
+explains which signals affect pacing and why reflector limits alone
+cannot establish safe sharing.
+
 ### Reply size and route MTU
 
 For an admitted Type 12 request the reflector removes incoming Extra Padding,
