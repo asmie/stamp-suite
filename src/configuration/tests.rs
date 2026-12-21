@@ -2975,6 +2975,66 @@ fn revision13_defaults_and_file_role_choose_correct_local_port() {
 }
 
 #[test]
+fn local_reflector_ports_apply_to_every_target_and_follow_cli_precedence() {
+    assert!(load_from_args(&["test"])
+        .unwrap()
+        .local_reflector_port
+        .is_empty());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ports.toml");
+    std::fs::write(&path, "local_reflector_port = [862, 55000]\n").unwrap();
+    let path = path.to_str().unwrap();
+    let conf = load_from_args(&[
+        "test",
+        "--config",
+        path,
+        "--remote-addr",
+        "127.0.0.1",
+        "--remote-addr",
+        "::1",
+    ])
+    .unwrap();
+    let targets = conf.per_target();
+    assert_eq!(targets.len(), 2);
+    for target in targets {
+        assert_eq!(
+            target.local_reflector_port,
+            [862, 55000].map(|p| NonZeroU16::new(p).unwrap())
+        );
+    }
+    let error = load_from_args(&["test", "--config", path, "--local-port", "55000"])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("55000") && error.contains("--local-reflector-port"),
+        "{error}"
+    );
+
+    let conf = load_from_args(&[
+        "test",
+        "--config",
+        path,
+        "--local-port",
+        "55000",
+        "--local-reflector-port",
+        "1",
+        "--local-reflector-port",
+        "65535",
+    ])
+    .unwrap();
+    assert_eq!(
+        conf.local_reflector_port,
+        [1, 65535].map(|p| NonZeroU16::new(p).unwrap())
+    );
+    assert!(load_from_args(&["test", "--is-reflector", "--local-reflector-port", "862"]).is_err());
+    for bad in ["0", "65536", "-1"] {
+        assert!(load_from_args(&["test", "--local-reflector-port", bad]).is_err());
+        std::fs::write(path, format!("local_reflector_port = [862, {bad}]")).unwrap();
+        assert!(load_from_args(&["test", "--config", path]).is_err());
+    }
+}
+
+#[test]
 fn base_protocol_default_ports_and_user_dynamic_ranges_reach_endpoints() {
     let sender = load_from_args(&["test"]).unwrap();
     assert_eq!(sender.remote_socket_addr().port(), 862);

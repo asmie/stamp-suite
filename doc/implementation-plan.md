@@ -12,7 +12,7 @@ it spans independent changes. Keep each intermediate revision buildable.
 | [RFC 9503](conformance/rfc9503.md) | 1 partial. Nested flags on skipped or failed-integrity copies | 13–15 |
 | [RFC 9534](conformance/rfc9534.md) | 8 partial. Physical LAG qualification | 16–20 |
 | [RFC 10052](conformance/draft-asymmetrical-pkts.md) | 3 partial, 1 excluded. Initial request, exact MTU sizing, pacing and congestion review | 9–12, 24–26 |
-| [IP header reflection -26](conformance/draft-stamp-ext-hdr.md) | 7 partial. Provisioning, capture, reverse headers and selector ambiguity | 1–2, 21–23 |
+| [IP header reflection -26](conformance/draft-stamp-ext-hdr.md) | 6 partial. Capacity, capture, reverse headers and selector ambiguity | 1–2, 21–23 |
 | [CoS/ECN -00](conformance/draft-stamp-cos-ecn.md) | 3 partial. Reverse feedback, Classic ECN and L4S behavior | 24–26 |
 | [Residual BER -02](conformance/draft-stamp-ber.md) | 5 partial. Validation, sizing, Type 12 and per-member operation | 9–12, 16–20, 27–29 |
 
@@ -211,6 +211,15 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     packet, byte and burst demand against configured receive capacity. Test
     multiple processes, port conflicts, oversubscription and missing inventory.
     Report when deployment-wide capacity cannot be established.
+
+    **23a implemented.** The sender [excludes local reflector ports](usage.md#ports-and-ttl)
+    across all addresses and IP families. The startup event reports whether
+    an inventory was supplied. Tests cover separate Linux processes, explicit
+    conflicts and automatic selection. Operators maintain the inventory.
+
+    **23b remaining.** Validate aggregate packet, byte and burst demand against
+    receive capacity and report when the deployment inputs are incomplete.
+
 24. **Complete marking feedback.** Verify DSCP policy, ECN capability bits
     and observed reverse marks on each native OS. Add missing platform receive
     metadata and marking support where available. Exercise both IP families,

@@ -7,6 +7,7 @@ pub(crate) mod windows_mtu;
 use std::{
     io,
     net::{SocketAddr, UdpSocket},
+    num::NonZeroU16,
 };
 
 pub(crate) fn set_hops(socket: &UdpSocket) -> io::Result<()> {
@@ -55,16 +56,42 @@ pub(crate) fn bind_to_interface(socket: &UdpSocket, name: &str) -> io::Result<()
     }
 }
 
+/// Apply the same numeric exclusions during configuration and at bind time.
+/// Local reflector ports span addresses and families. Zero defers selection
+/// until bind, where every generated candidate passes through this check.
+pub(crate) fn check_sender_port(
+    port: u16,
+    remote: u16,
+    local_reflectors: &[NonZeroU16],
+) -> Result<(), &'static str> {
+    let Some(port) = NonZeroU16::new(port) else {
+        return Ok(());
+    };
+    if port.get() == remote {
+        return Err(
+            "sender local and remote ports must differ to distinguish reverse-direction probes",
+        );
+    }
+    if local_reflectors.contains(&port) {
+        return Err("sender source port conflicts with --local-reflector-port");
+    }
+    Ok(())
+}
+
 /// Binds a Session-Sender socket.
 ///
 /// With local port 0, picks a random port from the Dynamic Ports range
-/// (49152-65535) and retries up to 128 times. The peer's listening port is
-/// never used, so reverse-direction requests cannot be confused with reflected
-/// packets. An explicit local port equal to the remote port is rejected.
-pub(crate) fn bind_sender(local: SocketAddr, remote: SocketAddr) -> io::Result<UdpSocket> {
+/// (49152-65535) and tries up to 128 candidates. Skip the peer and all
+/// provisioned local reflector ports before attempting a system call.
+pub(crate) fn bind_sender(
+    local: SocketAddr,
+    remote: SocketAddr,
+    local_reflectors: &[NonZeroU16],
+) -> io::Result<UdpSocket> {
     bind_sender_with(
         local,
         remote,
+        local_reflectors,
         || {
             let mut random = [0u8; 2];
             getrandom::fill(&mut random).map_err(io::Error::other)?;
@@ -80,23 +107,20 @@ pub(crate) fn bind_sender(local: SocketAddr, remote: SocketAddr) -> io::Result<U
 fn bind_sender_with<T>(
     mut local: SocketAddr,
     remote: SocketAddr,
+    local_reflectors: &[NonZeroU16],
     mut next_port: impl FnMut() -> io::Result<u16>,
     mut bind: impl FnMut(SocketAddr) -> io::Result<T>,
     windows: bool,
 ) -> io::Result<T> {
     if local.port() != 0 {
-        if local.port() == remote.port() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "sender local and remote ports must differ",
-            ));
-        }
+        check_sender_port(local.port(), remote.port(), local_reflectors)
+            .map_err(|reason| io::Error::new(io::ErrorKind::InvalidInput, reason))?;
         return bind(local);
     }
     let mut last_error = None;
     for _ in 0..128 {
         let port = next_port()?;
-        if port == remote.port() {
+        if check_sender_port(port, remote.port(), local_reflectors).is_err() {
             continue;
         }
         local.set_port(port);
@@ -117,7 +141,7 @@ fn bind_sender_with<T>(
     Err(last_error.unwrap_or_else(|| {
         io::Error::new(
             io::ErrorKind::AddrInUse,
-            "could not allocate a randomized dynamic STAMP port",
+            "no eligible dynamic STAMP port in 128 draws, check --local-reflector-port and --remote-port",
         )
     }))
 }
@@ -192,11 +216,13 @@ mod bind_tests {
             let local: SocketAddr = address.parse().unwrap();
             let mut remote = local;
             remote.set_port(55000);
-            let mut ports = [55000, 55001, 55002, 55003].into_iter();
+            let reserved = [49152, 65535].map(|p| NonZeroU16::new(p).unwrap());
+            let mut ports = [49152, 55000, 55001, 55002, 65535, 55003].into_iter();
             let mut attempted = Vec::new();
             let bound = bind_sender_with(
                 local,
                 remote,
+                &reserved,
                 || Ok(ports.next().unwrap()),
                 |candidate| {
                     attempted.push(candidate.port());
@@ -205,7 +231,7 @@ mod bind_tests {
                         55001 => Err(io::Error::from_raw_os_error(10013)),
                         55002 => Err(io::Error::from(io::ErrorKind::AddrInUse)),
                         55003 => Ok(candidate),
-                        _ => panic!("must not bind peer's port"),
+                        _ => panic!("must not bind peer or local reflector ports"),
                     }
                 },
                 true,
@@ -213,6 +239,45 @@ mod bind_tests {
             .unwrap();
             assert_eq!(bound.port(), 55003);
             assert_eq!(attempted, [55001, 55002, 55003]);
+        }
+    }
+
+    #[test]
+    fn local_reflector_ports_never_reach_bind_even_without_config_validation() {
+        let reserved = [NonZeroU16::new(55000).unwrap()];
+        for address in ["127.0.0.2:55000", "[::1]:55000"] {
+            let mut local: SocketAddr = address.parse().unwrap();
+            let mut peer = local;
+            peer.set_port(862);
+            let error = bind_sender_with::<()>(
+                local,
+                peer,
+                &reserved,
+                || panic!("explicit port must not be randomized"),
+                |_| panic!("conflicting port must not reach bind"),
+                false,
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert!(error.to_string().contains("--local-reflector-port"));
+
+            local.set_port(0);
+            let mut draws = 0;
+            let error = bind_sender_with::<()>(
+                local,
+                peer,
+                &reserved,
+                || {
+                    draws += 1;
+                    Ok(55000)
+                },
+                |_| panic!("excluded candidate must not reach bind"),
+                false,
+            )
+            .unwrap_err();
+            assert_eq!(draws, 128);
+            assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+            assert!(error.to_string().contains("--local-reflector-port"));
         }
     }
 
@@ -226,6 +291,7 @@ mod bind_tests {
             let error = bind_sender_with::<()>(
                 local,
                 remote,
+                &[],
                 || panic!("explicit port must not be randomized"),
                 |candidate| {
                     assert_eq!(candidate, local);
@@ -247,6 +313,7 @@ mod bind_tests {
             let error = bind_sender_with::<()>(
                 "127.0.0.1:0".parse().unwrap(),
                 "127.0.0.1:55000".parse().unwrap(),
+                &[],
                 || Ok(55001),
                 |_| {
                     attempts += 1;
@@ -266,6 +333,7 @@ mod bind_tests {
         let error = bind_sender_with::<()>(
             "[::1]:0".parse().unwrap(),
             "[::1]:55000".parse().unwrap(),
+            &[],
             || Ok(55001),
             |_| {
                 attempts += 1;
@@ -284,6 +352,7 @@ mod bind_tests {
         let error = bind_sender_with::<()>(
             peer,
             peer,
+            &[],
             || panic!("must reject matching explicit ports"),
             |_| panic!("must not bind"),
             true,
@@ -293,6 +362,7 @@ mod bind_tests {
         let error = bind_sender_with::<()>(
             "127.0.0.1:0".parse().unwrap(),
             peer,
+            &[],
             || Err(io::Error::other("random source unavailable")),
             |_| panic!("must not bind"),
             true,

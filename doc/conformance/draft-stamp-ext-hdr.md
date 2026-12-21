@@ -6,7 +6,7 @@ implementation, tests and backend limits.
 Revision frozen: draft-ietf-ippm-stamp-ext-hdr-26, 27 October 2026.
 Source: [draft-ietf-ippm-stamp-ext-hdr-26](https://www.ietf.org/archive/id/draft-ietf-ippm-stamp-ext-hdr-26.txt).
 
-Summary: 75 clauses: 66 Compliant, 7 Partial, 0 Gap, 2 N-A, 0 Excluded.
+Summary: 75 clauses: 67 Compliant, 6 Partial, 0 Gap, 2 N-A, 0 Excluded.
 
 The Clause column paraphrases the draft. Row IDs are kept from earlier
 revisions where possible; the ordering and MTU rows use revision 26 section
@@ -129,8 +129,9 @@ policy (`egress_mtu` in `src/sender/socket.rs` and
 sockets the sender refuses to start with header requests. Windows and macOS
 support fixed-header requests; extension-header attachment is Linux-only.
 Sender source ports are random dynamic ports by default, and an explicit local
-port must differ from the remote port. Both endpoints send with TTL or Hop
-Limit 255.
+port must differ from the remote port. For hosts serving both roles, provision
+[all local reflector ports](../usage.md#ports-and-ttl) on the sender.
+Both endpoints send with TTL or Hop Limit 255.
 
 ### Deployment assumptions
 
@@ -150,7 +151,7 @@ loss. IOAM processing is not implemented.
 |---|---|---|---|---|---|
 | ext-hdr-3.1-1 | Choose randomized source UDP ports. | Descriptive | Sender | Compliant | `src/net_policy.rs::bind_sender` draws ports from the OS CSPRNG with bounded collision retries. Explicit local ports are an operator override; revision 25 uses lowercase should. |
 | ext-hdr-3.1-2 | Prefer source ports in 49152–65535. | SHOULD | Sender | Compliant | `src/net_policy.rs::bind_sender` binds in the dynamic range by default. Reflector replies use the provisioned listening port, as UDP reply demultiplexing requires. |
-| ext-hdr-3.1-3 | The sender source port must differ from the local reflector port. | MUST NOT | Sender | Partial | `src/net_policy.rs::bind_sender` skips the remote port, and binding fails on a local endpoint that is already held. Test: `tests/ext_hdr_revision13_test.rs::sender_hops_and_held_local_endpoint_separation_cover_both_families_and_keys`. A sender on another local IP can still use the local reflector's port number; stamp-suite keeps no inventory of local role ports. See [port and policing limits](#port-and-policing-limits). |
+| ext-hdr-3.1-3 | The sender source port must differ from the local reflector port. | MUST NOT | Sender | Compliant (provisioned ports) | `src/net_policy.rs::check_sender_port` excludes every provisioned local reflector port for explicit and random binds across addresses and families. Tests include `tests/ext_hdr_revision13_test.rs::sender_excludes_a_live_local_reflector_port_on_another_bind_address` and `src/net_policy.rs::local_reflector_ports_never_reach_bind_even_without_config_validation`. See [port and policing limits](#port-and-policing-limits). |
 | ext-hdr-3.1-4 | Set outgoing IPv4 TTL and IPv6 Hop Limit to 255. | MUST | Both | Compliant | `src/net_policy.rs::set_hops` runs before sending in both reflector backends and the sender; a failure stops startup. Tests: `tests/ext_hdr_revision13_test.rs::sender_hops_and_held_local_endpoint_separation_cover_both_families_and_keys`, `tests/ext_hdr_revision13_test.rs::reflector_transmits_255_and_accepts_lower_received_hops`, `tests/pnet_endpoint_test.rs::pnet_assigned_ipv4_ports_reach_capture_metadata_and_both_reply_families`, `tests/pnet_endpoint_test.rs::pnet_assigned_ipv6_ports_reach_capture_metadata_and_both_reply_families`. Received ancillary metadata shows outgoing hops of 255 for IPv4 and IPv6 in open, keyed and authenticated modes; the pnet cases run in network namespaces. |
 | ext-hdr-4.1-A | Packets may contain multiple Type 13 TLVs. | MAY | Both | Compliant | `src/sender/packet.rs::reflected_header_request_tlvs`, `src/tlv/list/processing.rs::apply_reflected_header`, `tests/tlv_flag_semantics.rs::revision13_selector_uses_all_eight_octets_and_zero_selector_is_filled`. See [request construction](#request-construction). |
 | ext-hdr-4.1-B | Select extension headers by nonzero Requested octets; zero octets are wildcards. | MUST | Reflector | Compliant | `src/tlv/list/processing.rs::apply_reflected_header`, `tests/tlv_flag_semantics.rs::revision25_wildcards_ambiguity_and_policy`. |
@@ -228,21 +229,22 @@ loss. IOAM processing is not implemented.
 
 ### Port and policing limits
 
-A test runs the sender while the local reflector socket is held, in IPv4 and
-IPv6 and three key modes, and the sender cannot bind that endpoint. This does
-not keep the port numbers apart across local IPs. In a manual run in a private
-namespace, a pnet reflector held `127.0.0.1:56620` while the sender sent from
-`127.0.0.2:56620` to another port; the peer saw the same source port number
-and the reflector kept running. Operators must give the sender and reflector
-different local ports on every address.
+Source-port separation assumes each sender has a complete list of local
+reflector ports. `--local-reflector-port` excludes a number even if only
+another IP address uses it. The startup event reports whether the list
+was supplied. Discovery and live updates are outside this profile.
+
+Without provisioning, `tests/ext_hdr_revision13_test.rs::sender_hops_and_held_local_endpoint_separation_cover_both_families_and_keys`
+demonstrates same-endpoint bind protection. A previous manual run with
+a reflector at `127.0.0.1:56620` and a sender at `127.0.0.2:56620`
+demonstrated why the OS check alone is insufficient.
 
 Receive policing (token bucket) is off by default, and a test checks that
 configured rate and burst values reach the runtime from the CLI and TOML.
-That shows configuration handling, not that a deployed limit fits the
-aggregate traffic. Operators must size limits for concurrent sessions and
-bursts and compare local drop counters with loss reports; stamp-suite does
-not check that receive and transmit limits fit together. Both rows were
-Compliant before and are now Partial.
+Operators must size limits for concurrent sessions and bursts and compare
+local drop counters with loss reports. The aggregate policing row remains
+Partial because stamp-suite does not check whether receive limits can
+accommodate the configured traffic.
 
 ### Request construction
 

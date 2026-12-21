@@ -25,6 +25,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Added
 
+- Senders can [exclude local reflector ports](doc/usage.md#ports-and-ttl)
+  across addresses and IP families with repeated `--local-reflector-port`
+  options or a TOML `local_reflector_port` array.
 - Linux reflectors can [generate padding-only IPv6 reply headers](doc/usage.md#ipv6-extension-headers)
   for senders allowed by `--reply-ext-hdr-to`. Both nix and pnet require an
   explicit Type 12 request and leave Type 13 disclosure under separate control.

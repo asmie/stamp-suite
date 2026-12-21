@@ -959,10 +959,9 @@ family, real TOML loading, CLI precedence and the resulting runtime rate and
 burst values. This verifies the reflector's configuration path. It cannot show
 that deployed limits accommodate aggregate offered traffic, other sessions,
 bursts and changing capacity, so that MUST NOT row also becomes Partial.
-Operator provisioning and resource-protection drops remain documented. There
-is no aggregate-capacity validator or local role-port inventory. Either could
-be a future provisioning feature, but it would need session and capacity input
-from the operator rather than guarantees inferred from the default limiter.
+Operator provisioning and resource-protection drops remain documented. At
+the time of this review there was no aggregate-capacity validator or local
+reflector port inventory.
 
 Both normative levels stay as they were. Two rows gain executed evidence and
 two overbroad claims are narrowed. Profile, hardware, native-platform and
@@ -971,6 +970,28 @@ on Linux under the Windows CI features. Small macOS and Windows harnesses
 cross-check the pnet library and the relevant startup and hop test source with
 warnings denied. This does not establish native runtime or the full platform
 dependency graph.
+
+## Local reflector port provisioning
+
+`tests/ext_hdr_revision13_test.rs::sender_excludes_a_live_local_reflector_port_on_another_bind_address`
+covers the cross-address case with a provisioned inventory. A Linux nix
+reflector keeps its kernel-selected port on `127.0.0.1` while a separate
+sender process binds on `127.0.0.2`. The sender rejects an explicit conflict
+before sending. A second sender with automatic port selection reaches an
+independent UDP peer from a different port while the reflector remains live.
+The test checks the configured inventory event. The existing IPv4 and IPv6
+held-endpoint test checks the unspecified event.
+
+`src/net_policy.rs::automatic_binding_skips_peer_denied_and_busy_ports_for_both_families`
+injects both ends of the dynamic port range as excluded candidates and
+verifies neither reaches bind.
+`src/net_policy.rs::local_reflector_ports_never_reach_bind_even_without_config_validation`
+checks explicit conflicts and 128 consecutive excluded draws.
+`src/configuration/tests.rs::local_reflector_ports_apply_to_every_target_and_follow_cli_precedence`
+checks CLI and TOML validation and propagation to mixed-family targets.
+The [port requirement](draft-stamp-ext-hdr.md#port-and-policing-limits)
+is Compliant with a complete inventory. Unlisted listeners on other addresses
+remain undetectable by a normal bind. Aggregate capacity remains open.
 
 ## Required CI test-reference guard
 

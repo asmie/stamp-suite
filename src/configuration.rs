@@ -1,4 +1,4 @@
-use std::{fmt, net::SocketAddr, path::PathBuf};
+use std::{fmt, net::SocketAddr, num::NonZeroU16, path::PathBuf};
 
 use clap::{Parser, ValueEnum};
 use thiserror::Error;
@@ -446,6 +446,12 @@ pub struct Configuration {
         help_heading = "Endpoints"
     )]
     pub local_port: u16,
+    /// Exclude this local reflector UDP port from sender source ports on
+    /// every address and IP family. Repeat for each local listening port.
+    /// Use the actual port if a reflector was started with --local-port 0.
+    /// Other local reflectors are not discovered automatically.
+    #[clap(long, value_name = "PORT", action = clap::ArgAction::Append, help_heading = "Endpoints", hide_short_help = true)]
+    pub local_reflector_port: Vec<NonZeroU16>,
     /// Bind to a network interface or VRF device.
     ///
     /// Linux uses SO_BINDTODEVICE and macOS IP_BOUND_IF; the pnet backend captures on it.
@@ -1771,10 +1777,17 @@ impl Configuration {
         if self.session_loss_threshold == 0 {
             return Err(invalid("session_loss_threshold must be positive"));
         }
-        if !self.is_reflector && self.local_port != 0 && self.local_port == self.remote_port {
-            return Err(invalid(
-                "sender local and remote ports must differ to distinguish reverse-direction probes",
-            ));
+        if self.is_reflector {
+            if !self.local_reflector_port.is_empty() {
+                return Err(invalid("--local-reflector-port applies only to senders"));
+            }
+        } else {
+            crate::net_policy::check_sender_port(
+                self.local_port,
+                self.remote_port,
+                &self.local_reflector_port,
+            )
+            .map_err(|reason| invalid(format!("--local-port {}: {reason}", self.local_port)))?;
         }
         Ok(())
     }
@@ -2646,6 +2659,7 @@ impl Configuration {
             remote_scope_id,
             remote_port,
             local_port,
+            local_reflector_port,
             interface,
             clock_source,
             clock_sync_source,
@@ -2784,6 +2798,7 @@ impl Configuration {
         merge!(remote_scope_id);
         merge!(remote_port);
         merge!(local_port);
+        merge!(local_reflector_port);
         merge_opt!(interface);
         merge!(clock_source);
         merge!(clock_sync_source);
@@ -2993,6 +3008,7 @@ pub struct FileConfiguration {
     pub remote_scope_id: Option<u32>,
     pub remote_port: Option<u16>,
     pub local_port: Option<u16>,
+    pub local_reflector_port: Option<Vec<NonZeroU16>>,
     pub interface: Option<String>,
     pub clock_source: Option<ClockFormat>,
     pub clock_sync_source: Option<ClockSyncSource>,
@@ -3129,6 +3145,7 @@ pub const CONFIG_JSON_SCHEMA: &str = r##"{
     "remote_scope_id": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
     "remote_port": { "type": "integer", "minimum": 0, "maximum": 65535 },
     "local_port":  { "type": "integer", "minimum": 0, "maximum": 65535 },
+    "local_reflector_port": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 65535 } },
     "interface":   { "type": "string", "minLength": 1, "maxLength": 15 },
     "clock_source": { "enum": ["NTP", "PTP"] },
     "clock_sync_source": { "enum": ["ntp", "ptp", "gps", "glonass", "loran-c", "bds", "galileo", "local", "ssu-bits"] },

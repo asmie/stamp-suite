@@ -35,6 +35,92 @@ fn reflected(request: &[u8]) -> Vec<u8> {
     reply
 }
 
+fn check_port_policy(stderr: &[u8], inventory: &str, entries: usize) {
+    let events: Vec<_> = String::from_utf8_lossy(stderr)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|row| row["fields"]["message"] == "sender_port_policy")
+        .collect();
+    assert_eq!(events.len(), 1, "{}", String::from_utf8_lossy(stderr));
+    assert_eq!(events[0]["fields"]["local_reflector_inventory"], inventory);
+    assert_eq!(events[0]["fields"]["entries"], entries);
+}
+
+// Linux routes all of 127/8 to loopback without installing an alias.
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "ttl-nix", not(feature = "ttl-pnet"))
+))]
+#[test]
+fn sender_excludes_a_live_local_reflector_port_on_another_bind_address() {
+    let mut local =
+        reflector::Reflector::spawn(reflector::Reflector::command("127.0.0.1")).unwrap();
+    let port = local.address.port();
+    let peer = socket("127.0.0.1");
+    let remote = peer.local_addr().unwrap().port();
+    assert_ne!(port, remote);
+    let start = |source: u16| {
+        ChildProcess::spawn(
+            Command::new(env!("CARGO_BIN_EXE_stamp-suite"))
+                .args([
+                    "--remote-addr",
+                    "127.0.0.1",
+                    "--remote-port",
+                    &remote.to_string(),
+                    "--local-addr",
+                    "127.0.0.2",
+                    "--local-port",
+                    &source.to_string(),
+                    "--local-reflector-port",
+                    "862",
+                    "--local-reflector-port",
+                    &port.to_string(),
+                    "--count",
+                    "1",
+                    "--timeout",
+                    "1",
+                    "--hwtstamp",
+                    "off",
+                    "--log-format",
+                    "json",
+                    "--output-format",
+                    "json",
+                ])
+                .env_remove("STAMP_HMAC_KEY")
+                .env("RUST_LOG", "info")
+                .env("TOKIO_WORKER_THREADS", "2"),
+        )
+    };
+    let rejected = start(port).finish(EXIT_TIMEOUT);
+    assert!(!rejected.status.success());
+    let error = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        error.contains("--local-reflector-port") && error.contains(&port.to_string()),
+        "{error}"
+    );
+    peer.set_nonblocking(true).unwrap();
+    assert_eq!(
+        peer.peek_from(&mut [0]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    peer.set_nonblocking(false).unwrap();
+
+    let sender = start(0);
+    let (request, source, _) = receive(&peer);
+    assert_eq!(source.ip(), std::net::Ipv4Addr::new(127, 0, 0, 2));
+    assert!((49152..=65535).contains(&source.port()));
+    assert!(![remote, port].contains(&source.port()));
+    peer.send_to(&reflected(&request), source).unwrap();
+    let output = sender.finish(EXIT_TIMEOUT);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    check_port_policy(&output.stderr, "configured", 2);
+    assert!(local.child.try_wait().unwrap().is_none());
+}
+
 #[test]
 fn sender_hops_and_held_local_endpoint_separation_cover_both_families_and_keys() {
     for ip in ["127.0.0.1", "::1"] {
@@ -63,7 +149,9 @@ fn sender_hops_and_held_local_endpoint_separation_cover_both_families_and_keys()
                         "--output-format",
                         "json",
                     ])
+                    .args(["--log-format", "json"])
                     .env_remove("STAMP_HMAC_KEY")
+                    .env("RUST_LOG", "info")
                     .env("TOKIO_WORKER_THREADS", "2")
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
@@ -98,6 +186,7 @@ fn sender_hops_and_held_local_endpoint_separation_cover_both_families_and_keys()
                 "{}",
                 String::from_utf8_lossy(&output.stderr)
             );
+            check_port_policy(&output.stderr, "unspecified", 0);
             let stats: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(stats["packets_sent"], 1);
         }

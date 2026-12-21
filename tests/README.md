@@ -53,7 +53,7 @@ in [release procedures](../doc/releasing.md#procedures).
 | `control_api_test.rs` | Control API end to end over raw HTTP/1.1. | `control` |
 | `dual_stack_test.rs` | A reflector bound to `::` answers an IPv4 client through the dual-stack socket and reports its real TTL and DSCP. Returns early when `net.ipv6.bindv6only` is set. | Linux, nix |
 | `ext_hdr_nix_test.rs` | Type 13 reflection from ancillary data on the nix backend. | Linux, nix; ignored, see [User-namespace tests](#user-namespace-tests) |
-| `ext_hdr_revision13_test.rs` | draft-ietf-ippm-stamp-ext-hdr-26 sender rules: random source ports, TTL/Hop Limit 255 (including IPv4-mapped), session state notifications and their deadlines. | Linux, macOS |
+| `ext_hdr_revision13_test.rs` | draft-ietf-ippm-stamp-ext-hdr-26 sender rules: random source ports, local reflector port exclusion across bind addresses (Linux nix), TTL/Hop Limit 255 (including IPv4-mapped), session state notifications and their deadlines. | Linux, macOS |
 | `idle_cpu_test.rs` | A real reflector process returns to idle after traffic and still receives the next packet; IPv4, IPv6 and kernel timestamps. Reads child CPU time from `/proc`. | Linux, nix |
 | `key_rotation_test.rs` | Two live senders rotate at different times during reflector overlap. Relays hold replies across SIGHUP and check signatures. A failed sender reload retains the working key. | Unix, nix |
 | `key_reload_test.rs` | `receiver::reload_keys` (the SIGHUP path) publishes a whole keyset or preserves the current snapshot on invalid, duplicate, inaccessible or missing symlink targets. | Unix |

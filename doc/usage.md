@@ -1308,10 +1308,27 @@ stops startup. The reflector defaults to port 862, and the sender's local and
 remote ports must differ. When you reuse a reflector config for a sender, set
 `local_port = 0`.
 
-On a host with several local IP addresses, pick sender source ports separately
-from the ports local reflectors use. Different addresses can share a port
-number, and stamp-suite does not look for other local reflector services or
-refuse that reuse.
+If a host runs both roles, list every local reflector UDP port in each
+sender's configuration. The OS may allow the same port number on different
+addresses. The sender excludes listed ports across all bind addresses and
+both IP families, even when the reflector process is stopped.
+
+```bash
+stamp-suite --remote-addr 192.0.2.20 --remote-port 862 \
+  --local-reflector-port 862 --local-reflector-port 55000
+```
+
+The TOML equivalent is `local_reflector_port = [862, 55000]`. CLI entries
+replace the entire TOML list. Ports must be in 1–65535. If a reflector
+binds port 0, use its actual listening port and update the sender if it
+changes. A conflicting explicit `--local-port` fails before sending.
+Automatic selection skips excluded candidates within the 128-draw limit.
+
+The sender logs a `sender_port_policy` event at info level for each bound
+socket. It reports the remote endpoint, entry count and
+`local_reflector_inventory` as `configured` or `unspecified`. An empty or
+omitted list leaves the peer-port check and normal OS bind checks in place.
+The sender cannot discover missing entries or verify that the list is current.
 
 With `--local-port 0` the reflector uses a port assigned by the kernel and
 prints it in the startup message. The pnet backend uses that port for its

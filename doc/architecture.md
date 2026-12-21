@@ -363,9 +363,14 @@ report with its target when there is more than one. See
 before touching the network, then binds the socket with
 `net_policy::bind_sender`. Without `--local-addr` the bind address is `::` for
 an IPv6 target and `0.0.0.0` for an IPv4 one, per target. With local port 0 it
-picks a random port from 49152 to 65535 and skips the peer's port. It then
-applies `--interface`, socket options and timestamping, builds the static
-request TLVs and fits BER padding and header requests to the route MTU. In open
+picks a random port from 49152 to 65535. `net_policy::check_sender_port`
+excludes the peer and [configured local reflector ports](usage.md#ports-and-ttl)
+by number, regardless of bind address or family. Configuration validation
+and socket setup share this check. Excluded draws count toward the limit
+of 128 candidates and skip the bind syscall. Micro-sessions sharing a socket
+also share its port selection. The sender then applies `--interface`, socket
+options and timestamping, builds the static request TLVs and fits BER padding
+and header requests to the route MTU. In open
 mode the sender adds a TLV HMAC when a key is given, unless `--tlv-hmac off`.
 
 For a reloadable sender, one Tokio watch channel distributes validated

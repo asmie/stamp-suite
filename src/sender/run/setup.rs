@@ -37,16 +37,21 @@ pub(super) async fn open_socket(
     local_addr: SocketAddr,
     remote_addr: SocketAddr,
 ) -> Result<(UdpSocket, Option<u8>), crate::StartupError> {
-    let std_socket = match crate::net_policy::bind_sender(local_addr, remote_addr) {
-        Ok(s) => s,
-        Err(e) => {
-            return Err(crate::StartupError::io(
-                format!("Cannot bind to address {local_addr}"),
-                e,
-            ));
-        }
-    };
-
+    let std_socket =
+        crate::net_policy::bind_sender(local_addr, remote_addr, &conf.local_reflector_port)
+            .map_err(|e| {
+                crate::StartupError::io(format!("Cannot bind to address {local_addr}"), e)
+            })?;
+    tracing::info!(
+        local_reflector_inventory = if conf.local_reflector_port.is_empty() {
+            "unspecified"
+        } else {
+            "configured"
+        },
+        entries = conf.local_reflector_port.len(),
+        remote = %remote_addr,
+        "sender_port_policy"
+    );
     crate::net_policy::set_hops(&std_socket)
         .map_err(|e| crate::StartupError::io("Cannot set TTL/Hop Limit 255", e))?;
     if conf.zero_udp_checksum {
