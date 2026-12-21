@@ -25,6 +25,10 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Added
 
+- A [Linux observation peer](doc/releasing.md#native-reflector-wire-test)
+  checks native reflector DSCP, ECN, signed bursts and ordinary replies
+  across two sender ports. It saves the exchange as JSON Lines.
+
 - Windows senders request nonzero probe DSCP through qWAVE when `--cos`
   is enabled. [CoS reports](doc/measurements.md#ecn-observations) include
   requested and locally confirmed DSCP separately on all platforms.

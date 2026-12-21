@@ -260,6 +260,12 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     [DSCP qualification](releasing.md#windows-runtime-gate) and native
     in-path CE evidence remain open.
 
+    **24h implemented.** The [native reflector wire test](releasing.md#native-reflector-wire-test)
+    checks authenticated replies at a Linux peer, including DSCP changes,
+    port switches, flow cleanup, both profiles and directional ECN rewrites.
+    Linux loopback exercises the peer. Native reflector runs and sender
+    feedback under in-path CE still need lab evidence.
+
 25. **Verify Classic ECN behavior.** Map congestion requirements to the
     [sender controller](../src/sender/congestion.rs). Test feedback windows,
     loss, delayed or duplicate marks, recovery and Type 12 response bounds.

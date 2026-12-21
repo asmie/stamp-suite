@@ -327,6 +327,8 @@ reflector running and repeat from a different sender port with `--dscp 10`
 and `--ecn 2`. Expect traffic class 0x2a. Follow with an ordinary request
 from that port and check the reply against an unmarked baseline. Keep the
 captures and sender reports together.
+Use the [native reflector wire test](#native-reflector-wire-test) to check
+the reflector independently with a Linux peer.
 
 When the sender picks its own source port, it retries on Windows `WSAEACCES`
 (10013), trying up to 128 candidate ports. An explicitly configured port, or
@@ -339,6 +341,74 @@ exact commit. The raw logs alone do not say which checkout they came from.
 Pnet capture through a driver, traffic on a physical NIC and hardware
 timestamps are not covered. Branch protection for the repository is set up
 outside these workflows.
+
+### Native reflector wire test
+
+Use an isolated lab with a dedicated reflector and a Linux observation peer.
+The [peer](../tests/cos_ecn_wire_test/lab.rs) uses a public test key and
+requests bursts. Limit access to the test hosts and stop the reflector after
+the run. On Windows, use a working pnet capture driver and the qWAVE
+permissions described under [CoS profiles](usage.md#cos-profiles).
+Pnet requires complete UDP checksums. On a private Linux veth pair, if
+the reflector reports partial checksums, disable TX checksum offload on
+the peer's temporary sending interface with `ethtool -K DEVICE tx off`.
+Leave host NIC settings unchanged.
+
+Start the reflector on its actual lab address. This PowerShell example uses
+the Windows backend. Substitute the host's address and use `nix` for a native
+Unix socket run.
+
+```powershell
+stamp-suite --is-reflector --local-addr 192.0.2.20 --local-port 32862 `
+  --reflector-backend pnet --hwtstamp off --stateful-reflector `
+  --auth-mode A --hmac-key abababababababababababababababab --verify-tlv-hmac `
+  --allowed-dscp 0,10,46 --reflected-control-max-count 3 --cos-profile draft
+```
+
+On Linux, set the target and the reflector build details. Supply a new report
+path for each run. Use the default Cargo features so the test is present.
+
+```sh
+export STAMP_COS_REFLECTOR=192.0.2.20:32862
+export STAMP_COS_PLATFORM=windows STAMP_COS_BACKEND=pnet
+export STAMP_COS_REVISION='<reflector commit SHA>'
+export STAMP_COS_PROFILE=draft STAMP_COS_PATH=clean
+export STAMP_COS_REPORT=windows-ipv4-draft-clean.jsonl
+cargo test --locked --test cos_ecn_wire_test -- \
+  --ignored --exact lab::native_reflector_wire --nocapture
+```
+
+Require one passing test and a final `pass` event with 25 replies. Repeat for
+IPv6 with a bracketed target such as `[2001:db8::20]:32862`. For RFC 8972,
+switch both `--cos-profile` and `STAMP_COS_PROFILE` to `rfc8972` and run the
+clean path in both families.
+
+The peer sends 11 authenticated probes from two ports. Four ordinary probes
+check each port's baseline before and after CoS traffic. Seven probes request
+three copies each. Ingress DSCP is 51. The peer checks changes among reply
+DSCP 46, 10 and 0, including a port change with the same DSCP. A refused
+DSCP 34 must produce DSCP 0 with C in draft mode and DSCP 51 without C in
+RFC mode. Each reply must have matching IP metadata, echoed fields and
+signatures. Each burst must have consecutive reflector sequence numbers.
+
+For draft mode, also exercise the following paths. Configure an independent
+lab device to rewrite **only ECT(0)** on the specified leg, preserving DSCP.
+The test selects expectations and leaves the path unchanged.
+
+| `STAMP_COS_PATH` | ECN reported in the reply TLV | ECN received on the reply |
+|---|---|---|
+| `clean` | ECT(0) | ECT(0) |
+| `forward-ce` | CE | ECT(0) |
+| `reverse-ce` | ECT(0) | CE |
+| `forward-bleach` | Not-ECT | ECT(0) |
+| `reverse-bleach` | ECT(0) | Not-ECT |
+
+Keep the JSON Lines report, test log, reflector startup log, path counters
+and captures from both sides of the rewrite. The report records supplied
+build details, addresses, hex payloads, configured probe traffic class and
+received reply traffic class. A `fail` event or an incomplete file cannot
+qualify a run. Record unavailable platforms separately. This checks the
+reflector and the path. Sender rate response needs separate evidence.
 
 ### Hardware timestamps
 

@@ -247,6 +247,18 @@ with qWAVE deliberately bypassed.
 `tests/burst_transmission_test.rs` supplies Linux wire marking evidence.
 These tests do not establish another implementation's interpretation of RPE=01.
 
+### Native reflector qualification
+
+`tests/cos_ecn_wire_test/lab.rs::native_reflector_peer_loopback_control`
+runs the same authenticated two-port exchange against Linux IPv4 and IPv6
+reflectors in both profiles. The opt-in
+`tests/cos_ecn_wire_test/lab.rs::native_reflector_wire` checks the remote
+reflector's EC2 and RPE against expected forward marking and the peer's
+received traffic class against expected reverse marking. It also checks
+the DSCP policy, per-copy signatures and ordinary replies after a burst.
+See the [lab procedure](../releasing.md#native-reflector-wire-test).
+Linux control runs leave native Windows and macOS results open.
+
 ### Sender rate response
 
 `validate_reflected_tlvs` reports forward-path CE only from a usable reflected
