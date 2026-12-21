@@ -148,7 +148,9 @@ pub(super) async fn open_socket(
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
     let configured_egress_ecn = {
         if conf.cos {
-            log::warn!("Egress marking and reverse-path ECN are unavailable on this platform. Only reflected CoS EC2 is active");
+            log::warn!("Egress DSCP/ECN marking is unavailable on this platform");
+            #[cfg(not(target_os = "windows"))]
+            log::warn!("Reverse-path ECN is unavailable. Only reflected CoS EC2 is active");
         }
         None
     };

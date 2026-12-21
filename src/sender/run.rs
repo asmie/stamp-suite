@@ -89,6 +89,20 @@ impl Transport {
         let headers = wants_ipv6_headers(conf) && crate::ipv6_ext::enable_capture(&socket);
         #[cfg(not(target_os = "linux"))]
         let headers = false;
+        #[cfg(target_os = "windows")]
+        let reply_ecn = if conf.cos {
+            match ReplyEcn::enable(&socket, conf.remote_ip()) {
+                Ok(receiver) => Some(receiver),
+                Err(e) => {
+                    log::warn!(
+                        "Reverse-path ECN observations unavailable: {e}. Reflected CoS EC2 remains usable"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
         Ok(Self {
             socket: Arc::new(socket),
             configured_egress_ecn,
@@ -101,6 +115,8 @@ impl Transport {
                 )))]
                 kernel_rx: false,
                 want_reply_ecn: conf.cos,
+                #[cfg(target_os = "windows")]
+                reply_ecn,
                 want_mark: false,
                 headers,
             },
@@ -114,6 +130,8 @@ impl Transport {
 struct ReceiveOptions {
     kernel_rx: bool,
     want_reply_ecn: bool,
+    #[cfg(target_os = "windows")]
+    reply_ecn: Option<ReplyEcn>,
     want_mark: bool,
     headers: bool,
 }
@@ -125,6 +143,10 @@ fn wants_ipv6_headers(conf: &Configuration) -> bool {
 }
 
 fn control_buffer(conf: &Configuration) -> Vec<u8> {
+    // Winsock uses an aligned, single-record control buffer on the stack.
+    if cfg!(target_os = "windows") {
+        return Vec::new();
+    }
     // Even a partially successful setsockopt sequence can produce records.
     // Leave space for ECN, SO_MARK and timestamping alongside them.
     let extra = if wants_ipv6_headers(conf) {
@@ -1349,9 +1371,23 @@ async fn recv_datagram(
     let ReceiveOptions {
         kernel_rx,
         want_reply_ecn,
+        #[cfg(target_os = "windows")]
+        reply_ecn,
         want_mark,
         headers,
     } = options;
+    #[cfg(target_os = "windows")]
+    if let Some(receiver) = reply_ecn.filter(|_| want_reply_ecn) {
+        socket.readable().await?;
+        return socket.try_io(tokio::io::Interest::READABLE, || {
+            let (len, ecn) = receiver.recv(socket, buf)?;
+            Ok(Datagram {
+                len,
+                ecn,
+                ..Default::default()
+            })
+        });
+    }
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
     if kernel_rx || want_reply_ecn || want_mark || headers {
         use std::os::fd::AsRawFd;

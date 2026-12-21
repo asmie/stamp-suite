@@ -3,6 +3,15 @@ use clap::Parser;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "windows"
+))]
+#[path = "reply_ecn_tests.rs"]
+mod reply_ecn_tests;
+
 async fn open(ip: &str, auth: bool, limit: u32, clock: ClockFormat) -> (SenderRun, UdpSocket) {
     open_profile(ip, auth, limit, clock, 2, false).await
 }
@@ -118,6 +127,10 @@ fn signed_reply(mut bytes: Vec<u8>, auth: bool) -> Vec<u8> {
 
 async fn probe(sender: &mut SenderRun, peer: &UdpSocket) -> Vec<u8> {
     sender.sess = Session::new(0); // force wire sequence 0 reuse without 2^32 sends
+    next_probe(sender, peer).await
+}
+
+async fn next_probe(sender: &mut SenderRun, peer: &UdpSocket) -> Vec<u8> {
     sender.send_probe(true).await.unwrap();
     let mut bytes = [0; 2048];
     let (size, _) = tokio::time::timeout(Duration::from_secs(2), peer.recv_from(&mut bytes))

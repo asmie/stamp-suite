@@ -25,6 +25,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Added
 
+- Windows senders now read IPv4 and IPv6 reply ECN when Winsock supplies
+  it. Probe marking still uses the system default.
+
 - The FreeBSD sender now marks CoS probes and reads reverse ECN on both
   IPv4 and IPv6 with `--features ttl-nix`.
 

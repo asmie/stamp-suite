@@ -232,8 +232,13 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     **24a implemented.** The sender checks its configured traffic class and
     reads reply ECN on Linux, macOS and FreeBSD. The independent loopback
     peer exercises both families and Linux IPv4-mapped destinations. Native
-    macOS and FreeBSD results depend on their respective CI jobs. Windows
-    feedback, reflector policy coverage and the RFC/draft split remain open.
+    macOS and FreeBSD results depend on their respective CI jobs.
+
+    **24b implemented.** Windows senders read reverse ECN through Winsock
+    on supported sockets. The Windows runtime job checks IPv4 and IPv6
+    feedback without a capture driver. Windows egress marking, native
+    in-path CE evidence, reflector policy coverage and the RFC/draft split
+    remain open.
 
 25. **Verify Classic ECN behavior.** Map congestion requirements to the
     [sender controller](../src/sender/congestion.rs). Test feedback windows,
