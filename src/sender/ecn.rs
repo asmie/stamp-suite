@@ -1,11 +1,13 @@
 //! Bounded ECN observations from admitted, distinct reply copies.
 
 use super::telemetry::CosObservation;
+use crate::cos_policy::CosProfile;
 
 /// ECN observations; array indexes are the two-bit wire codepoints.
 /// Raw histograms remain separate from the paired directional diagnostics.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct EcnSummary {
+    pub cos_profile: CosProfile,
     pub requested_ecn: u8,
     /// Socket marking accepted by the OS, not proof of actual wire marking.
     pub configured_egress_ecn: Option<u8>,
@@ -118,6 +120,7 @@ impl EcnDirectionSummary {
 impl EcnSummary {
     pub(crate) fn new(requested_ecn: u8, configured_egress_ecn: Option<u8>) -> Self {
         Self {
+            cos_profile: CosProfile::default(),
             requested_ecn,
             configured_egress_ecn,
             replies: 0,
@@ -151,8 +154,10 @@ impl EcnSummary {
             let cos = observation.value;
             self.usable_cos += 1;
             self.received_ec2[usize::from(cos.ecn2)] += 1;
-            self.echoed_ec1[usize::from(cos.ecn1)] += 1;
-            self.rpe[usize::from(cos.rpe)] += 1;
+            if self.cos_profile == CosProfile::Draft {
+                self.echoed_ec1[usize::from(cos.ecn1)] += 1;
+                self.rpe[usize::from(cos.rpe)] += 1;
+            }
             self.rpd[usize::from(cos.rpd)] += 1;
             self.conformant_reflected += u64::from(observation.conformant_reflected);
             // C/RPE describe reverse marking, not the reflector's ingress EC2.
@@ -161,7 +166,11 @@ impl EcnSummary {
                 .filter(|&v| v < 4)
                 .map(|baseline| (baseline, cos.ecn2))
                 .ok_or(UnknownReason::LocalMarkingUnavailable);
-            reverse = if observation.conformant_reflected {
+            // RFC 8972 reserves all sixteen bits, even when a draft peer
+            // populated them with an apparently usable reverse baseline.
+            reverse = if self.cos_profile == CosProfile::Rfc8972 {
+                Err(UnknownReason::LegacyOrUnconfirmed)
+            } else if observation.conformant_reflected {
                 Err(UnknownReason::ConformantReflected)
             } else {
                 match cos.rpe {

@@ -6,6 +6,27 @@
 
 use std::net::IpAddr;
 
+/// Interpretation of the Type 4 value. The packet carries no profile tag.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    clap::ValueEnum,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum CosProfile {
+    /// BPM CoS/ECN -00 with EC1/RPE and policy-checked fallback.
+    #[default]
+    Draft,
+    /// RFC 8972 §4.4. DSCP policy applies only to DSCP1. A refusal always copies ingress DSCP.
+    Rfc8972,
+}
+
 /// The Default PHB codepoint (RFC 2474 §4.1), used when a policy admits no
 /// DSCP at all. Ordinary replies without a CoS TLV are sent unmarked with it.
 pub const DEFAULT_DSCP: u8 = 0;
@@ -244,6 +265,7 @@ struct DestinationRule {
 /// The reflector's CoS admission policy (RFC 8972 §4.4/§6, draft-ietf-bpm-stamp-cos-ecn-00 §3.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CosAdmissionPolicy {
+    pub(crate) profile: CosProfile,
     dscp: DscpSet,
     ecn: EcnSet,
     /// Sorted by descending prefix length so the first match is the most
@@ -262,6 +284,7 @@ impl CosAdmissionPolicy {
     #[must_use]
     pub fn permit_all() -> Self {
         Self {
+            profile: CosProfile::default(),
             dscp: DscpSet::all(),
             ecn: EcnSet::all(),
             destinations: Vec::new(),
@@ -276,6 +299,7 @@ impl CosAdmissionPolicy {
     pub fn new(dscp: DscpSet, ecn: EcnSet, mut destinations: Vec<(IpAddr, u8, DscpSet)>) -> Self {
         destinations.sort_by_key(|rule| std::cmp::Reverse(rule.1));
         Self {
+            profile: CosProfile::default(),
             dscp,
             ecn,
             destinations: destinations
@@ -287,6 +311,14 @@ impl CosAdmissionPolicy {
                 })
                 .collect(),
         }
+    }
+
+    /// In RFC 8972 mode the DSCP sets constrain requests only. A refusal
+    /// authorizes copying the ingress DSCP even when it is outside those sets.
+    #[must_use]
+    pub fn with_profile(mut self, profile: CosProfile) -> Self {
+        self.profile = profile;
+        self
     }
 
     /// True when nothing has been restricted, so the per-packet check can be

@@ -710,6 +710,9 @@ impl StatsSnapshot {
                 }
             }
             if let Some(e) = &m.ecn {
+                if e.cos_profile == crate::cos_policy::CosProfile::Rfc8972 {
+                    writeln!(out, "{prefix}RFC 8972 CoS reserves EC1/RPE. Reverse ECN comparisons are unavailable.")?;
+                }
                 writeln!(out, "{prefix}ECN observations: {} replies, {} usable CoS, {} unavailable; requested {}, configured egress {} (socket setting)",
                     e.replies, e.usable_cos, e.unavailable_cos, e.requested_ecn,
                     e.configured_egress_ecn.map_or_else(|| "unknown".into(), |v| v.to_string()))?;

@@ -636,8 +636,14 @@ including Type 12, BER and header reflection. Type-specific layouts are in
 
 ### Class of Service TLV (RFC 8972 §4.4)
 
-The reflector records the DSCP and ECN it received in DSCP2 and EC2. Local
-policy decides whether the requested DSCP1 and EC1 are allowed, and socket
+The sender and reflector use an explicit [CoS profile](usage.md#cos-profiles).
+The reflector retains it with both destination policies for all reply copies.
+RFC 8972 reserves the last two bytes, applies policy to DSCP1 and copies
+the received DSCP on refusal. Missing ingress metadata or an inability to
+mark DSCP prevents a processed RFC CoS reply.
+
+In the default draft profile, the reflector records ingress DSCP and ECN in
+DSCP2 and EC2. Local policy decides whether DSCP1 and EC1 are allowed. Socket
 support decides whether they can be applied. If the requested DSCP is refused,
 the reply reports RPD=01 and uses the received DSCP if policy permits it.
 Otherwise it uses the lowest admitted value and also sets C; an empty policy

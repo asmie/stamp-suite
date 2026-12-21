@@ -12,6 +12,7 @@ use crate::{
 use crate::session_identity::{SessionAdmission, SessionKey};
 
 pub use crate::clock_format::ClockFormat;
+pub use crate::cos_policy::CosProfile;
 pub use crate::hwtstamp::HwTsMode;
 pub use crate::stats::OutputFormat;
 
@@ -685,7 +686,10 @@ pub struct Configuration {
     )]
     pub session_timeout: u64,
 
-    /// DSCP codepoints permitted on reflector replies (RFC 8972 §4.4/§6,
+    /// In rfc8972 mode this list and destination overrides only restrict DSCP1.
+    /// A refusal always copies the ingress DSCP, even with `none`.
+    ///
+    /// In draft mode, DSCP codepoints permitted on reflector replies (RFC 8972 §4.4/§6,
     /// draft-ietf-bpm-stamp-cos-ecn-00 §3.2): `all` (default), `none`, or values and inclusive
     /// ranges such as `0,8,10-14,46`. Refused DSCP1 uses received DSCP only if
     /// permitted; otherwise the lowest allowed value with RPD=01 and C. `none`
@@ -792,8 +796,7 @@ pub struct Configuration {
     pub metrics_addr: SocketAddr,
 
     /// Enable Class of Service TLV for DSCP/ECN measurement (RFC 8972 §4.4).
-    /// When enabled, the sender includes a CoS TLV with the requested DSCP/ECN values,
-    /// and the reflector reports the received DSCP/ECN values.
+    /// The sender requests reply DSCP and, in draft mode, ECN. The reflector reports ingress DSCP and ECN.
     #[clap(
         long,
         help_heading = "Class of Service and ECN",
@@ -801,13 +804,18 @@ pub struct Configuration {
     )]
     pub cos: bool,
 
+    /// CoS format and fallback rules for both roles. Select the same profile
+    /// at each endpoint. The reflector processes CoS independently of --cos.
+    #[clap(long, value_enum, default_value_t = CosProfile::Draft, help_heading = "Class of Service and ECN", hide_short_help = true)]
+    pub cos_profile: CosProfile,
+
     /// DSCP value to request for reflected packets (0-63).
     /// Only used when --cos is enabled. Common values:
     /// 0=Best Effort, 10=AF11, 18=AF21, 26=AF31, 34=AF41, 46=EF
     #[clap(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..64), help_heading = "Class of Service and ECN", hide_short_help = true)]
     pub dscp: u8,
 
-    /// ECN value to request for reflected packets (0-3).
+    /// Probe ECN (0-3). In draft mode also requests this ECN on replies.
     /// Only used when --cos is enabled.
     /// 0=Not-ECT, 1=ECT(1), 2=ECT(0), 3=CE (Congestion Experienced)
     #[clap(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..4), help_heading = "Class of Service and ECN", hide_short_help = true)]
@@ -1514,7 +1522,7 @@ impl Configuration {
                     .map_err(|e| invalid(format!("invalid --allowed-dscp-for `{rule}`: {e}")))?,
             );
         }
-        Ok(CosAdmissionPolicy::new(dscp, ecn, destinations))
+        Ok(CosAdmissionPolicy::new(dscp, ecn, destinations).with_profile(self.cos_profile))
     }
 
     /// The configured HMAC key sources.
@@ -2707,6 +2715,7 @@ impl Configuration {
             metrics,
             metrics_addr,
             cos,
+            cos_profile,
             dscp,
             ecn,
             ecn_backoff_factor,
@@ -2846,6 +2855,7 @@ impl Configuration {
         merge!(metrics);
         merge!(metrics_addr);
         merge!(cos);
+        merge!(cos_profile);
         merge!(dscp);
         merge!(ecn);
         merge!(ecn_backoff_factor);
@@ -3056,6 +3066,7 @@ pub struct FileConfiguration {
     pub metrics: Option<bool>,
     pub metrics_addr: Option<SocketAddr>,
     pub cos: Option<bool>,
+    pub cos_profile: Option<CosProfile>,
     pub dscp: Option<u8>,
     pub ecn: Option<u8>,
     pub ecn_backoff_factor: Option<f64>,
@@ -3196,6 +3207,7 @@ pub const CONFIG_JSON_SCHEMA: &str = r##"{
     "metrics": { "type": "boolean" },
     "metrics_addr": { "type": "string" },
     "cos": { "type": "boolean" },
+    "cos_profile": { "type": "string", "enum": ["draft", "rfc8972"] },
     "dscp": { "type": "integer", "minimum": 0, "maximum": 63 },
     "ecn":  { "type": "integer", "minimum": 0, "maximum": 3 },
     "ecn_backoff_factor": { "type": "number", "exclusiveMinimum": 1.0 },

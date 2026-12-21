@@ -9,7 +9,8 @@ Summary: 31 clauses: 19 Compliant, 3 Partial, 0 Gap, 9 N-A, 0 Excluded.
 
 ## Scope
 
-This is an Internet-Draft; the matrix covers BPM revision -00, which replaces
+This matrix covers the default `--cos-profile draft` behavior under BPM
+revision -00, an Internet-Draft that replaces
 IPPM revision -02. The wire layout and congestion-response requirements are
 unchanged, but section 3.2 changes DSCP fallback selection and ECN capability
 reporting, and this implementation follows BPM -00 on both. An empty DSCP
@@ -105,8 +106,8 @@ headers set separately from the TLV, global/scoped DSCP admission, ECN refusal,
 all ECN codepoints, twelve-bit Reserved normalization, and final markings and
 signatures on every burst copy. An interleaved ordinary reply retains its own
 marking. A genuine RFC-only zero-reserved request also verifies the extended
-reflector's RPE response. The original RFC sixteen-bit rule is Partial in the
-[RFC matrix](rfc8972.md#cos-format-profiles).
+reflector's RPE response. The [RFC profile](rfc8972.md#cos-format-profiles)
+reserves all sixteen bits and has its own wire tests.
 
 `tests/sender_measurement_test.rs::sender_cos_fields_and_automatic_ect_response_reach_the_wire`
 captures the originated Type, Length, RPD, RPE and Reserved values, checks that

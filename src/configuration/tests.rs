@@ -2406,12 +2406,36 @@ fn test_control_tls_absent_by_default() {
 #[test]
 fn test_cos_policy_defaults_to_permit_all() {
     let conf = load_from_args(&["test"]).unwrap();
+    assert_eq!(conf.cos_profile, CosProfile::Draft);
     assert_eq!(conf.allowed_dscp, "all");
     assert_eq!(conf.allowed_ecn, "all");
     assert!(
         conf.cos_admission_policy().unwrap().is_permissive(),
         "a measurement tool must answer every CoS request by default"
     );
+}
+
+#[test]
+fn cos_profile_is_explicit_and_cli_overrides_toml() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stamp.toml");
+    std::fs::write(&path, "cos_profile = 'rfc8972'\n").unwrap();
+    let mut args = vec!["test", "--config", path.to_str().unwrap()];
+    let conf = load_from_args(&args).unwrap();
+    assert!(!conf.cos);
+    assert_eq!(conf.cos_profile, CosProfile::Rfc8972);
+    assert_eq!(
+        conf.cos_admission_policy().unwrap().profile,
+        CosProfile::Rfc8972
+    );
+    args.extend(["--cos-profile", "draft"]);
+    let conf = load_from_args(&args).unwrap();
+    assert_eq!(
+        conf.cos_admission_policy().unwrap().profile,
+        CosProfile::Draft
+    );
+    assert!(load_from_args(&["test", "--cos-profile", "auto"]).is_err());
+    assert!(toml::from_str::<FileConfiguration>("cos_profile = 'auto'").is_err());
 }
 
 #[test]

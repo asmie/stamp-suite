@@ -1,7 +1,7 @@
 use super::cos_control_diagnostics_tests::verified;
 use super::diagnostics_tests::{reflect_configured, tlv};
 use super::*;
-use crate::cos_policy::{CosAdmissionPolicy, DscpSet, EcnSet};
+use crate::cos_policy::{CosAdmissionPolicy, CosProfile, DscpSet, EcnSet};
 use crate::tlv::{PacketAddressInfo, TlvConformanceReason as Reason};
 
 fn reflect(policy: CosAdmissionPolicy, auth: bool, ipv6: bool, peer_c: bool) -> Transmission {
@@ -159,6 +159,7 @@ fn dscp_route_retry_reselects_policy_and_sets_c_only_for_a_third_value() {
                     // Install the same immutable snapshot that semantic processing
                     // builds for alternate/SRv6 destinations.
                     tx.response.cos_reply_policy = Some(super::super::CosReplyPolicy::new(
+                        CosProfile::Draft,
                         46,
                         DscpSet::parse(primary).unwrap(),
                         DscpSet::parse(fallback).unwrap(),
@@ -340,6 +341,7 @@ fn ecn_only_backend_checks_restrictions_before_sending_and_after_route_changes()
             if alternate {
                 tx.response.return_path_action = ReturnPathAction::AlternateAddress(other);
                 tx.response.cos_reply_policy = Some(super::super::CosReplyPolicy::new(
+                    CosProfile::Draft,
                     46,
                     DscpSet::all(),
                     DscpSet::parse(restricted).unwrap(),
@@ -437,6 +439,7 @@ fn unenforceable_dscp_after_route_fallback_is_a_cos_policy_drop() {
     for ipv6 in [false, true] {
         let mut tx = reflect(policy("34"), false, ipv6, false);
         tx.response.cos_reply_policy = Some(super::super::CosReplyPolicy::new(
+            CosProfile::Draft,
             46,
             DscpSet::parse("34").unwrap(),
             DscpSet::parse("none").unwrap(),
@@ -466,5 +469,92 @@ fn unenforceable_dscp_after_route_fallback_is_a_cos_policy_drop() {
         );
         assert_eq!(reason, Err("cos_policy"));
         assert_eq!(attempts, 3);
+    }
+}
+
+#[test]
+fn rfc8972_rechecks_dscp1_on_reroute_and_signs_zero_reserved_bits_on_retry() {
+    for ipv6 in [false, true] {
+        let mut tx = reflect(
+            policy("none").with_profile(CosProfile::Rfc8972),
+            true,
+            ipv6,
+            true,
+        );
+        let alternate = if ipv6 { "[::2]:4000" } else { "127.0.0.2:4000" }
+            .parse()
+            .unwrap();
+        let source = tx.source;
+        tx.response.return_path_action = ReturnPathAction::AlternateAddress(alternate);
+        tx.response.cos_reply_policy = Some(super::super::CosReplyPolicy::new(
+            CosProfile::Rfc8972,
+            46,
+            DscpSet::none(),
+            DscpSet::all(),
+            2,
+            true,
+        ));
+        let counters = ReflectorCounters::new();
+        for _ in 0..3 {
+            let mut attempts = 0;
+            let sent = tx.send_next(&counters, &RateLimiter::new(0), |bytes, target, options| {
+                attempts += 1;
+                assert!(options.apply_tos);
+                match attempts {
+                    1 => {
+                        assert_eq!(target, alternate);
+                        assert_eq!(options.tos, 10 << 2);
+                        check_ecn(bytes, true, 1, 0, false, 0);
+                        Err(io::ErrorKind::NetworkUnreachable.into())
+                    }
+                    2 => {
+                        assert_eq!(target, source);
+                        assert_eq!(options.tos, 46 << 2);
+                        check_ecn(bytes, true, 0, 0, false, 0);
+                        Err(cos_apply_error(io::ErrorKind::Unsupported.into()))
+                    }
+                    3 => {
+                        assert_eq!(target, source);
+                        assert_eq!(options.tos, 10 << 2);
+                        check_ecn(bytes, true, 1, 0, false, 0);
+                        Ok(bytes.len())
+                    }
+                    _ => panic!("unexpected send attempt"),
+                }
+            });
+            assert!(sent.is_some());
+            assert_eq!(attempts, 3);
+        }
+        assert_eq!(counters.tlv_conformance_count(Reason::CosDscpFallback), 0);
+    }
+}
+
+#[test]
+fn rfc8972_never_substitutes_an_unknown_system_dscp() {
+    for (support, expected) in [
+        (MarkingSupport::EcnOnly, 0),
+        (MarkingSupport::TrafficClass, 2),
+    ] {
+        let mut tx = reflect(
+            policy("all").with_profile(CosProfile::Rfc8972),
+            true,
+            false,
+            false,
+        );
+        let mut attempts = 0;
+        let result = tx.try_send_next_with_mtu(
+            support,
+            &ReflectorCounters::new(),
+            &RateLimiter::new(0),
+            |_, _, _| Ok(1500),
+            |bytes, _, options| {
+                assert!(options.apply_tos);
+                check_ecn(bytes, true, attempts, 0, false, 0);
+                attempts += 1;
+                Err(cos_apply_error(io::ErrorKind::Unsupported.into()))
+            },
+        );
+        assert_eq!(result, Err("cos_policy"));
+        assert_eq!(attempts, expected);
     }
 }

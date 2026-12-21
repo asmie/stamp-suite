@@ -505,7 +505,14 @@ absent. The counters cover accepted distinct reply copies, including retained
 late replies and additional burst copies. Duplicates, wrong SSIDs, stale
 echoed timestamps and rejected replies are not counted.
 
-`requested_ecn` is the configured EC1 request. `configured_egress_ecn` is the
+`cos_profile` records the [CoS profile](usage.md#cos-profiles).
+`requested_ecn` is the configured probe marking and, in the default `draft`
+profile, the EC1 request. With `rfc8972`, the sender ignores both reserved
+bytes. The `echoed_ec1` and `rpe` histograms remain empty, and a usable CoS
+reply counts as `legacy_or_unconfirmed` for reverse comparisons. Forward
+measurements, raw reply IP observations and CE backoff remain active.
+
+`configured_egress_ecn` is the
 local baseline for comparison with the reflector's EC2. On Linux, macOS and
 FreeBSD the sender verifies the requested DSCP and ECN by reading the
 socket setting back. Windows accepts ECN per datagram, so the baseline
@@ -515,7 +522,7 @@ baseline the forward transition is unknown, even when EC2 is usable.
 Local traffic policies and network devices can still change the marking.
 
 Linux, macOS, FreeBSD and Windows senders request the reply's IP ECN for all
-four EC1 values. Reverse observations are independent. If the socket provides no
+four probe ECN values. Reverse observations are independent. If the socket provides no
 usable ECN metadata, the sender increments `unavailable_reply_ip_ecn` and
 leaves the Not-ECT counter unchanged. AIMD starts only for ECT(1) and ECT(0).
 These observation counters do not drive it.
@@ -542,7 +549,7 @@ protection, and it is recorded on its own, including when CoS is unavailable.
 `reverse_comparable` and `reverse_unknown` keep their meaning and equal
 `reverse.comparable` and `reverse.unknown` in the directional diagnostics
 below. The raw histograms are separate totals. Use the paired transitions to
-analyze changes. The underlying CoS profile is
+analyze changes. The default CoS profile is
 [draft-ietf-bpm-stamp-cos-ecn-00](https://www.ietf.org/archive/id/draft-ietf-bpm-stamp-cos-ecn-00.html),
 a work in progress.
 

@@ -92,7 +92,12 @@ impl ReflectorSettings {
         let cos_policy = conf
             .cos_admission_policy()
             .map_err(crate::StartupError::config)?;
-        if !cos_policy.is_permissive() {
+        if conf.cos_profile == crate::cos_policy::CosProfile::Rfc8972 {
+            #[cfg(windows)]
+            log::warn!("Windows cannot enforce RFC 8972 reply DSCP. Processed CoS requests will be suppressed.");
+            #[cfg(not(windows))]
+            log::info!("RFC 8972 CoS active. DSCP rules apply only to DSCP1. Refused requests copy ingress DSCP even outside the configured sets.");
+        } else if !cos_policy.is_permissive() {
             log::info!(
                 "CoS admission policy active (--allowed-dscp {}, --allowed-ecn {}, {} \
                  destination rule(s)): a refused DSCP1/EC1 is reported via RPD/RPE \
@@ -163,8 +168,7 @@ pub(super) struct ReceivedPacket<'a> {
     /// Destination endpoint, including the IPv6 zone of a link-local address.
     pub(super) local: SocketAddr,
     pub(super) ttl: u8,
-    pub(super) dscp: u8,
-    pub(super) ecn: u8,
+    pub(super) tos: Option<crate::tos::Tos>,
     /// Arrival interface when replies can be pinned to it (RFC 9503 §4.1.1).
     pub(super) ingress_ifindex: Option<u32>,
     #[cfg(all(
@@ -259,6 +263,13 @@ impl ReflectorCore {
             &ctx,
             policy,
         )
+        .filter(|(response, _, _)| {
+            // A missing ancillary record is not an observed DSCP 0. RFC 8972
+            // needs the actual ingress byte for reporting and DSCP fallback.
+            packet.tos.is_some()
+                || response.cos_request.is_none()
+                || settings.cos_policy.profile != crate::cos_policy::CosProfile::Rfc8972
+        })
         .map(|(response, session, signing_key)| {
             let tx = Transmission::new(
                 response,
@@ -268,7 +279,7 @@ impl ReflectorCore {
                 settings.use_auth,
                 settings.stateful_reflector,
                 signing_key,
-                packet.dscp,
+                ctx.received_dscp,
                 settings.srv6,
             )
             .with_pacing_limits(
@@ -334,8 +345,8 @@ impl<'a> ProcessingContext<'a> {
             validate_tlv_framing: settings.validate_tlv_framing,
             #[cfg(feature = "metrics")]
             metrics_enabled: settings.metrics_enabled,
-            received_dscp: packet.dscp,
-            received_ecn: packet.ecn,
+            received_dscp: packet.tos.unwrap_or_default().dscp(),
+            received_ecn: packet.tos.unwrap_or_default().ecn(),
             reflector_rx_count: None,
             reflector_tx_count: None,
             packet_addr_info: Some(PacketAddressInfo {
@@ -384,6 +395,50 @@ mod tests {
     use clap::Parser;
 
     #[test]
+    fn rfc8972_requires_ingress_metadata_only_for_processed_cos() {
+        let conf = Configuration::parse_from([
+            "test",
+            "--is-reflector",
+            "--cos-profile",
+            "rfc8972",
+            "--allowed-dscp",
+            "none",
+        ]);
+        let shared = create_shared_state(&conf).unwrap();
+        let settings = ReflectorSettings::from_config(&conf, &shared, false).unwrap();
+        let core = ReflectorCore::new(settings, &shared, 8);
+        let mut data = vec![0; 44];
+        data[13] = 1;
+        data.extend_from_slice(&[0x80, 4, 0, 4, 184, 0, 0, 0]);
+        let mut packet = ReceivedPacket {
+            data: &data,
+            src: "192.0.2.1:50000".parse().unwrap(),
+            dst_addr: conf.local_addr,
+            local: conf.local_socket_addr(),
+            ttl: 64,
+            tos: None,
+            ingress_ifindex: None,
+            #[cfg(all(
+                target_os = "linux",
+                any(feature = "ttl-nix", not(feature = "ttl-pnet"))
+            ))]
+            member: None,
+            src_mac: None,
+            captured_headers: None,
+            #[cfg(target_os = "linux")]
+            first_ext_kind: None,
+            rx_timestamp: None,
+            rx_method: TimestampMethod::SwLocal,
+        };
+        assert!(core.ingest(&packet).is_none());
+        packet.tos = Some(crate::tos::Tos(0));
+        assert!(core.ingest(&packet).is_some());
+        packet.tos = None;
+        packet.data = &data[..44];
+        assert!(core.ingest(&packet).is_some());
+    }
+
+    #[test]
     fn header_reflection_policy_is_per_source_and_header_kind() {
         let conf = Configuration::parse_from([
             "test",
@@ -421,8 +476,7 @@ mod tests {
                 dst_addr: conf.local_addr,
                 local: conf.local_socket_addr(),
                 ttl: 64,
-                dscp: 0,
-                ecn: 0,
+                tos: Some(crate::tos::Tos(0)),
                 ingress_ifindex: None,
                 #[cfg(all(
                     target_os = "linux",

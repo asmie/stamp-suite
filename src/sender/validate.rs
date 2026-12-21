@@ -206,28 +206,22 @@ pub(super) fn validate_reflected_tlvs(
                     }
                 }
             }
-            if track_congestion && raw.tlv_type == TlvType::ClassOfService {
-                // draft-ietf-bpm-stamp-cos-ecn-00 §3.4: EC2 = 0b11 signals
-                // forward-path (sender→reflector) congestion. Same
-                // U/M-flag-gated, integrity-checked path as every other
-                // reflected value consumed above.
-                if let Ok(cos) = ClassOfServiceTlv::from_raw(raw) {
-                    if cos.ecn2 == 0b11 {
-                        telemetry.forward_ce = true;
-                    }
-                }
-            }
-            // Measurement counters/timestamps require a verified HMAC when a
-            // key is configured; legacy control acknowledgements remain separate.
-            if hmac.permits_measurements() {
-                if single_cos && raw.tlv_type == TlvType::ClassOfService {
-                    if let Ok(value) = ClassOfServiceTlv::from_raw(raw) {
+            // Decode CoS once. Both profiles report ingress CE, even when
+            // duplicate instances prevent pairing the directional measurements.
+            if raw.tlv_type == TlvType::ClassOfService {
+                if let Ok(value) = ClassOfServiceTlv::from_raw(raw) {
+                    telemetry.forward_ce |= track_congestion && value.ecn2 == 0b11;
+                    if single_cos && hmac.permits_measurements() {
                         telemetry.cos = Some(super::telemetry::CosObservation {
                             value,
                             conformant_reflected: raw.flags.conformant_reflected,
                         });
                     }
                 }
+            }
+            // Measurement counters/timestamps require a verified HMAC when a
+            // key is configured; legacy control acknowledgements remain separate.
+            if hmac.permits_measurements() {
                 if raw.tlv_type == TlvType::DirectMeasurement {
                     match DirectMeasurementTlv::from_raw(raw) {
                         Ok(value) => {

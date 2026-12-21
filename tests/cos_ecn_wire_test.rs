@@ -209,6 +209,52 @@ fn reflector_cos_bytes_and_wire_markings_follow_ingress_and_admission_policy() {
     }
 }
 
+#[test]
+fn rfc8972_cos_ignores_reserved_bits_and_copies_ingress_dscp_on_refusal() {
+    for (ip, prefix) in [("127.0.0.1", "127.0.0.1/32"), ("::1", "::1/128")] {
+        let ipv6 = ip == "::1";
+        for mode in Mode::ALL {
+            let _case = Case::new(format!("{ip} {mode:?}"));
+            let mut command = Reflector::command(ip);
+            command.args([
+                "--hwtstamp",
+                "off",
+                "--cos-profile",
+                "rfc8972",
+                "--allowed-dscp",
+                "none",
+                "--allowed-dscp-for",
+                &format!("{prefix}=46"),
+                "--reflected-control-max-count",
+                "3",
+            ]);
+            command.args(mode.key_args());
+            if mode.keyed() {
+                command.arg("--verify-tlv-hmac");
+            }
+            let reflector = Reflector::spawn(command).unwrap();
+            let peer = UdpSocket::bind((ip, 0)).unwrap();
+            peer.connect(reflector.address).unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            socket_option(&peer, ipv6, true, 1);
+            // Ingress DSCP=51, ECN=CE. Only DSCP1=46 is authorized.
+            socket_option(&peer, ipv6, false, (51 << 2) | 3);
+            for (seq, dscp1, rp, reply_dscp) in [(100, 46, 0, 46), (101, 34, 1, 51)] {
+                // All ingress feedback and reserved bits are deliberately dirty.
+                peer.send(&request(mode, seq, Some([(dscp1 << 2) | 3, 255, 255, 255])))
+                    .unwrap();
+                for _ in 0..3 {
+                    let (bytes, tos) = receive(&peer);
+                    let echoed = mode.sender_sequence();
+                    assert_eq!(&bytes[echoed..echoed + 4], &seq.to_be_bytes());
+                    verify_cos_reply(&bytes, mode, [(dscp1 << 2) | 3, 0x3c | rp, 0, 0], false);
+                    assert_eq!(tos, reply_dscp << 2);
+                }
+            }
+        }
+    }
+}
+
 /// RFC 8972 §4.4 requires the CoS TLV in the reflected packet; an empty
 /// policy has no permitted value, so the reply uses the Default PHB with
 /// RPD=01 and C, and a refused EC1 gives Not-ECT with RPE=10

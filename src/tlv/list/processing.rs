@@ -91,6 +91,22 @@ impl TlvList {
         policy_rejected: bool,
         reply_ecn_applied: bool,
     ) {
+        self.update_cos_tlvs_with_rpe(
+            received_dscp,
+            received_ecn,
+            policy_rejected,
+            if reply_ecn_applied { 0b11 } else { 0b10 },
+        );
+    }
+
+    /// RPE=0 selects RFC 8972, which reserves both trailing bytes.
+    pub(crate) fn update_cos_tlvs_with_rpe(
+        &mut self,
+        received_dscp: u8,
+        received_ecn: u8,
+        policy_rejected: bool,
+        rpe: u8,
+    ) {
         self.for_each_matching_tlv(
             |tlv| tlv.tlv_type == TlvType::ClassOfService && tlv.value.len() == COS_TLV_VALUE_SIZE,
             |tlv| {
@@ -99,7 +115,7 @@ impl TlvList {
                     received_dscp,
                     received_ecn,
                     policy_rejected,
-                    reply_ecn_applied,
+                    rpe,
                 );
             },
         );
@@ -116,7 +132,7 @@ impl TlvList {
     /// Updates CoS TLV value bytes in-place.
     ///
     /// Modifies DSCP2/EC2/RPD/RPE without allocating a new value buffer,
-    /// preserving the sender's DSCP1/EC1 bits. Assumes value is exactly
+    /// preserving DSCP1 and any draft EC1. Assumes value is exactly
     /// `COS_TLV_VALUE_SIZE` (4) bytes.
     #[inline]
     fn update_cos_value_in_place(
@@ -124,7 +140,7 @@ impl TlvList {
         received_dscp: u8,
         received_ecn: u8,
         policy_rejected: bool,
-        reply_ecn_applied: bool,
+        rpe: u8,
     ) {
         // Byte 0: keep DSCP1 (bits 7:2), write DSCP2's upper 2 bits.
         value[0] = (value[0] & 0xFC) | ((received_dscp >> 4) & 0x03);
@@ -136,8 +152,11 @@ impl TlvList {
         // Byte 2: keep EC1 (bits 7:6), write RPE, zero Reserved (bits 3:0).
         // Byte 3 is Reserved; reserved bits MUST be zeroed on transmission
         // (RFC 8972 §4.4, draft-ietf-bpm-stamp-cos-ecn-00 §3.1).
-        let rpe = if reply_ecn_applied { 0b11 } else { 0b10 };
-        value[2] = (value[2] & 0xC0) | (rpe << 4);
+        value[2] = if rpe == 0 {
+            0
+        } else {
+            (value[2] & 0xC0) | (rpe << 4)
+        };
         value[3] = 0;
     }
 

@@ -744,8 +744,7 @@ fn checked_udp(mut bytes: &[u8], mut version: u8) -> Option<Captured<'_>> {
                 src: SocketAddr::new(src, udp.get_source()),
                 dst_addr: dst,
                 ttl,
-                dscp: crate::tos::Tos(tos).dscp(),
-                ecn: crate::tos::Tos(tos).ecn(),
+                tos: crate::tos::Tos(tos),
                 captured,
                 src_mac: None,
             };
@@ -804,8 +803,7 @@ struct PacketMeta {
     src: SocketAddr,
     dst_addr: IpAddr,
     ttl: u8,
-    dscp: u8,
-    ecn: u8,
+    tos: crate::tos::Tos,
     /// Raw IP-layer bytes for draft-ietf-ippm-stamp-ext-hdr TLV reflection
     /// (Types 13/14). Captured at the datalink layer; always available
     /// when using this backend.
@@ -833,8 +831,7 @@ fn handle_stamp_packet(
             config.interface_index,
         ),
         ttl: pkt.ttl,
-        dscp: pkt.dscp,
-        ecn: pkt.ecn,
+        tos: Some(pkt.tos),
         // Capture runs on one interface; only Linux can pin replies to it.
         ingress_ifindex: (cfg!(target_os = "linux") && config.interface_index != 0)
             .then_some(config.interface_index),

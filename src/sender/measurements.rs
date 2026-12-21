@@ -308,8 +308,15 @@ impl Measurements {
         }
     }
 
-    pub(super) fn enable_ecn(&mut self, requested: u8, configured: Option<u8>) {
-        self.summary.ecn = Some(super::ecn::EcnSummary::new(requested, configured));
+    pub(super) fn enable_ecn(
+        &mut self,
+        conf: &crate::configuration::Configuration,
+        configured: Option<u8>,
+    ) {
+        self.summary.ecn = Some(super::ecn::EcnSummary {
+            cos_profile: conf.cos_profile,
+            ..super::ecn::EcnSummary::new(conf.ecn, configured)
+        });
     }
 
     /// Winsock accepts ECN per datagram. The first complete marked send

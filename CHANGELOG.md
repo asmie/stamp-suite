@@ -25,6 +25,11 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Added
 
+- Select [RFC 8972 CoS](doc/usage.md#cos-profiles) with `--cos-profile rfc8972`.
+  Both endpoints reserve all 16 trailing bits. The reflector checks only
+  DSCP1 and always copies ingress DSCP on refusal, even outside the list.
+  The default `draft` profile keeps the existing CoS/ECN behavior.
+
 - Windows reflectors now mark reply ECN when the destination permits
   unrestricted DSCP. CE requests use Not-ECT. Restricted DSCP policies
   continue to suppress CoS replies.

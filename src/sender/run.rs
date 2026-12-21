@@ -313,7 +313,7 @@ impl SenderRun {
         let sess = Session::new(0);
         let mut measurements = Measurements::new();
         if conf.cos {
-            measurements.enable_ecn(conf.ecn, transport.configured_egress_ecn);
+            measurements.enable_ecn(conf, transport.configured_egress_ecn);
         }
         if conf.reflected_control_no_ext_hdr {
             measurements.enable_ipv6_ext_control();

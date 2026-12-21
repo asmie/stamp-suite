@@ -475,6 +475,17 @@ cargo test --locked --all-features --test sender_measurement_test --test tlv_ext
 
 ## CoS/ECN wire review
 
+The [RFC 8972 profile](rfc8972.md#cos-format-profiles) adds six sender
+cases to the earlier draft tests below. An independent peer sends EC1 and
+RPE=11 in the RFC reserved bits. The sender ignores both and still acts on
+forward CE. The reflector test
+`tests/cos_ecn_wire_test.rs::rfc8972_cos_ignores_reserved_bits_and_copies_ingress_dscp_on_refusal`
+checks 36 replies across two address families, three key modes, admission
+and refusal, and three copies per request. These checks cover the original
+reserved field and fallback rules in RFC8972-4.4-5 and RFC8972-4.4-10.
+
+### Earlier draft review
+
 Commit `06c4848` adds Linux packet and marking evidence for the
 draft-02 profile. BPM -00 later replaced draft-02 with the same wire layout; see
 [successor changes](draft-stamp-cos-ecn.md#bpm-00-successor-changes).

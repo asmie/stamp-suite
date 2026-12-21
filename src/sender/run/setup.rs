@@ -151,7 +151,7 @@ pub(super) async fn open_socket(
             log::warn!("Windows uses system DSCP policy for probes. DSCP1 still requests the reply marking");
         }
         if conf.cos && conf.ecn == 3 {
-            log::warn!("Winsock cannot originate CE. Probes use system ECN policy and EC1 still requests CE");
+            log::warn!("Winsock cannot originate CE. Probes use system ECN policy");
         }
         // Per-message ECN is confirmed only after the first complete send.
         None
@@ -325,9 +325,15 @@ pub(super) fn static_tlvs(
     let mut extra_tlvs: Vec<RawTlv> = Vec::new();
 
     if conf.cos {
-        extra_tlvs.push(ClassOfServiceTlv::new(conf.dscp, conf.ecn).to_raw());
+        // The socket marking remains independent of the RFC's reserved bits.
+        let ec1 = match conf.cos_profile {
+            crate::cos_policy::CosProfile::Draft => conf.ecn,
+            crate::cos_policy::CosProfile::Rfc8972 => 0,
+        };
+        extra_tlvs.push(ClassOfServiceTlv::new(conf.dscp, ec1).to_raw());
         log::info!(
-            "Class of Service TLV enabled (DSCP={}, ECN={})",
+            "Class of Service TLV enabled ({:?}, DSCP={}, probe ECN={})",
+            conf.cos_profile,
             conf.dscp,
             conf.ecn
         );

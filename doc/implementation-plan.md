@@ -243,8 +243,13 @@ and BER. Run hardware checks as soon as the relevant code is ready.
 
     **24d implemented.** The Windows reflector marks reply ECN independently
     of DSCP. It suppresses CoS replies when it cannot enforce the destination
-    DSCP policy. Windows DSCP marking, native in-path CE evidence and
-    separate RFC/draft configuration remain open.
+    DSCP policy.
+
+    **24e implemented.** [CoS profiles](usage.md#cos-profiles) separate
+    the default BPM -00 rules from RFC 8972 reserved bits and DSCP fallback.
+    Tests cover both IP families, signatures, bursts, routing retries, missing
+    metadata and marking failures. Windows DSCP marking and native in-path
+    CE evidence remain open.
 
 25. **Verify Classic ECN behavior.** Map congestion requirements to the
     [sender controller](../src/sender/congestion.rs). Test feedback windows,

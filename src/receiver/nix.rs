@@ -620,12 +620,6 @@ pub async fn run_receiver_with_socket(
                         }
                     };
 
-                    // Extract TOS (DSCP/ECN) from control messages
-                    let (received_dscp, received_ecn) = metadata
-                        .tos
-                        .map(|tos| (crate::tos::Tos(tos).dscp(), crate::tos::Tos(tos).ecn()))
-                        .unwrap_or((0, 0));
-
                     // Extract actual destination address from packet info (for Location TLV).
                     // Falls back to configured bind address if pktinfo is unavailable.
                     let pktinfo = metadata.destination;
@@ -714,8 +708,7 @@ pub async fn run_receiver_with_socket(
                         dst_addr,
                         local: packet_local_addr,
                         ttl,
-                        dscp: received_dscp,
-                        ecn: received_ecn,
+                        tos: metadata.tos.map(crate::tos::Tos),
                         ingress_ifindex,
                         #[cfg(target_os = "linux")]
                         member,

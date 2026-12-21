@@ -1,6 +1,6 @@
 //! Destination policy retained across reply routing and marking retries.
 use crate::{
-    cos_policy::{DscpSelection, DscpSet},
+    cos_policy::{CosProfile, DscpSelection, DscpSet},
     tlv::{TlvFlags, TlvSpan, TlvType, COS_TLV_VALUE_SIZE},
 };
 
@@ -14,6 +14,7 @@ pub(super) enum MarkingSupport {
 /// Immutable CoS policy snapshot for this request's two possible destinations.
 #[derive(Debug)]
 pub struct CosReplyPolicy {
+    profile: CosProfile,
     requested: u8,
     ecn: u8,
     ecn_permitted: bool,
@@ -23,6 +24,7 @@ pub struct CosReplyPolicy {
 
 impl CosReplyPolicy {
     pub(super) fn new(
+        profile: CosProfile,
         requested: u8,
         primary: DscpSet,
         source: DscpSet,
@@ -30,6 +32,7 @@ impl CosReplyPolicy {
         ecn_permitted: bool,
     ) -> Self {
         Self {
+            profile,
             requested,
             ecn,
             ecn_permitted,
@@ -38,7 +41,12 @@ impl CosReplyPolicy {
         }
     }
 
-    pub(super) fn allowed(&self, to_source: bool) -> DscpSet {
+    /// RFC 8972 requires a known reply DSCP even with no admission restrictions.
+    pub(super) fn allows_system_dscp(&self, to_source: bool) -> bool {
+        self.profile == CosProfile::Draft && self.allowed(to_source) == DscpSet::all()
+    }
+
+    fn allowed(&self, to_source: bool) -> DscpSet {
         if to_source {
             self.source
         } else {
@@ -63,6 +71,16 @@ impl CosReplyPolicy {
             };
         }
         let allowed = self.allowed(to_source);
+        if self.profile == CosProfile::Rfc8972 {
+            // RFC 8972 §4.4 checks only DSCP1. RP=1 authorizes an exact
+            // copy of the ingress DSCP, including after a marking failure.
+            let rejected = marking_failed || !allowed.contains(self.requested);
+            return DscpSelection {
+                value: if rejected { received } else { self.requested },
+                rejected,
+                third_value: false,
+            };
+        }
         // Prefer the received marking on a capability retry only if admitted.
         // Otherwise retain an admitted DSCP1, or the policy's third value.
         let requested = if marking_failed && allowed.contains(received) {
@@ -79,6 +97,9 @@ impl CosReplyPolicy {
         marking_failed: bool,
         unavailable: bool,
     ) -> (u8, u8) {
+        if self.profile == CosProfile::Rfc8972 {
+            return (0, 0); // Not-ECT, no EC1 or RPE field.
+        }
         // Winsock rejects an application-sent CE. Select Not-ECT before
         // timestamping and signing, without a failed send on each copy.
         let cannot_originate = support == MarkingSupport::EcnOnly && self.ecn == 3;
@@ -131,7 +152,14 @@ mod tests {
             data.extend([0, 4, 0, 4, 184, 0xac, 0xb0, 0]);
             data.extend([0, 4, 0, 4, 184, 0xac, 0xb0, 0]);
             let original = data.clone();
-            let policy = CosReplyPolicy::new(46, DscpSet::all(), DscpSet::all(), 2, true);
+            let policy = CosReplyPolicy::new(
+                CosProfile::Draft,
+                46,
+                DscpSet::all(),
+                DscpSet::all(),
+                2,
+                true,
+            );
             let third = DscpSet::parse("34").unwrap().select(Some(46), 10);
             policy.apply(&mut data, 0, third, 2);
             assert_eq!(&data[..8], &original[..8], "opaque TLV changed");

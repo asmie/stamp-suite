@@ -996,32 +996,29 @@ fn apply_semantic_tlv_processing(
         .alternate_destination()
         .map(|addr| addr.ip())
         .or(source);
-    let mut cos_reply_policy = None;
-    let mut cos_request = None;
-    let mut rejected = false;
-    let mut ecn_permitted = true;
-    let mut third_value = false;
-    if let Some((dscp1, ec1)) = requested_cos {
-        let allowed = ctx.cos_policy.dscp_for(destination);
-        // An empty set still answers, on the Default PHB with RPD=01 and C
-        // (RFC 8972 §4.4, draft-ietf-bpm-stamp-cos-ecn-00 §3.2).
-        let selection = allowed.select(Some(dscp1), ctx.received_dscp);
-        ecn_permitted = ctx.cos_policy.permits_ecn(ec1);
-        cos_reply_policy = Some(CosReplyPolicy::new(
+    let profile = ctx.cos_policy.profile;
+    let cos_reply_policy = requested_cos.map(|(dscp1, ec1)| {
+        CosReplyPolicy::new(
+            profile,
             dscp1,
-            allowed,
+            ctx.cos_policy.dscp_for(destination),
             ctx.cos_policy.dscp_for(source),
             ec1,
-            ecn_permitted,
-        ));
-        rejected = selection.rejected;
-        third_value = selection.third_value;
-        cos_request = Some((selection.value, if ecn_permitted { ec1 } else { 0 }));
-    }
-    tlvs.update_cos_tlvs(ctx.received_dscp, ctx.received_ecn, rejected, ecn_permitted);
-    if third_value {
-        tlvs.mark_cos_dscp_fallback();
-    }
+            ctx.cos_policy.permits_ecn(ec1),
+        )
+    });
+    let cos_request = cos_reply_policy.as_ref().map(|policy| {
+        // Prepare the nominal reply once. The send path uses the same
+        // selection rules for actual backend capability and routing retries.
+        let support = cos::MarkingSupport::TrafficClass;
+        let selection = policy.select(support, false, ctx.received_dscp, false);
+        let (ecn, rpe) = policy.ecn(support, false, false);
+        tlvs.update_cos_tlvs_with_rpe(ctx.received_dscp, ctx.received_ecn, selection.rejected, rpe);
+        if selection.third_value {
+            tlvs.mark_cos_dscp_fallback();
+        }
+        (selection.value, ecn)
+    });
 
     // Process Reflected Fixed / IPv6 Extension Header TLVs
     // (draft-ietf-ippm-stamp-ext-hdr-26 §§4.2, 6.2). If the backend captured

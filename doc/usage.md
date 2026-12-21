@@ -653,17 +653,28 @@ follows §4. Against a reflector without Access Report support, the sender
 therefore retransmits until the retry budget runs out. Such replies can
 still give valid RTT and loss measurements from the base packet.
 
-**CoS profile.** The CoS support follows draft-ietf-bpm-stamp-cos-ecn-00: the
-EC1/RPE extension with ECN capability reporting, and DSCP fallback to an
-admitted value. The
-[successor review](conformance/draft-stamp-cos-ecn.md#bpm-00-successor-changes)
-lists how this differs from RFC 8972 and from the earlier IPPM -02 draft. EC1
-and RPE take four bits of the sixteen-bit Reserved field defined in RFC 8972;
-the remaining twelve are sent as zero. RFC 8972 requires all sixteen to be
-zero, so that rule is scored Partial in the
-[conformance matrix](conformance/rfc8972.md#cos-format-profiles). The draft
-expects legacy peers to ignore the added bits. Check that the peer supports
-them, and look at the RPE it reports, before you interpret reverse ECN.
+### CoS profiles
+
+Set `--cos-profile` on both endpoints. The wire format has no version tag.
+The sender needs `--cos` to include Type 4. The reflector handles it according
+to its TLV mode. TOML accepts `cos_profile = "draft"` or `cos_profile = "rfc8972"`.
+
+| Profile | Sender | Reflector |
+|---|---|---|
+| `draft` (default) | Requests DSCP1 and EC1. Uses RPE for reverse ECN comparisons. | Applies the [BPM -00](conformance/draft-stamp-cos-ecn.md#bpm-00-successor-changes) admission rules to requested and fallback markings. |
+| `rfc8972` | Requests DSCP1. The probe IP header still uses `--ecn`. | Reports ingress DSCP and ECN, sets reply ECN to Not-ECT and ignores `--allowed-ecn`. Both peers zero all 16 reserved bits and ignore them on receipt. |
+
+**Check your DSCP policy before selecting `rfc8972`.** Under
+[RFC 8972 §4.4](https://www.rfc-editor.org/rfc/rfc8972.html#section-4.4),
+`--allowed-dscp` and `--allowed-dscp-for` govern DSCP1 only. A refusal sets
+RP=1 and copies the received DSCP, **even outside the configured set**.
+For example, with `--allowed-dscp none` an incoming DSCP of 46 produces a
+reply with DSCP 46. Keep `draft` if your network restricts fallback DSCP.
+
+The RFC reflector suppresses processed CoS replies if the ingress traffic
+class is missing or it cannot apply either the requested or fallback DSCP.
+Windows currently lacks DSCP marking, so use a DSCP-capable reflector for
+this profile. Unrelated requests and opaque echoes keep their usual handling.
 
 **ECN response.** `--cos` with `--ecn 1` or `--ecn 2` turns on AIMD pacing. A
 CE-marked reply multiplies the send interval by `--ecn-backoff-factor`, up to
@@ -692,9 +703,8 @@ uses IPv4 marking and receive options for IPv4-mapped IPv6 destinations.
 
 On Windows, `--cos` uses [Winsock ECN](https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn)
 to mark each probe with Not-ECT, ECT(1) or ECT(0). Winsock prohibits sending
-CE, so `--ecn 3` leaves probe ECN to the system and still requests CE in
-the reply. Windows policy controls probe DSCP. The CoS TLV always carries
-the requested DSCP1 and EC1 values.
+CE, so `--ecn 3` leaves probe ECN to the system. The draft profile still
+requests CE in the reply. Windows policy controls probe DSCP.
 
 If the provider explicitly rejects the marking option before any successful
 send, the sender logs a warning and retries with system ECN policy for the
@@ -723,16 +733,16 @@ reverse comparison is unknown.
 bleaching, ECT-to-CE marking and other remarking apart, and explain unknown
 comparisons without blaming a particular hop.
 
-Before measuring ECN, check that both peers implement the extended CoS TLV,
-and capture a short exchange for each address family and codepoint. On the
-wire, confirm DSCP, ECN and RPE:
+For reverse ECN comparisons, select `draft` and check that both peers
+implement the extended CoS TLV. Capture a short exchange for each address
+family and codepoint. Check DSCP, ECN and the RPE bits on the wire.
 
 - RPE=11: EC1 was applied.
 - RPE=10: the Not-ECT fallback was used.
 - RPE=01: neither EC1 nor Not-ECT could be applied.
 - RPE=00: possibly a legacy peer.
 
-Windows reflectors leave DSCP to the system and report RPD=01. With
+In draft mode Windows reflectors leave DSCP to the system and report RPD=01. With
 unrestricted DSCP, they mark each reply with the permitted EC1 value.
 A CE request or a value refused by `--allowed-ecn` gets Not-ECT and
 RPE=10. If Winsock cannot apply even Not-ECT, the reflector uses the
@@ -1212,6 +1222,9 @@ control which requested DSCP and ECN values the reflector may apply to its
 replies. By default all values are allowed. The longest matching destination
 prefix replaces the global DSCP policy. The socket must still support the
 value.
+
+The following fallback rules apply to the default `draft` profile. See
+[CoS profiles](#cos-profiles) for RFC 8972.
 
 If the requested DSCP1 is refused, the reflector falls back to the received
 DSCP2, but only when that value is permitted, and reports RPD=0b01. If both
@@ -1750,12 +1763,13 @@ Prometheus counts each successful reply copy at transmission. Drop reasons
 are `rate_limited`, `queue_full`, `processing_rejected`, `session_expired`,
 `suppressed`, `cos_policy`, `mtu_exceeded`, `send_failed`, `cancelled` and
 `fragmented`. `fragmented` is a request the pnet backend received as IP
-fragments, which it does not reassemble. `cos_policy` is a reply whose
-restricted DSCP policy cannot be enforced at send time, `mtu_exceeded` one
-whose mandatory fields do not fit the route MTU, and `send_failed` a socket
-error. `processing_rejected` covers parsing, authentication, admission and
-replay policy, and nix datagrams that arrive without TTL metadata; HMAC
-failures also have their own counter. These totals use the same events as the
+fragments, which it does not reassemble. `cos_policy` counts replies whose
+DSCP requirements cannot be enforced at send time, including in RFC 8972
+mode. `mtu_exceeded` means mandatory fields do not fit the route MTU and
+`send_failed` indicates a socket error. `processing_rejected` covers parsing,
+authentication, admission and replay policy, missing TTL metadata and
+processed RFC 8972 CoS requests without ingress traffic class metadata.
+HMAC failures also have their own counter. These totals use the same events as the
 shutdown summary.
 
 `stamp_reflector_ber_conformance_total{reason="..."}` counts datagrams that

@@ -579,13 +579,23 @@ fn sender_cos_marks_probes_and_observes_reverse_ecn_on_the_wire() {
 fn sender_cos_fields_and_automatic_ect_response_reach_the_wire() {
     for ip in ["127.0.0.1", "::1"] {
         for mode in Mode::ALL {
-            for (include_cos, ecn) in [(false, 0u8), (true, 0), (true, 1), (true, 2), (true, 3)] {
+            for (include_cos, ecn, rfc) in [
+                (false, 0u8, false),
+                (true, 0, false),
+                (true, 1, false),
+                (true, 2, false),
+                (true, 3, false),
+                (true, 2, true),
+            ] {
                 let peer = UdpSocket::bind((ip, 0)).unwrap();
                 peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 let ecn_text = ecn.to_string();
                 let mut extra = vec!["--dscp", "46", "--ecn", &ecn_text];
                 if include_cos {
                     extra.push("--cos");
+                }
+                if rfc {
+                    extra.extend(["--cos-profile", "rfc8972"]);
                 }
                 if mode == Mode::Keyed {
                     extra.extend(["--hmac-key", "ABABABABABABABABABABABABABABABAB"]);
@@ -609,7 +619,8 @@ fn sender_cos_fields_and_automatic_ect_response_reach_the_wire() {
                         assert!(!found, "one originated CoS TLV");
                         found = true;
                         assert_eq!(&request[pos..pos + 4], &[0x80, 4, 0, 4]);
-                        assert_eq!(&request[pos + 4..pos + 4 + size], &[184, 0, ecn << 6, 0]);
+                        let ec1 = if rfc { 0 } else { ecn };
+                        assert_eq!(&request[pos + 4..pos + 4 + size], &[184, 0, ec1 << 6, 0]);
                     }
                     if request[pos + 1] == 8 {
                         assert_eq!(pos + 20, request.len());
@@ -649,6 +660,22 @@ fn sender_cos_fields_and_automatic_ect_response_reach_the_wire() {
                         assert_eq!(report["configured_egress_ecn"], ecn);
                         assert_eq!(report["forward"]["transitions"][usize::from(ecn)][3], 1);
                     }
+                }
+                if rfc {
+                    // A draft peer set EC1 and RPE=11. Ignore those bits
+                    // while retaining forward CE and the probe IP marking.
+                    let report = &stats["measurements"]["ecn"];
+                    assert_eq!(report["cos_profile"], "rfc8972");
+                    assert_eq!(report["received_ec2"][3], 1);
+                    assert_eq!(report["echoed_ec1"], serde_json::json!([0, 0, 0, 0]));
+                    assert_eq!(report["rpe"], serde_json::json!([0, 0, 0, 0]));
+                    assert_eq!(report["reverse_comparable"], 0);
+                    assert_eq!(
+                        report["reverse"]["unknown_reasons"]["legacy_or_unconfirmed"],
+                        1
+                    );
+                    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+                    assert_eq!(report["configured_egress_ecn"], 2);
                 }
                 let active = include_cos && matches!(ecn, 1 | 2);
                 assert_eq!(stats["congestion"].is_object(), active);

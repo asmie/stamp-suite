@@ -315,7 +315,7 @@ impl Transmission {
     }
 
     /// Sends the next copy, or returns the drop reason label: `session_expired`,
-    /// `suppressed`, `rate_limited`, `cos_policy` (a restricted DSCP set that
+    /// `suppressed`, `rate_limited`, `cos_policy` (a DSCP requirement that
     /// the backend cannot enforce), `mtu_exceeded` (the mandatory fields do not fit the route MTU)
     /// or `send_failed`.
     fn try_send_next_with_mtu(
@@ -389,14 +389,10 @@ impl Transmission {
                 let fallback = attempt.marking != Marking::Requested;
                 let ecn_only = support == MarkingSupport::EcnOnly;
                 // The OS-selected DSCP cannot be assumed to satisfy a
-                // restricted destination set even when ECN is available.
-                if (ecn_only || !attempt.options.apply_tos)
-                    && policy.allowed(to_source) != crate::cos_policy::DscpSet::all()
+                // restricted set or the RFC 8972 ingress-copy rule.
+                if (ecn_only || !attempt.options.apply_tos) && !policy.allows_system_dscp(to_source)
                 {
-                    log::debug!(
-                        "Cannot enforce restricted DSCP policy for {}",
-                        attempt.target
-                    );
+                    log::debug!("Cannot enforce DSCP policy for {}", attempt.target);
                     break "cos_policy";
                 }
                 let selection = policy.select(support, to_source, self.received_dscp, fallback);
