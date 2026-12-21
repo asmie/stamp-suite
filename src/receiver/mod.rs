@@ -402,6 +402,7 @@ impl HeaderCapture {
             fragments = if raw { "drop" } else { "kernel_reassembly" },
             fixed_policy = echo && !conf.reflect_fixed_header_from.is_empty(),
             extension_policy = Self::extension_policy(conf),
+            reply_extension_policy = !conf.reply_ext_hdr_to.is_empty(),
             "header_capture"
         );
     }
@@ -1114,10 +1115,10 @@ fn apply_semantic_tlv_processing(
                 return None;
             }
 
-            // draft-ietf-ippm-stamp-ext-hdr-26 §5.1: reply header attachment is
-            // unsupported, so set C on every control sub-TLV. Duplicates also
-            // violate cardinality. Type-13 reflection is handled independently.
-            let one_way_ext_headers = ipv6_ext_hdr_control_count == 1;
+            // Start with the §5.1 cannot-add response. Only a live send with
+            // matching local headers can clear C before signing. Duplicates
+            // keep C on every child. Type 13 is independent.
+            let single_ext_control = ipv6_ext_hdr_control_count == 1;
             if ipv6_ext_hdr_control_count >= 1 {
                 generated_reply_controls = true;
                 tlv_conformance.merge(tlvs.set_ipv6_ext_hdr_control_c_with_diagnostics());
@@ -1214,7 +1215,7 @@ fn apply_semantic_tlv_processing(
                     interval_ns: req
                         .interval_nanoseconds
                         .max(ctx.reflected_control_min_interval_ns),
-                    suppress_reply_ext_headers: one_way_ext_headers,
+                    suppress_reply_ext_headers: single_ext_control,
                 })
             }
         }

@@ -127,7 +127,13 @@ fn bind_sender_with<T>(
 #[derive(Default)]
 pub(crate) struct ControlBuffer {
     /// `usize` elements keep every header `cmsghdr`-aligned.
-    pub(crate) words: [usize; 16],
+    /// SO_MARK, TCLASS, IPV6_PKTINFO, HOPOPTS and DSTOPTS need
+    /// 136 bytes on 64-bit Linux and 104 bytes on 32-bit Linux.
+    pub(crate) words: [usize; if cfg!(target_pointer_width = "64") {
+        17
+    } else {
+        26
+    }],
     /// Bytes in use.
     pub(crate) used: usize,
 }

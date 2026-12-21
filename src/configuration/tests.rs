@@ -3841,3 +3841,63 @@ fn lag_members_uses_cli_precedence_over_toml() {
         );
     }
 }
+
+#[test]
+fn reverse_header_policy_is_opt_in_and_requires_native_ipv6_on_linux_reflectors() {
+    let option = "--reply-ext-hdr-to";
+    assert!(load_from_args(&["test", "--is-reflector"])
+        .unwrap()
+        .reply_ext_hdr_to
+        .is_empty());
+    assert!(load_from_args(&["test", option, "::1"]).is_err());
+    assert!(load_from_args(&[
+        "test",
+        "--is-reflector",
+        "--tlv-mode",
+        "ignore",
+        option,
+        "::1"
+    ])
+    .is_err());
+    for ip in ["::", "ff02::1", "::ffff:192.0.2.1", "192.0.2.1"] {
+        assert!(
+            load_from_args(&["test", "--is-reflector", option, ip]).is_err(),
+            "{ip}"
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("policy.toml");
+    std::fs::write(
+        &path,
+        "is_reflector = true\nreply_ext_hdr_to = ['2001:db8::1']\n",
+    )
+    .unwrap();
+    let path = path.to_str().unwrap();
+    let file = load_from_args(&["test", "--config", path]);
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            file.unwrap().reply_ext_hdr_to,
+            ["2001:db8::1".parse::<std::net::Ipv6Addr>().unwrap()]
+        );
+        let cli = load_from_args(&[
+            "test",
+            "--config",
+            path,
+            option,
+            "::1",
+            option,
+            "2001:db8::2",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.reply_ext_hdr_to,
+            [
+                std::net::Ipv6Addr::LOCALHOST,
+                "2001:db8::2".parse().unwrap()
+            ]
+        );
+        assert!(cli.reflect_ipv6_ext_header_from.is_empty());
+    } else {
+        assert!(file.unwrap_err().to_string().contains("requires Linux"));
+    }
+}

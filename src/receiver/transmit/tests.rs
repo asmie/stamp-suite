@@ -397,6 +397,8 @@ fn socket_owner_keeps_interleaved_metadata_and_pmtu_policy_isolated() {
                 mpls: None,
                 #[cfg(target_os = "linux")]
                 lag_mark: None,
+                #[cfg(target_os = "linux")]
+                reply_headers: None,
                 srh: None,
                 dont_fragment: controlled,
             };
@@ -1120,6 +1122,8 @@ fn attempt_route_fallbacks_are_ordered_and_finite() {
                 mpls: None,
                 #[cfg(target_os = "linux")]
                 lag_mark: None,
+                #[cfg(target_os = "linux")]
+                reply_headers: None,
                 srh: Some(Arc::from([0u8; 24])),
                 dont_fragment: true,
             },

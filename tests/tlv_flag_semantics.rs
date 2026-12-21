@@ -725,7 +725,7 @@ fn echoed_reflected_control_value(response_data: &[u8]) -> Vec<u8> {
 fn reflected_control_single_ext_hdr_control_sets_c_on_subtlv() {
     // draft-ietf-ippm-stamp-ext-hdr-26 §5.1 rule 4: a single IPv6 Extension
     // Header Control sub-TLV asks the reflector to ADD matching IPv6 extension
-    // headers to its OWN reply. Neither backend can, so the C flag MUST be set
+    // headers to its reply. Without explicit permission, assembly must set C
     // in the sub-TLV's Sub-TLV Flags (not on the parent Type 12 TLV flags).
     let raw = RawTlv::new(
         TlvType::ReflectedControl,

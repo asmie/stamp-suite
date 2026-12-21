@@ -25,6 +25,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Added
 
+- Linux reflectors can [generate padding-only IPv6 reply headers](doc/usage.md#ipv6-extension-headers)
+  for senders allowed by `--reply-ext-hdr-to`. Both nix and pnet require an
+  explicit Type 12 request and leave Type 13 disclosure under separate control.
 - Senders now [report IPv6 extension header control feedback](doc/measurements.md#ipv6-extension-header-control)
   separately from Type 12 reply shaping. Use `--request-reply-ext-hdr` or
   the original `--reflected-control-no-ext-hdr` spelling. Linux IPv6

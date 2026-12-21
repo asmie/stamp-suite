@@ -3,6 +3,8 @@
 mod datagram;
 mod errors;
 mod queue;
+#[cfg(target_os = "linux")]
+mod reply_headers;
 mod shape;
 #[cfg(target_os = "windows")]
 mod windows;
@@ -56,6 +58,8 @@ pub(super) struct SendOptions {
     pub mpls: Option<crate::mpls::MplsPath>,
     #[cfg(target_os = "linux")]
     pub lag_mark: Option<u32>,
+    #[cfg(target_os = "linux")]
+    pub reply_headers: Option<reply_headers::ReplyHeaders>,
     pub dont_fragment: bool,
 }
 
@@ -100,6 +104,8 @@ impl TransportPlan {
             srh: None,
             #[cfg(target_os = "linux")]
             lag_mark: None,
+            #[cfg(target_os = "linux")]
+            reply_headers: None,
             mpls: match &response.return_path_action {
                 ReturnPathAction::MplsForward { path, .. } => Some(path.clone()),
                 _ => None,
@@ -401,11 +407,30 @@ impl Transmission {
             } else {
                 Ok(usize::MAX)
             };
+            let admin_cap = self
+                .response
+                .reflected_control
+                .map_or(usize::MAX, |b| usize::from(b.max_size));
+            // The route budget already accounts for independent routing
+            // overhead. Prefer the complete STAMP reply over optional IP
+            // headers. This also keeps the saved child offset valid.
+            #[cfg(target_os = "linux")]
+            let budget = budget.map(|cap| {
+                if let Some(headers) = attempt.options.reply_headers {
+                    if data.len() <= admin_cap && data.len() + headers.overhead() <= cap {
+                        data[headers.control] &= !TlvFlags::C;
+                        tlv_conformance.reply_headers_attached();
+                        return cap - headers.overhead();
+                    }
+                    attempt.options.reply_headers = None;
+                }
+                cap
+            });
+            #[cfg(target_os = "linux")]
+            let options = &attempt.options;
+            #[cfg(target_os = "linux")]
+            let attached = budget.as_ref().ok().and(options.reply_headers);
             let result = budget.and_then(|route_cap| {
-                let admin_cap = self
-                    .response
-                    .reflected_control
-                    .map_or(usize::MAX, |b| usize::from(b.max_size));
                 let cap = route_cap.min(admin_cap);
                 // Shaping needs a copy: another route may allow the untrimmed
                 // reply and must not inherit this attempt's C flag/padding.
@@ -487,6 +512,28 @@ impl Transmission {
                     }
                 })
             });
+            #[cfg(target_os = "linux")]
+            if let (Err(error), Some(headers)) = (&result, attached) {
+                // A failed attempt consumed no sequence number. Restore the
+                // fallback before any retry, including an MTU recheck.
+                data[headers.control] |= TlvFlags::C;
+                use nix::libc;
+                if matches!(
+                    error.raw_os_error(),
+                    Some(
+                        libc::EPERM
+                            | libc::EACCES
+                            | libc::EINVAL
+                            | libc::ENOPROTOOPT
+                            | libc::EOPNOTSUPP
+                            | libc::EMSGSIZE
+                    )
+                ) {
+                    attempt.mtu_refreshed |= is_message_too_large(error);
+                    attempt.options.reply_headers = None;
+                    continue;
+                }
+            }
             match result {
                 Ok((timestamp, dispatch)) => {
                     if let (Some(at), Some(control)) = (dispatch, self.response.reflected_control) {

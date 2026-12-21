@@ -36,6 +36,8 @@ pub(crate) struct ReflectorSettings {
     pub cos_policy: CosAdmissionPolicy,
     pub reflect_fixed_header_from: Vec<std::net::IpAddr>,
     pub reflect_ipv6_ext_header_from: Vec<std::net::IpAddr>,
+    #[cfg(target_os = "linux")]
+    reply_ext_hdr_to: std::collections::HashSet<std::net::Ipv6Addr>,
     pub local_addresses: Vec<std::net::IpAddr>,
     pub local_macs: Vec<[u8; 6]>,
     pub return_path_allow_alternate: bool,
@@ -132,6 +134,8 @@ impl ReflectorSettings {
                 .iter()
                 .map(|ip| ip.to_canonical())
                 .collect(),
+            #[cfg(target_os = "linux")]
+            reply_ext_hdr_to: conf.reply_ext_hdr_to.iter().copied().collect(),
             reflect_ipv6_ext_header_from: conf
                 .reflect_ipv6_ext_header_from
                 .iter()
@@ -172,6 +176,8 @@ pub(super) struct ReceivedPacket<'a> {
     /// Raw IP headers: fixed and extension headers from packet capture, or
     /// IPv6 extension headers only from the nix backend on Linux.
     pub(super) captured_headers: Option<&'a CapturedHeaders>,
+    #[cfg(target_os = "linux")]
+    pub(super) first_ext_kind: Option<u8>,
     /// Kernel or NIC receive timestamp (T2) in the configured wire format.
     pub(super) rx_timestamp: Option<u64>,
     pub(super) rx_method: TimestampMethod,
@@ -277,6 +283,15 @@ impl ReflectorCore {
                 tx.pin_member(member, packet.ingress_ifindex)
             } else {
                 tx
+            };
+            #[cfg(target_os = "linux")]
+            let tx = match (packet.src, packet.first_ext_kind, packet.captured_headers) {
+                (SocketAddr::V6(peer), Some(kind), Some(capture))
+                    if settings.reply_ext_hdr_to.contains(peer.ip()) =>
+                {
+                    tx.with_reply_headers(packet.data, kind, &capture.ipv6_ext_headers)
+                }
+                _ => tx,
             };
             reservation.attach(tx)
         });
@@ -416,6 +431,8 @@ mod tests {
                 member: None,
                 src_mac: None,
                 captured_headers: Some(&captured),
+                #[cfg(target_os = "linux")]
+                first_ext_kind: None,
                 rx_timestamp: None,
                 rx_method: TimestampMethod::SwLocal,
             };

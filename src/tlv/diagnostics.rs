@@ -101,6 +101,12 @@ impl TlvConformanceErrors {
     pub(crate) fn insert(&mut self, reason: TlvConformanceReason) {
         self.bits |= 1 << reason as u8;
     }
+    /// The send attempt replaced the single control child's fallback.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reply_headers_attached(&mut self) {
+        self.bits &= !(1 << TlvConformanceReason::ReplyHeaderUnsupported as u8);
+    }
+
     pub(crate) fn merge(&mut self, other: Self) {
         self.bits |= other.bits;
         if other.has_header_reasons() {

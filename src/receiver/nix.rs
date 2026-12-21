@@ -364,8 +364,9 @@ pub async fn run_receiver_with_socket(
         ipv6_options,
     };
     capture.report(conf, local_addr);
-    let mut header_buffer = (ipv6_options && super::HeaderCapture::extension_policy(conf))
-        .then(super::CapturedHeaders::default);
+    let mut header_buffer = (ipv6_options
+        && (super::HeaderCapture::extension_policy(conf) || !conf.reply_ext_hdr_to.is_empty()))
+    .then(super::CapturedHeaders::default);
 
     log::info!(
         "STAMP Reflector listening on {} (nix mode, real TTL)",
@@ -719,6 +720,8 @@ pub async fn run_receiver_with_socket(
                         member,
                         src_mac: None, // a UDP socket does not see the link layer
                         // IPv4 on a dual-stack socket has no IPv6 extension chain.
+                        #[cfg(target_os = "linux")]
+                        first_ext_kind: metadata.first_ext_kind,
                         captured_headers: metadata
                             .headers
                             .filter(|_| src_addr.ip().to_canonical().is_ipv6()),
@@ -768,6 +771,8 @@ struct IpMetadata<'a> {
     #[cfg(target_os = "linux")]
     mark: crate::lag::ReceiveMark,
     headers: Option<&'a super::CapturedHeaders>,
+    #[cfg(target_os = "linux")]
+    first_ext_kind: Option<u8>,
 }
 
 /// Decode the first value of each kind in a single pass. In particular, avoid
@@ -780,6 +785,8 @@ fn extract_ip_metadata(
     if let Some(buffer) = headers.as_deref_mut() {
         buffer.ipv6_ext_headers.clear();
     }
+    #[cfg(target_os = "linux")]
+    let mut next = None;
     for cmsg in cmsgs {
         match cmsg {
             #[cfg(target_os = "linux")]
@@ -805,10 +812,18 @@ fn extract_ip_metadata(
             #[cfg(target_os = "linux")]
             ControlMessageOwned::Unknown(ref raw) => {
                 meta.mark.observe(&cmsg);
-                if crate::ipv6_ext::ancillary_kind(raw).is_some() {
+                if let Some(kind) = crate::ipv6_ext::ancillary_kind(raw) {
                     if let Some(buffer) = headers.as_deref_mut() {
                         let bytes = &raw.data_bytes;
                         if let Some((_, [])) = crate::ipv6_ext::take_options(bytes) {
+                            // The first kind is absent from the TLV capture bytes.
+                            // Require an unbroken chain for reverse generation only.
+                            match next {
+                                None => meta.first_ext_kind = Some(kind),
+                                Some(expected) if expected != kind => meta.first_ext_kind = None,
+                                _ => {}
+                            }
+                            next = Some(bytes[0]);
                             buffer.ipv6_ext_headers.extend_from_slice(bytes);
                         } else {
                             // Never pair a later header with the missing record's selector.

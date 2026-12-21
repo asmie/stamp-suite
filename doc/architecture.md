@@ -997,12 +997,18 @@ separately.
 - **nix on Linux** enables `IPV6_RECVHOPOPTS`, `IPV6_RECVDSTOPTS` and
   `IPV6_RECVRTHDR` on IPv6 sockets and reflects Type 13 from that ancillary
   data, in wire order. It reuses one buffer per listener when all three
-  options succeed and the extension policy is enabled. A malformed record
+  options succeed and either Type 13 or reverse generation is enabled. A malformed record
   invalidates the chain for that packet. Type 14 gets C.
 - **nix on macOS and FreeBSD** supplies no headers, so both types get C.
 
-Both backends set C on Type 12 IPv6 Extension Header Control sub-TLVs (§5.1),
-because inserting headers into replies is unsupported.
+Assembly sets C on each valid IPv6 Extension Header Control child (§5.1).
+On Linux the [reverse-header allowlist](usage.md#ipv6-extension-headers)
+lets either backend build a fixed-size plan from observed option types.
+The queue retains only padding choices and the control offset. The reflector
+checks MTU space for each copy and clears C before signing when both the
+payload and headers fit. Per-message ancillary data confines the options
+to that send. If the kernel rejects them, the reflector restores C and signs
+the fallback again. Counters describe the successful send.
 
 On the sender, Linux can attach one Hop-by-Hop and then one Destination Options
 header (`--attach-ext-hdr`). Requests given with `--reflected-ipv6-ext-hdr`

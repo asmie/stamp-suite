@@ -19,13 +19,14 @@ use wire_mode::{Mode, KEY};
 const DEFAULT_PNET: bool = cfg!(all(feature = "ttl-pnet", not(feature = "ttl-nix")));
 
 async fn send(
-    pnet: bool,
+    inject_raw: bool,
     peer: &UdpSocket,
     destination: std::net::SocketAddr,
     payload: &[u8],
+    first_kind: u8,
     header: &[u8],
 ) -> Vec<u8> {
-    if !pnet {
+    if !inject_raw {
         peer.send(payload).await.unwrap();
         return vec![];
     }
@@ -62,7 +63,7 @@ async fn send(
     let mut fixed = vec![0; 40];
     fixed[0] = 0x60;
     fixed[4..6].copy_from_slice(&((header.len() + udp.len()) as u16).to_be_bytes());
-    fixed[6] = 60;
+    fixed[6] = first_kind;
     fixed[7] = 255;
     fixed[8..24].copy_from_slice(&address);
     fixed[24..40].copy_from_slice(&address);
@@ -96,6 +97,18 @@ async fn send(
         std::io::Error::last_os_error()
     );
     fixed
+}
+
+async fn receive_reply(peer: &UdpSocket) -> (Vec<u8>, ipv6_headers::Values) {
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        peer.async_io(tokio::io::Interest::READABLE, || {
+            ipv6_headers::receive(peer)
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap()
 }
 
 fn frame(flags: u8, kind: u8, value: &[u8]) -> Vec<u8> {
@@ -169,6 +182,13 @@ fn udp_capture_capabilities_follow_the_socket_family_with_default_deny() {
 #[tokio::test]
 #[ignore = "requires STAMP_HEADER_NETNS_TESTS=1 inside unshare -Urn"]
 async fn reflector_disclosure_order_and_control_use_actual_headers_without_reverse_attachment() {
+    prepare_loopback();
+    check_backend(DEFAULT_PNET).await;
+    #[cfg(all(feature = "ttl-pnet", feature = "ttl-nix"))]
+    check_backend(true).await;
+}
+
+fn prepare_loopback() {
     assert_eq!(
         std::env::var("STAMP_HEADER_NETNS_TESTS").as_deref(),
         Ok("1")
@@ -180,9 +200,6 @@ async fn reflector_disclosure_order_and_control_use_actual_headers_without_rever
         .status()
         .unwrap()
         .success());
-    check_backend(DEFAULT_PNET).await;
-    #[cfg(all(feature = "ttl-pnet", feature = "ttl-nix"))]
-    check_backend(true).await;
 }
 
 async fn check_backend(pnet: bool) {
@@ -192,14 +209,7 @@ async fn check_backend(pnet: bool) {
                 let _case = Case::new(format!(
                     "pnet={pnet} policy={policy} {mode:?} strict={strict}"
                 ));
-                let mut command = reflector::Reflector::command("::1");
-                if pnet {
-                    command.args(["--interface", "lo"]);
-                    if !DEFAULT_PNET {
-                        command.args(["--reflector-backend", "pnet"]);
-                    }
-                }
-                command.args(["--hwtstamp", "off", "--reflected-control-max-count", "1"]);
+                let mut command = reflector_command(pnet, mode);
                 match policy {
                     0 => {} // Default deny.
                     1 => {
@@ -219,10 +229,6 @@ async fn check_backend(pnet: bool) {
                             "::1",
                         ]);
                     }
-                }
-                command.args(mode.key_args());
-                if mode.keyed() {
-                    command.arg("--verify-tlv-hmac");
                 }
                 if strict {
                     command.arg("--strict-packets");
@@ -283,18 +289,11 @@ async fn check_backend(pnet: bool) {
                             &peer,
                             child.address,
                             &packet(mode, seq, &request_chain),
+                            60,
                             &header,
                         )
                         .await;
-                        let (bytes, reply_headers) = tokio::time::timeout(
-                            Duration::from_secs(3),
-                            peer.async_io(tokio::io::Interest::READABLE, || {
-                                ipv6_headers::receive(&peer)
-                            }),
-                        )
-                        .await
-                        .unwrap()
-                        .unwrap();
+                        let (bytes, reply_headers) = receive_reply(&peer).await;
                         assert!(
                             reply_headers.is_empty(),
                             "matching reverse headers must not be attached"
@@ -328,16 +327,8 @@ async fn check_backend(pnet: bool) {
                     let chain = frame(0x80, 13, &value);
                     let mut request = packet(mode, 99, &chain);
                     *request.last_mut().unwrap() ^= 1;
-                    send(pnet, &peer, child.address, &request, &header).await;
-                    let (bytes, headers) = tokio::time::timeout(
-                        Duration::from_secs(3),
-                        peer.async_io(tokio::io::Interest::READABLE, || {
-                            ipv6_headers::receive(&peer)
-                        }),
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap();
+                    send(pnet, &peer, child.address, &request, 60, &header).await;
+                    let (bytes, headers) = receive_reply(&peer).await;
                     assert!(headers.is_empty());
                     let base = mode.base();
                     let expected = [
@@ -352,6 +343,136 @@ async fn check_backend(pnet: bool) {
                     );
                     mode.assert_sealed(&bytes);
                 }
+            }
+        }
+    }
+}
+
+fn reflector_command(pnet: bool, mode: Mode) -> std::process::Command {
+    let mut command = reflector::Reflector::command("::1");
+    if pnet {
+        command.args(["--interface", "lo"]);
+        if !DEFAULT_PNET {
+            command.args(["--reflector-backend", "pnet"]);
+        }
+    }
+    command.args(["--hwtstamp", "off", "--reflected-control-max-count", "1"]);
+    command.args(mode.key_args());
+    if mode.keyed() {
+        command.arg("--verify-tlv-hmac");
+    }
+    command
+}
+
+#[tokio::test]
+#[ignore = "requires STAMP_HEADER_NETNS_TESTS=1 inside unshare -Urn"]
+async fn reverse_headers_require_matching_policy_control_and_supported_options() {
+    prepare_loopback();
+    check_reverse(DEFAULT_PNET).await;
+    #[cfg(all(feature = "ttl-pnet", feature = "ttl-nix"))]
+    check_reverse(true).await;
+}
+
+async fn check_reverse(pnet: bool) {
+    const DEST: [u8; 8] = [17, 0, 1, 4, 0, 0, 0, 0];
+    const HOP: [u8; 8] = [60, 0, 1, 4, 0, 0, 0, 0];
+    const OTHER: [u8; 8] = [17, 0, 30, 4, 1, 2, 3, 4];
+    let both = [HOP, DEST].concat();
+    for (allow, disclose) in [
+        (None, true),
+        (Some("2001:db8::1"), false),
+        (Some("::1"), false),
+        (Some("::1"), true),
+    ] {
+        for mode in Mode::ALL {
+            let _case = Case::new(format!(
+                "pnet={pnet} allow={allow:?} disclose={disclose} {mode:?}"
+            ));
+            let mut command = reflector_command(pnet, mode);
+            if let Some(ip) = allow {
+                command.args(["--reply-ext-hdr-to", ip]);
+            }
+            if disclose {
+                command.args(["--reflect-ipv6-ext-header-from", "::1"]);
+            }
+            let child = reflector::Reflector::spawn(command).unwrap();
+            let peer = UdpSocket::bind(("::1", 0)).await.unwrap();
+            peer.connect(child.address).await.unwrap();
+            ipv6_headers::enable_capture(&peer);
+            // Alternate successful and denied requests on the same socket.
+            for (seq, (kind, headers, controls)) in [
+                (0, both.as_slice(), 1),
+                (60, &DEST, 0),
+                (60, &DEST, 1),
+                (60, &DEST, 2),
+                (0, &DEST, 1),
+                (60, &OTHER, 1),
+                (17, &[], 1),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let seq = seq as u32 + 1;
+                let _case = Case::new(format!("seq={seq}"));
+                let mut control = vec![0, 0, 0, 1, 0, 0, 0, 0];
+                let mut chain = Vec::new();
+                let mut expected = Vec::new();
+                if kind == 60 {
+                    chain.extend(frame(0x80, 13, &[0; 8]));
+                    expected.extend(if disclose {
+                        frame(0, 13, headers)
+                    } else {
+                        frame(0x10, 13, &[0; 8])
+                    });
+                }
+                let attach = allow == Some("::1")
+                    && controls == 1
+                    && !headers.is_empty()
+                    && headers != OTHER;
+                if controls > 0 {
+                    for _ in 0..controls {
+                        control.extend([0, 12, 0, 0]);
+                    }
+                    chain.extend(frame(0x80, 12, &control));
+                    if !attach {
+                        for i in (8..control.len()).step_by(4) {
+                            control[i] = 0x10;
+                        }
+                    }
+                    expected.extend(frame(0, 12, &control));
+                }
+                send(
+                    true,
+                    &peer,
+                    child.address,
+                    &packet(mode, seq, &chain),
+                    kind,
+                    headers,
+                )
+                .await;
+                let (bytes, actual) = receive_reply(&peer).await;
+                check_reply(&bytes, mode, seq, &expected);
+                let wanted = match (attach, headers.len()) {
+                    (true, 16) => vec![(0, HOP.to_vec()), (60, DEST.to_vec())],
+                    (true, _) => vec![(kind, DEST.to_vec())],
+                    _ => vec![],
+                };
+                assert_eq!(actual, wanted);
+            }
+            if mode.keyed() {
+                let control = [0, 0, 0, 1, 0, 0, 0, 0, 0, 12, 0, 0];
+                let mut request = packet(mode, 99, &frame(0x80, 12, &control));
+                *request.last_mut().unwrap() ^= 1;
+                send(true, &peer, child.address, &request, 0, &both).await;
+                let (bytes, actual) = receive_reply(&peer).await;
+                assert!(actual.is_empty());
+                let expected = [
+                    frame(0x20, 12, &control),
+                    frame(0x20, 8, &request[request.len() - 16..]),
+                ]
+                .concat();
+                assert_eq!(&bytes[mode.base()..], expected);
+                mode.assert_sealed(&bytes);
             }
         }
     }

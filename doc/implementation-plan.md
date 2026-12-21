@@ -198,8 +198,13 @@ and BER. Run hardware checks as soon as the relevant code is ready.
 
     **22b implemented.** The Linux sender [inspects reply headers](measurements.md#observed-ipv6-reply-headers)
     on single and shared IPv6 sockets. Tests verify ordered capture, empty and
-    unavailable samples, and separation from control feedback. Reflector
-    generation and capture beyond Linux UDP ancillary data remain open.
+    unavailable samples, and separation from control feedback.
+
+    **22c implemented.** Both Linux reflector backends [generate padding-only
+    reverse headers](usage.md#ipv6-extension-headers) under an independent
+    allowlist. Wire tests cover ordered generation and default denial. Send
+    tests cover MTU limits, permission errors, signing and SRv6 isolation.
+    Other option types and capture beyond Linux UDP ancillary data remain open.
 
 23. **Validate provisioning.** Check sender ports against a configured local
     reflector inventory, including distinct bind addresses. Calculate aggregate

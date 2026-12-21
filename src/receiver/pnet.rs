@@ -842,6 +842,11 @@ fn handle_stamp_packet(
         member: None,
         src_mac: pkt.src_mac,
         captured_headers: Some(&pkt.captured),
+        #[cfg(target_os = "linux")]
+        first_ext_kind: match pkt.captured.fixed_headers.as_slice() {
+            [ip] if ip.len() == 40 && ip[0] >> 4 == 6 => Some(ip[6]),
+            _ => None, // Do not generate from a tunnel or an IPv4 packet.
+        },
         rx_timestamp: None,
         rx_method: crate::tlv::TimestampMethod::SwLocal,
     };

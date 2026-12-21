@@ -23,9 +23,9 @@ pub struct ReflectedControlBehavior {
     /// Nanoseconds between consecutive sends.
     pub interval_ns: u32,
     /// Exactly one IPv6 Extension Header Control sub-TLV was present
-    /// (draft-ietf-ippm-stamp-ext-hdr-26 §5.1). Neither backend attaches reply
-    /// headers, so the sub-TLV gets C set. Duplicate requests also get C set
-    /// but leave this field false.
+    /// (draft-ietf-ippm-stamp-ext-hdr-26 §5.1). Assembly sets C by default.
+    /// A live send can override this fallback under explicit policy.
+    /// Duplicate requests get C but leave this field false.
     pub suppress_reply_ext_headers: bool,
 }
 
@@ -86,9 +86,7 @@ pub(super) enum ReflectedControlSubTlv {
     L3Group { prefix_len: u8, prefix: Vec<u8> },
     /// IPv6 Extension Header Control (draft-ietf-ippm-stamp-ext-hdr-26
     /// §5.1): presence-only (Sub-TLV Length 0) request to add matching IPv6
-    /// extension headers to the reply. This reflector cannot add reply
-    /// extension headers, so its presence yields the C flag on the reflected
-    /// sub-TLV; more than one is a cardinality violation.
+    /// extension headers to the reply. More than one violates cardinality.
     Ipv6ExtHdrControl,
     /// Anything else (including the 4-byte zero placeholder that pads the
     /// TLV to the RFC 10052 §3 12-octet minimum). Ignored by the reflector.

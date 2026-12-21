@@ -535,3 +535,93 @@ fn structural_short_ber_c_is_counted_even_when_hmac_later_fails() {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn reverse_headers_use_the_current_mtu_and_sign_only_the_final_control_outcome() {
+    use nix::libc;
+    let headers = [60, 0, 1, 4, 0, 0, 0, 0, 17, 0, 1, 4, 0, 0, 0, 0];
+    for auth in [false, true] {
+        let base = if auth {
+            AUTH_BASE_SIZE
+        } else {
+            UNAUTH_BASE_SIZE
+        };
+        let raw = control(&[vec![0, 12, 0, 0]], 4);
+        let request = [vec![0; base], raw.clone()].concat();
+        let mut tx = reflect(&raw, auth, true).with_reply_headers(&request, 0, &headers);
+        let size = tx.response.data.len();
+        let counters = ReflectorCounters::new();
+        let limiter = RateLimiter::new(0);
+        for (seq, (space, failure)) in [
+            (15, None),
+            (16, Some(libc::EPERM)),
+            (16, Some(libc::EMSGSIZE)),
+            (16, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut attempts = 0;
+            let mut queries = 0;
+            let sent = tx.send_next_with_mtu(
+                &counters,
+                &limiter,
+                |_, _, refresh| {
+                    assert_eq!(refresh, queries > 0 && failure == Some(libc::EMSGSIZE));
+                    queries += 1;
+                    Ok(size + space)
+                },
+                |bytes, _, options| {
+                    let attached = space == 16 && attempts == 0;
+                    assert_eq!(options.reply_headers.is_some(), attached);
+                    assert_eq!(bytes.len(), size);
+                    assert_eq!(bytes[base + 12], if attached { 0 } else { TlvFlags::C });
+                    assert_eq!(&bytes[..4], &(seq as u32).to_be_bytes());
+                    verified(bytes, auth);
+                    attempts += 1;
+                    if let Some(errno) = failure.filter(|_| attached) {
+                        return Err(io::Error::from_raw_os_error(errno));
+                    }
+                    Ok(bytes.len())
+                },
+            );
+            assert_eq!(sent, Some(seq as u32));
+            assert_eq!(attempts, 1 + usize::from(failure.is_some()));
+            assert_eq!(queries, attempts);
+        }
+        assert_eq!(tx.session.get_transmitted_count(), 4);
+        assert_counts(&counters, &[Reason::ReplyHeaderUnsupported], 3);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn reverse_header_permission_never_transfers_to_an_alternate_target_or_replaces_srv6() {
+    let raw = control(&[vec![0, 12, 0, 0]], 1);
+    let request = [vec![0; UNAUTH_BASE_SIZE], raw.clone()].concat();
+    let headers = [17, 0, 1, 4, 0, 0, 0, 0];
+    for path in [
+        ReturnPathAction::AlternateAddress("[2001:db8::2]:4000".parse().unwrap()),
+        ReturnPathAction::Srv6Forward {
+            sids: vec!["2001:db8::3".parse().unwrap()],
+            destination: None,
+        },
+    ] {
+        let mut tx = reflect(&raw, false, true);
+        let srv6 = matches!(path, ReturnPathAction::Srv6Forward { .. });
+        tx.srv6 = true;
+        tx.response.return_path_action = path;
+        let mut tx = tx.with_reply_headers(&request, 60, &headers);
+        let counters = ReflectorCounters::new();
+        tx.send_next(&counters, &RateLimiter::new(0), |bytes, _, options| {
+            assert_eq!(options.srh.is_some(), srv6);
+            assert!(options.reply_headers.is_none());
+            assert_eq!(bytes[UNAUTH_BASE_SIZE + 12], TlvFlags::C);
+            verified(bytes, false);
+            Ok(bytes.len())
+        })
+        .unwrap();
+        assert_counts(&counters, &[Reason::ReplyHeaderUnsupported], 1);
+    }
+}

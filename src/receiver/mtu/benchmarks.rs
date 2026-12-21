@@ -263,6 +263,8 @@ fn loopback_capacity() -> Result<(), Box<dyn std::error::Error>> {
         mpls: None,
         #[cfg(target_os = "linux")]
         lag_mark: None,
+        #[cfg(target_os = "linux")]
+        reply_headers: None,
         srh: None,
         dont_fragment: true,
     };

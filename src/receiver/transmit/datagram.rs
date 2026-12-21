@@ -208,8 +208,7 @@ pub(super) fn send_datagram(
     msg.msg_iov = std::ptr::addr_of_mut!(iov);
     msg.msg_iovlen = 1;
     #[cfg(target_os = "linux")]
-    // TOS, PKTINFO and SO_MARK fit in the 16-word buffer. usize elements
-    // give cmsghdr alignment without a heap allocation per send.
+    // TOS, PKTINFO, SO_MARK and two generated headers fit on the stack.
     let mut control = crate::net_policy::ControlBuffer::default();
     #[cfg(target_os = "linux")]
     {
@@ -322,6 +321,9 @@ pub(super) fn send_datagram(
                     )
                 });
             }
+        }
+        if let Some(headers) = options.reply_headers {
+            headers.append(&mut control);
         }
         if *srh_setting != options.srh {
             let bytes = options.srh.as_deref().unwrap_or(&[]);

@@ -905,6 +905,8 @@ mod tests {
             mpls: None,
             #[cfg(target_os = "linux")]
             lag_mark: None,
+            #[cfg(target_os = "linux")]
+            reply_headers: None,
             srh: None,
             dont_fragment: true,
         };
@@ -1008,6 +1010,8 @@ mod tests {
             mpls: None,
             #[cfg(target_os = "linux")]
             lag_mark: None,
+            #[cfg(target_os = "linux")]
+            reply_headers: None,
             srh: None,
             dont_fragment: true,
         };
@@ -1132,6 +1136,8 @@ mod tests {
             mpls: None,
             #[cfg(target_os = "linux")]
             lag_mark: None,
+            #[cfg(target_os = "linux")]
+            reply_headers: None,
             srh: crate::srv6::build_srh(&[
                 "2001:db8::1".parse().unwrap(),
                 "2001:db8::9".parse().unwrap(),
@@ -1163,6 +1169,8 @@ mod tests {
             mpls: None,
             #[cfg(target_os = "linux")]
             lag_mark: None,
+            #[cfg(target_os = "linux")]
+            reply_headers: None,
             srh: None,
             dont_fragment: true,
         };

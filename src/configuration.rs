@@ -1374,6 +1374,12 @@ pub struct Configuration {
     #[clap(long, value_name = "IP", action = clap::ArgAction::Append, help_heading = "Header reflection", hide_short_help = true)]
     pub reflect_ipv6_ext_header_from: Vec<std::net::IpAddr>,
 
+    /// Allow locally generated padding-only IPv6 headers in replies to this
+    /// sender. Repeat for each allowed IPv6 address. Requires Linux, Type 12
+    /// support and CAP_NET_RAW. Independent of Type 13 disclosure.
+    #[clap(long, value_name = "IPV6", action = clap::ArgAction::Append, help_heading = "Header reflection", hide_short_help = true)]
+    pub reply_ext_hdr_to: Vec<std::net::Ipv6Addr>,
+
     /// Request the received IP fixed header in Type 14 (draft ext-hdr-26 §§6.2, 6.1).
     /// The sender originates one IP header and permits one request. The optional hex
     /// selector is at most four bytes, zero-padded to the four-octet Requested field.
@@ -2305,6 +2311,25 @@ impl Configuration {
     /// (draft-ietf-ippm-stamp-ext-hdr-26). Uses the sender's wire-TLV parsers,
     /// including those for standalone selector flags.
     fn validate_ext_hdr_flags(&self) -> Result<(), ConfigurationError> {
+        if !self.reply_ext_hdr_to.is_empty() {
+            if !self.is_reflector || self.tlv_mode != TlvHandlingMode::Echo {
+                return Err(invalid(
+                    "--reply-ext-hdr-to requires a reflector in TLV echo mode",
+                ));
+            }
+            if !cfg!(target_os = "linux") {
+                return Err(invalid("--reply-ext-hdr-to requires Linux"));
+            }
+            if self
+                .reply_ext_hdr_to
+                .iter()
+                .any(|ip| ip.is_unspecified() || ip.is_multicast() || ip.to_ipv4_mapped().is_some())
+            {
+                return Err(invalid(
+                    "--reply-ext-hdr-to requires native unicast IPv6 addresses",
+                ));
+            }
+        }
         // Parse each repeatable occurrence (fails fast on bad hex/length).
         for spec in &self.reflected_ipv6_ext_hdr {
             parse_ext_hdr_request_spec(spec)
@@ -2728,6 +2753,7 @@ impl Configuration {
             reflected_control_max_duration_ms,
             reflect_fixed_header_from,
             reflect_ipv6_ext_header_from,
+            reply_ext_hdr_to,
             reflected_fixed_hdr,
             reflected_ipv6_ext_hdr,
             attach_ext_hdr,
@@ -2865,6 +2891,7 @@ impl Configuration {
         merge!(reflected_control_max_duration_ms);
         merge!(reflect_fixed_header_from);
         merge!(reflect_ipv6_ext_header_from);
+        merge!(reply_ext_hdr_to);
         merge!(reflected_fixed_hdr);
         merge!(reflected_ipv6_ext_hdr);
         merge!(attach_ext_hdr);
@@ -3073,6 +3100,7 @@ pub struct FileConfiguration {
     pub reflected_control_max_duration_ms: Option<u32>,
     pub reflect_fixed_header_from: Option<Vec<std::net::IpAddr>>,
     pub reflect_ipv6_ext_header_from: Option<Vec<std::net::IpAddr>>,
+    pub reply_ext_hdr_to: Option<Vec<std::net::Ipv6Addr>>,
     pub reflected_fixed_hdr: Option<Vec<String>>,
     pub reflected_ipv6_ext_hdr: Option<Vec<String>>,
     pub attach_ext_hdr: Option<Vec<String>>,
@@ -3210,6 +3238,7 @@ pub const CONFIG_JSON_SCHEMA: &str = r##"{
     "reflected_control_max_volume": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
     "reflected_control_max_duration_ms": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
     "reflect_fixed_header_from": { "type": "array", "items": { "type": "string", "anyOf": [{ "format": "ipv4" }, { "format": "ipv6" }] } },
+    "reply_ext_hdr_to": { "type": "array", "items": { "type": "string", "format": "ipv6" } },
     "reflect_ipv6_ext_header_from": { "type": "array", "items": { "type": "string", "anyOf": [{ "format": "ipv4" }, { "format": "ipv6" }] } },
     "reflected_fixed_hdr":    { "type": "array", "items": { "type": "string" } },
     "reflected_ipv6_ext_hdr": { "type": "array", "items": { "type": "string" } },

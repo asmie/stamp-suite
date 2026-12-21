@@ -69,7 +69,7 @@ support grants permission.
 | Type 14 reflection | C flag | C flag | IPv4 including options and IPv6, outermost first |
 | IP-in-IP capture | No outer headers | No outer headers | Up to four encapsulations using protocols 4 and 41 |
 | Fragmented datagrams | Kernel reassembly, no Fragment header | Kernel reassembly, no Fragment header | Dropped |
-| Reverse-path header attachment (sub-TLV 12) | C flag | C flag | C flag |
+| Reverse-path header attachment (sub-TLV 12) | Opt-in padding-only Hop-by-Hop and Destination Options | C flag | Same as nix on Linux, otherwise C |
 
 With both backends compiled, [select pnet](../usage.md#networking) at
 startup for fixed, nested and atomic Fragment headers. The Linux tests
@@ -169,11 +169,11 @@ loss. IOAM processing is not implemented.
 | ext-hdr-4.2-identical | Allow all equal-length extension headers with identical prefixes to be reflected using repeated nonzero requests in packet order. | Descriptive | Reflector | Partial | `tests/tlv_flag_semantics.rs::revision26_identical_headers_use_strict_unmatched_selection`. Repeated nonzero selectors get C under explicit rule 1; all-zero requests reflect every header in order. See [revision 26 interpretation](#revision-26-interpretation). |
 | ext-hdr-4.3-1 | The reflector's data plane provides received IPv6 extension headers to the reflector. | MUST | Reflector | Partial | `src/receiver/pnet.rs::checked_udp`, `src/receiver/nix.rs::extract_ip_metadata`, `tests/netns_conformance.rs::scenario_4a_ext_hdr_nix_ancillary`. The nix backend lacks extension capture on macOS and FreeBSD and cannot supply Fragment headers on Linux. See [backend support](#backend-support). |
 | ext-hdr-4.3-2 | The sender's data plane provides reply extension headers to the sender for bidirectional measurement. | MUST | Sender | Partial | `src/sender/run.rs::recv_datagram` captures Linux IPv6 ancillary records. Tests: `tests/header_request_wire_test.rs::reverse::sender_observes_reply_ipv6_headers_after_admission_on_both_socket_paths`, `src/sender/run/admission_tests.rs::reply_ipv6_headers_distinguish_empty_from_truncated_ancillary_data`. Coverage is limited to Hop-by-Hop, Destination Options and Routing headers on Linux. | |
-| ext-hdr-5-1 | In unidirectional mode omit matching reverse-path headers in response to received headers. | MUST | Reflector | Compliant | Neither backend adds matching reverse-path headers. Independent SRv6 Return Path requests remain separate. Tests: `tests/header_reflection_wire_test.rs::reflector_disclosure_order_and_control_use_actual_headers_without_reverse_attachment`. |
-| ext-hdr-5.2-1 | Add matching reverse-path extension headers when requested, or use the specified cannot-add fallback. | MUST | Reflector | Compliant | `src/receiver/mod.rs::apply_semantic_tlv_processing`, `src/tlv/list/processing.rs::mark_ipv6_ext_hdr_control_c`. Both backends use the fallback: C in the control sub-TLV. See [control sub-TLV](#control-sub-tlv). Tests: `tests/header_reflection_wire_test.rs::reflector_disclosure_order_and_control_use_actual_headers_without_reverse_attachment`. |
-| ext-hdr-5.2-2 | Without the control sub-TLV omit matching reverse-path headers. | MUST | Reflector | Compliant | Neither backend adds matching reverse-path extension headers. Tests: `tests/header_reflection_wire_test.rs::reflector_disclosure_order_and_control_use_actual_headers_without_reverse_attachment`. |
+| ext-hdr-5-1 | In unidirectional mode omit matching reverse-path headers in response to received headers. | MUST | Reflector | Compliant | Generation requires explicit control and permission. Independent SRv6 Return Path requests remain separate. Tests: `tests/header_reflection_wire_test.rs::reflector_disclosure_order_and_control_use_actual_headers_without_reverse_attachment`. |
+| ext-hdr-5.2-1 | Add matching reverse-path extension headers when requested, or use the specified cannot-add fallback. | MUST | Reflector | Compliant | `src/receiver/mod.rs::apply_semantic_tlv_processing`, `src/tlv/list/processing.rs::mark_ipv6_ext_hdr_control_c`. Linux supports [padding-only generation](#control-sub-tlv) with C as fallback. Tests include `tests/header_reflection_wire_test.rs::reverse_headers_require_matching_policy_control_and_supported_options`. |
+| ext-hdr-5.2-2 | Without the control sub-TLV omit matching reverse-path headers. | MUST | Reflector | Compliant | Even an allowed source needs a unique control request. See `tests/header_reflection_wire_test.rs::reverse_headers_require_matching_policy_control_and_supported_options`. |
 | ext-hdr-5.2-3 | Reflect received header data regardless of the reverse-header control sub-TLV. | MUST | Reflector | Compliant | `src/receiver/mod.rs::apply_semantic_tlv_processing`, `src/tlv/list/processing.rs::mark_ipv6_ext_hdr_control_c`. Type 13 processing runs independently of the sub-TLV. Tests: `tests/header_reflection_wire_test.rs::reflector_disclosure_order_and_control_use_actual_headers_without_reverse_attachment`. |
-| ext-hdr-5.2-4 | Signal inability to add matching reverse headers with C in the control sub-TLV. | MUST | Reflector | Compliant | `src/tlv/list/processing.rs::mark_ipv6_ext_hdr_control_c`, `tests/tlv_flag_semantics.rs::reflected_control_single_ext_hdr_control_sets_c_on_subtlv`. |
+| ext-hdr-5.2-4 | Signal inability to add matching reverse headers with C in the control sub-TLV. | MUST | Reflector | Compliant | `src/tlv/list/processing.rs::mark_ipv6_ext_hdr_control_c`, `tests/tlv_flag_semantics.rs::reflected_control_single_ext_hdr_control_sets_c_on_subtlv`, `src/receiver/transmit/cos_control_diagnostics_tests.rs::reverse_headers_use_the_current_mtu_and_sign_only_the_final_control_outcome`. |
 | ext-hdr-5.2-5 | Do not originate duplicate extension-header control sub-TLVs in one Type 12 TLV. | MUST NOT | Sender | Compliant | `src/sender/packet.rs::build_reflected_control_tlv` adds the sub-TLV at most once. Tests: `tests/header_request_wire_test.rs::sender_control_request_is_unique_zero_length_and_opt_in`. |
 | ext-hdr-5.2-6 | Set C on every duplicated extension-header control sub-TLV. | MUST | Reflector | Compliant | `src/tlv/list/processing.rs::mark_ipv6_ext_hdr_control_c`, `tests/tlv_flag_semantics.rs::reflected_control_duplicate_ext_hdr_control_sets_c_on_all_copies`. |
 | ext-hdr-6.1-A | Packets may contain multiple Type 14 TLVs. | MAY | Both | Compliant | `src/tlv/list/processing.rs::apply_reflected_header`, with multi-candidate fixed-header unit tests. The sender originates one; the pnet reflector handles several. |
@@ -193,7 +193,7 @@ loss. IOAM processing is not implemented.
 | ext-hdr-7.1-1 | Place Type 14 TLVs before Type 13 TLVs. | MUST | Sender | Compliant | `src/configuration.rs::Configuration::validate_ext_hdr_flags`, `src/sender/packet.rs::reflected_header_request_tlvs` emits fixed-header requests first. Tests: `tests/header_request_wire_test.rs::linux::sender_header_requests_follow_actual_attached_order_and_select_subsets`. |
 | ext-hdr-7.1-2 | Return out-of-order reflected-header TLVs with C set. | MUST | Reflector | Compliant | `src/tlv/list/processing.rs::apply_reflected_headers` checks the global order before copying. Combined-header wire and unit tests cover both orders. Tests: `tests/tlv_flag_semantics.rs::global_header_order_refusal_preserves_all_requests_before_copying`, `tests/header_reflection_wire_test.rs::reflector_disclosure_order_and_control_use_actual_headers_without_reverse_attachment`. |
 | ext-hdr-7-1 | Omit Type 13 reflection requests for IOAM Direct Exporting. | MUST | Sender | N-A | No IOAM DEX processor or exporter is implemented. Attaching arbitrary operator-supplied IPv6 options does not make stamp-suite an IOAM implementation. |
-| ext-hdr-9-1 | Allow the measurement type to be provisioned as unidirectional or bidirectional. | MUST | Both | Partial | Unidirectional measurement is supported. A bidirectional request (control sub-TLV 12) is answered with C because reply-header attachment is not implemented. |
+| ext-hdr-9-1 | Allow the measurement type to be provisioned as unidirectional or bidirectional. | MUST | Both | Partial | Linux supports [bidirectional measurements](../usage.md#ipv6-extension-headers) for padding-only Hop-by-Hop and Destination Options. Other options and platforms retain the fallback. See `tests/header_reflection_wire_test.rs::reverse_headers_require_matching_policy_control_and_supported_options`. |
 | ext-hdr-9-2 | Provide a configurable reflector policy identifying permitted senders and header data. | MUST | Reflector | Compliant | `src/receiver/ingest.rs::ProcessingContext::for_packet`, `src/configuration.rs::Configuration`. Separate source-IP allowlists for Types 13 and 14 default to deny; see [local reflection policy](#local-reflection-policy). Tests: `src/receiver/ingest.rs::tests::header_reflection_policy_is_per_source_and_header_kind`, `tests/header_reflection_wire_test.rs::reflector_disclosure_order_and_control_use_actual_headers_without_reverse_attachment`. |
 | ext-hdr-9.2-1 | Report idle when the sender stops transmitting. | Descriptive | Sender | Compliant | `src/sender/session_state.rs::Monitor`; deadline and state regression tests. |
 | ext-hdr-9.2-2 | Report active after a validated reply while transmitting. | Descriptive | Sender | Compliant | `src/sender/session_state.rs::Monitor`; admission precedes state changes. |
@@ -294,7 +294,7 @@ with real nested capture through pnet; it does not cover physical tunnels.
 checks Linux nix and pnet replies in private namespaces. Default deny,
 unmatched-source, fixed-only, extension-only and both-kind policies are
 applied before copying. Matching headers are reflected with zero, one or two
-control sub-TLVs, every control sub-TLV gets C, and reversed Type 13/14
+control sub-TLVs. With generation disabled every control child gets C. Reversed Type 13/14
 order returns both requests with C. nix cannot supply fixed headers; pnet
 checks both fixed and extension headers captured from IPv6 packets. The test
 checks signatures and failed-integrity copies, and that replies carry no
@@ -404,8 +404,22 @@ sent oversized; these rows describe the fixed code.
 `src/receiver/mod.rs::apply_semantic_tlv_processing` calls
 `src/tlv/list/processing.rs::mark_ipv6_ext_hdr_control_c`, which sets C on
 every IPv6 Extension Header Control sub-TLV in Type 12, duplicates included.
-This is the draft's cannot-add response (§5.1 rule 4). Both backends use it,
-because attaching headers to replies is not implemented.
+This is the draft's cannot-add response (§5.1 rule 4).
+
+On Linux, `src/receiver/transmit/reply_headers.rs` checks for a unique
+well-formed request from a [permitted sender](../usage.md#ipv6-extension-headers).
+Both backends can generate one Hop-by-Hop header followed by one Destination
+Options header, or either alone. Each carries six Pad1 options or one local
+PadN. Routing information is excluded. No option bytes from the sender
+are reused. Raw capture rejects nested or fragmented input for generation.
+The UDP backend sees only headers delivered after kernel processing.
+
+The send path clears C before signing a copy that fits with its headers.
+It keeps C for unsupported options, incompatible return paths and insufficient
+MTU, and restores C before signing a retry after kernel refusal. Independent
+SRv6 routing retains its own header. See
+`tests/header_reflection_wire_test.rs::reverse_headers_require_matching_policy_control_and_supported_options`
+and `src/receiver/transmit/cos_control_diagnostics_tests.rs::reverse_header_permission_never_transfers_to_an_alternate_target_or_replaces_srv6`.
 
 The sender [reports the control response](../measurements.md#ipv6-extension-header-control)
 separately from header delivery. `src/sender/ext_control.rs::outcome` reads
@@ -419,7 +433,6 @@ Both single and shared sockets use the same receive options as the Linux nix
 reflector. Each admitted reply contributes at most one ordered sample.
 An unavailable capture clears the previous sample. The sender does not
 infer a match from control flags, routing headers or option types alone.
-Reflector generation remains open.
 
 ### Session state
 

@@ -1450,9 +1450,12 @@ stamp-suite --remote-addr 2001:db8::20 --local-addr 2001:db8::10 --attach-ext-hd
   from Type 13. On Linux, check
   [observed IPv6 reply headers](measurements.md#observed-ipv6-reply-headers)
   for the actual order and option types delivered to the sender.
-  With Type 12 enabled, the current stamp-suite reflector
-  reports that it cannot add matching headers. With Type 12 disabled, the
-  sender reports the unrecognized parent.
+  With Type 12 disabled, the sender reports the unrecognized parent.
+- On a Linux reflector, enable Type 12 and use `--reply-ext-hdr-to IPV6`
+  for each permitted sender (TOML array `reply_ext_hdr_to`). This permission
+  is separate from permission to return captured data in Type 13. Both
+  default to denied. Use native unicast IPv6 addresses and grant the
+  reflector `CAP_NET_RAW` for header attachment.
 - `--reflected-fixed-hdr [SELECTORHEX]` requests the received fixed IP header.
 - Header requests need a known egress route MTU. The sender reads it before
   startup and before each send on Linux, on Windows, and on macOS for
@@ -1470,6 +1473,27 @@ stamp-suite --remote-addr 2001:db8::20 --local-addr 2001:db8::10 --attach-ext-hd
   IPv4 or IPv4-mapped peers. All of these are kernel estimates, not
   end-to-end path-MTU measurements. Windows and macOS support fixed-header
   requests, but attaching IPv6 extension headers still needs Linux.
+
+To measure both directions with one Hop-by-Hop header, run these commands
+on the respective Linux hosts with `CAP_NET_RAW`.
+
+```bash
+# Reflector
+stamp-suite --is-reflector --local-addr 2001:db8::20 --reflected-control-max-count 1 \
+  --reflect-ipv6-ext-header-from 2001:db8::10 --reply-ext-hdr-to 2001:db8::10
+
+# Sender
+stamp-suite --remote-addr 2001:db8::20 --local-addr 2001:db8::10 \
+  --attach-ext-hdr hbh --request-reply-ext-hdr
+```
+
+The reflector generates one Hop-by-Hop header, one Destination Options
+header, or both in that order. Each must contain a single PadN or six Pad1
+options. Each generated header uses eight bytes of the route MTU. The
+reflector omits forward routing information and generates its own padding.
+Other options, absent permission, alternate destinations, MPLS or SRv6
+return paths, insufficient room and kernel refusal leave C set on the
+control child. A requested SRv6 return path still follows its own policy.
 
 Type 13 has an eight-byte Requested field; Type 14 has a four-byte one. A
 nonzero Requested value matches only its nonzero octets: zero octets are
@@ -1501,6 +1525,8 @@ the following fields before sending a header request.
   or `drop` for packets that need reassembly.
 - `fixed_policy` and `extension_policy` indicate echo mode with a nonempty
   allowlist for that type. Each sender must still match its own allowlist.
+- `reply_extension_policy` reports a nonempty reverse-header allowlist.
+  Successful attachment also depends on Type 12, capture and kernel permissions.
 
 Linux nix can supply Type 13 on IPv6 sockets. If any of the three receive
 options fails, the reflector logs the failed option and sets C on Type 13

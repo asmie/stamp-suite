@@ -792,9 +792,22 @@ application rejects loopback's incomplete TX checksums by design. Its replies
 verify actual fixed and extension capture, separate permissions for both
 kinds and the same control behavior. All three namespace runs pass without
 prerequisite skips, 600 replies in total. This is Linux software-loopback
-evidence; it does not establish physical interfaces or nested tunnels. CI
-requires exactly one ignored case per backend and rejects empty or gated
-suites.
+evidence for the original disclosure test.
+
+`tests/header_reflection_wire_test.rs::reverse_headers_require_matching_policy_control_and_supported_options`
+adds 92 exchanges per backend. Four policy combinations and three key modes
+cover seven requests each, plus eight failed-integrity requests in keyed
+modes. The peer checks the actual Hop-by-Hop and Destination Options order,
+absence after success, Type 13 independence, control flags and signatures.
+CI requires both ignored tests for pnet-only and all-features builds.
+
+`src/receiver/transmit/cos_control_diagnostics_tests.rs::reverse_headers_use_the_current_mtu_and_sign_only_the_final_control_outcome`
+checks exact fit, a one-byte shortfall, permission refusal and an MTU
+race in successive burst copies. The test verifies both HMACs when
+applicable, one sequence advance per delivered copy and final counters.
+`src/receiver/transmit/cos_control_diagnostics_tests.rs::reverse_header_permission_never_transfers_to_an_alternate_target_or_replaces_srv6`
+checks that alternate targets receive no matching headers and that SRv6
+keeps its independently selected routing header.
 
 `tests/tlv_flag_semantics.rs::fixed_header_reflection_fills_requested_and_copies_received_in_capture_order`
 checks supplied 20/40-octet fixed-header formats through `process_stamp_packet`:

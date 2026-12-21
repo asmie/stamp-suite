@@ -217,7 +217,7 @@ that are opaque, malformed or failed an integrity check add no header reason.
 | --- | --- |
 | `cos_marking_unavailable` | The backend can apply neither the requested ECN value nor the Not-ECT fallback, and reports RPE=01 in a processed CoS TLV. |
 | `cos_dscp_fallback` | Neither DSCP1 nor DSCP2 is permitted, so a successful reply uses a third DSCP that local policy permits, with RPD=01 and C. |
-| `reply_header_unsupported` | A processed IPv6 Extension Header Control child gets C because the reflector cannot attach headers to replies. |
+| `reply_header_unsupported` | A processed IPv6 Extension Header Control child gets C when policy, capture, option support, MTU or the kernel prevents attachment on this reply. |
 | `reply_header_duplicate` | A Type 12 parent has more than one complete IPv6 Extension Header Control child, and at least one of them gets C. |
 | `peer_c_preserved` | A complete child header in a known container keeps a C flag that the peer set, and the reflector had no local reason to set C. |
 

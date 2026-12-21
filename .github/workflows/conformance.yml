@@ -132,7 +132,7 @@ jobs:
       - name: Require pnet-profile sender header requests and reply capture
         run: python3 scripts/run_privileged_test.py pnet-artifacts.json header_request_wire_test 2 sudo -n unshare --net --fork env STAMP_HEADER_NETNS_TESTS=1 TOKIO_WORKER_THREADS=2
       - name: Require pnet header reflection policy and control
-        run: python3 scripts/run_privileged_test.py pnet-artifacts.json header_reflection_wire_test 1 sudo -n unshare --net --fork env STAMP_HEADER_NETNS_TESTS=1 TOKIO_WORKER_THREADS=2
+        run: python3 scripts/run_privileged_test.py pnet-artifacts.json header_reflection_wire_test 2 sudo -n unshare --net --fork env STAMP_HEADER_NETNS_TESTS=1 TOKIO_WORKER_THREADS=2
       - name: Require pnet endpoints, large packets and family startup failures
         run: >-
           python3 scripts/run_privileged_test.py pnet-artifacts.json pnet_endpoint_test 5
@@ -177,7 +177,7 @@ jobs:
       - name: Require nix-profile sender header requests and reply capture
         run: python3 scripts/run_privileged_test.py netns-artifacts.json header_request_wire_test 2 sudo -n unshare --net --fork env STAMP_HEADER_NETNS_TESTS=1 TOKIO_WORKER_THREADS=2
       - name: Require default nix and explicitly selected pnet header reflection
-        run: python3 scripts/run_privileged_test.py netns-artifacts.json header_reflection_wire_test 1 sudo -n unshare --net --fork env STAMP_HEADER_NETNS_TESTS=1 TOKIO_WORKER_THREADS=2
+        run: python3 scripts/run_privileged_test.py netns-artifacts.json header_reflection_wire_test 2 sudo -n unshare --net --fork env STAMP_HEADER_NETNS_TESTS=1 TOKIO_WORKER_THREADS=2
       - name: Require nested capture through runtime pnet selection
         run: >-
           python3 scripts/run_privileged_test.py netns-artifacts.json pnet_nested_headers_test 1
