@@ -127,6 +127,7 @@ Shared helpers and data:
 | `netns/bond/inventory.rs` | Linux bond inventory preflight and session lookups under link loss, recovery, detachment and replacement with the same interface index. |
 | `netns/bond/sender.rs` | Linux sender captures, crossed replies before and after peer learning, and rejection of missing, conflicting or changed rules. |
 | `netns/bond/reflector.rs` | End-to-end bond captures, reflector admission, return paths, member loss and steering changes during queued replies. |
+| `netns/congestion.rs` | Two Classic ECN senders and a TCP flow share a shaped link. Checks directional CE, Type 12 replies and backoff during repeated loss. |
 | `netns/mpls.rs` | Two MPLS routers with captures of label imposition, each pop, final delivery and unmarked fallback. |
 | `netns/return_path.rs` | Two reflector links and a transit router for RFC 9503 source, interface, alternate destination, SRH, MTU and fallback captures. |
 | `ecn_path_test/evidence.rs` | Optional pcap and report output for `ecn_path_test.rs`, written when `STAMP_ECN_CAPTURE_DIR` is set. |
@@ -213,8 +214,10 @@ a corrupted checksum gets no reply.
 or mapped root in a user namespace), `ip`, `tcpdump` and `ethtool`. Scenario 3d
 needs Linux MPLS support. Scenario 4b requires `STAMP_NETNS_PNET_BIN`, which
 also runs scenario 3d with pnet. Scenarios 9 through 13 use `tc`, Linux bonding and
-support for sending and receiving packet marks. Commands, prerequisites and what each
-scenario proves are in [testing-netns.md](../doc/testing-netns.md).
+support for sending and receiving packet marks. Scenario 14 uses TBF, CoDel and
+netem for [bottleneck measurements](../doc/testing-netns.md#classic-ecn-bottleneck).
+[testing-netns.md](../doc/testing-netns.md) lists commands, prerequisites and
+the evidence each scenario provides.
 CI also checks crossed replies in scenario 12 and the baseline and both
 member outages in scenario 13 with [lag_evidence.py](../doc/testing-lag.md).
 
@@ -350,7 +353,7 @@ number of ignored tests per target:
 | --- | --- |
 | pnet only (`ttl-pnet`) | `pnet_loopback_test` (3), `pnet_endpoint_test` (5), `pnet_nested_headers_test` (1), `header_request_wire_test` (2), `header_reflection_wire_test` (2), `sender_zero_checksum_test` (1) |
 | default | `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1) |
-| all-features (nix default) | `pnet_nested_headers_test` (1), `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (2), `header_reflection_wire_test` (2), `netns_conformance` (18), `route_mtu_test` (2) |
+| all-features (nix default) | `pnet_nested_headers_test` (1), `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (2), `header_reflection_wire_test` (2), `netns_conformance` (19), `route_mtu_test` (2) |
 
 The script rejects an executable whose ignored-test count is wrong or zero, so
 a build with the wrong backend cannot pass with an empty suite.

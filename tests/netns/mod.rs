@@ -35,6 +35,7 @@ pub const PNET_BIN_ENV: &str = "STAMP_NETNS_PNET_BIN";
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 mod bond;
+mod congestion;
 mod mpls;
 #[path = "../privileged/mod.rs"]
 mod privileged;

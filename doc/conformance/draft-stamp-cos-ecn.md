@@ -369,8 +369,11 @@ The ECT(0) flight boundary uses CE arrival or timeout detection, without
 estimating RTT or maintaining a congestion window. Recovery subtracts a
 fixed interval. The fixed timeout cannot distinguish packet loss from
 delayed or filtered replies. [RFC 8085 §3.1.5](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.5)
-calls for considering loss rate and response time. Rate selection under
-loss and coexistence at a bottleneck still need evaluation. See the
+calls for considering loss rate and response time. The
+[Classic ECN bottleneck test](../testing-netns.md#classic-ecn-bottleneck)
+(`tests/netns/congestion.rs::scenario_14_classic_ecn_bottleneck`) measures
+short-term TCP throughput and checks directional CE and repeated timeout
+backoff. Rate selection still uses configured steps. See the
 [Type 12 review](draft-asymmetrical-pkts.md#udp-congestion-control) for
 the effects of partial bursts, concurrent sessions and retries. In particular,
 using ECT(1) does not establish compliance with the L4S architecture in
@@ -378,5 +381,5 @@ using ECT(1) does not establish compliance with the L4S architecture in
 [RFC 3168 §6.1.2](https://www.rfc-editor.org/rfc/rfc3168.html#section-6.1.2)
 describes TCP congestion-window response, which this interval controller
 cannot simply claim to implement. The new consistency row remains Partial
-pending a controller design and coexistence tests. The unsupported reverse
+pending a scalable controller design and L4S coexistence tests. The unsupported reverse
 metadata platforms likewise remain Partial for reverse response requirements.

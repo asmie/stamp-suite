@@ -53,27 +53,47 @@ impl CongestionState {
     }
 
     pub(super) fn on_ce(&mut self, sent: Instant, received: Instant) {
-        if let Some(window) = &mut self.classic {
-            if !window.admit_backoff(sent, received) {
-                self.controller.count_ce();
-                return;
-            }
-        }
-        self.controller.on_ce_observed();
+        let Some(window) = &mut self.classic else {
+            self.controller.on_ce_observed();
+            return;
+        };
+        let admitted = window.admit_backoff(sent, received);
+        self.controller.count_ce();
+        self.classic_backoff("ce", sent, received, admitted);
     }
 
     pub(super) fn on_timeout(&mut self, newest_sent: Instant, now: Instant) {
-        if self
-            .classic
-            .as_mut()
-            .is_some_and(|window| window.admit_backoff(newest_sent, now))
-        {
-            self.controller.back_off();
+        let Some(window) = &mut self.classic else {
+            return;
+        };
+        let admitted = window.admit_backoff(newest_sent, now);
+        let deadline = newest_sent + window.timeout;
+        self.classic_backoff("timeout", newest_sent, deadline, admitted);
+        if admitted {
             log::info!(
                 "Classic ECN reply timeout, current send interval {:?}",
                 self.controller.current_interval()
             );
         }
+    }
+
+    fn classic_backoff(&mut self, signal: &str, sent: Instant, at: Instant, admitted: bool) {
+        let before = self.controller.current_interval();
+        if admitted {
+            self.controller.back_off();
+        }
+        // Keep the extra clock read inside the opt-in event. Measure from
+        // socket receipt or the newest expired deadline to the rate decision.
+        tracing::debug!(
+            target: "stamp_suite::congestion",
+            signal,
+            admitted,
+            decision_ns = at.elapsed().as_nanos() as u64,
+            probe_age_ns = at.duration_since(sent).as_nanos() as u64,
+            before_ns = before.as_nanos() as u64,
+            after_ns = self.controller.current_interval().as_nanos() as u64,
+            "classic_backoff"
+        );
     }
 
     pub(super) fn on_clean(&mut self, sent: Instant, received: Instant, pending: bool) {

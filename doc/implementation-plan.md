@@ -290,9 +290,13 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     **25c reviewed.** The [RFC 8085 applicability review](conformance/draft-asymmetrical-pkts.md#udp-congestion-control)
     scores burst overlap, in-service impact and rate response as Partial.
     A signed test distinguishes missing copies from an unanswered probe.
-    The next checkpoint is controlled bottleneck testing in both directions
-    with competing traffic. Track aggregate pacing, overlap prevention and
-    rate selection using loss and RTT separately from test coverage.
+
+    **25d implemented.** The [Classic ECN bottleneck test](testing-netns.md#classic-ecn-bottleneck)
+    measures competing TCP throughput with two simultaneous STAMP sessions,
+    shapes each direction independently and checks repeated timeout backoff
+    in a separate outage. CI retains packet captures and decision timings.
+    Aggregate pacing, burst overlap prevention and rate selection using
+    measured loss and RTT remain open.
 
 26. **Implement and qualify L4S separately.** Specify scalable response,
     feedback accuracy and fallback conditions before enabling ECT(1) operation

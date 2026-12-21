@@ -73,7 +73,7 @@ trimmed with `...`.
 | asym-5-08 | "If that value ... is not monotonically increasing, then the Session-Reflector MUST respond with a single reflected packet, setting the U flag to 1" | MUST | Reflector | Compliant | `src/receiver/mod.rs::apply_semantic_tlv_processing` sets U and ignores count, padding and interval. Tests: `non_monotonic_control_preserves_tlv_validation_and_group_filters`, `non_monotonic_control_does_not_execute_zero_count_or_disabled_requests`, `tests/replay_control_test.rs`. |
 | asym-5-09 | "A Session-Sender SHOULD NOT send the next STAMP test packet with the Reflected Test Packet Control TLV before the Session-Reflector is expected to complete transmitting all reflected packets ..." | SHOULD NOT | Sender | Partial | `src/configuration.rs::Configuration::reflected_burst_pacing_warning` compares configured spacing with the nominal burst duration. It only warns. Poisson gaps and Access Report retries can overlap a burst. Tests: `src/configuration/tests.rs::test_reflected_burst_pacing_warning_fires_when_send_delay_too_short`, `src/sender/run/access_report_tests.rs::pacing_retries_preserve_poisson_draw_and_ce_backoff`. See [burst timing](#burst-timing). |
 | asym-5-10 | "When planning In-Service capacity measurement operators SHOULD follow recommendations formulated in Sections 3 and 7 of [RFC7497]." | SHOULD | N-A | N-A | Operator planning guidance that refers to another document. |
-| asym-5-11 | "Implementations and operational procedures SHOULD ensure that the use of STAMP for In-Service measurement does not unintentionally degrade data traffic or lead to misinterpretation of ECN-related congestion signals." | SHOULD | Both | Partial | The sender starts conservatively, the reflector enforces [Type 12 limits](#type-12-limits), and [ECN diagnostics](../measurements.md#directional-ecn-diagnostics) distinguish unknown feedback from observed changes. Impact on competing traffic remains unverified. Tests: `tests/type12_policy_test.rs::exact_rate_volume_and_zero_count_decisions_reach_the_wire`, `src/sender/ecn/tests.rs::ecn_unknown_reasons_are_exclusive_and_do_not_fabricate_transitions`. |
+| asym-5-11 | "Implementations and operational procedures SHOULD ensure that the use of STAMP for In-Service measurement does not unintentionally degrade data traffic or lead to misinterpretation of ECN-related congestion signals." | SHOULD | Both | Partial | The sender starts conservatively, the reflector enforces [Type 12 limits](#type-12-limits), and [ECN diagnostics](../measurements.md#directional-ecn-diagnostics) distinguish unknown feedback from observed changes. [Bottleneck measurements](../testing-netns.md#classic-ecn-bottleneck) cover one competing TCP flow on a Linux virtual link. Tests: `tests/netns/congestion.rs::scenario_14_classic_ecn_bottleneck`, `tests/type12_policy_test.rs::exact_rate_volume_and_zero_count_decisions_reach_the_wire`, `src/sender/ecn/tests.rs::ecn_unknown_reasons_are_exclusive_and_do_not_fabricate_transitions`. |
 | asym-5-12 | "Appropriate thresholds and mitigation actions remain deployment-specific and SHOULD be guided by operator policy and network performance objectives." | SHOULD | N-A | N-A | Operator policy guidance with no protocol action. |
 | asym-5-13 | "Section 3.1.5 of [RFC8085] determines that a UDP congestion control SHOULD respond quickly to experienced congestion and account for loss rate and response time when choosing a new rate." | SHOULD | Both | Partial | `src/sender/congestion.rs` and `src/sender/burst.rs` reduce future load on feedback. The interval calculation does not use a measured loss rate or smoothed RTT. Reflector caps are fixed by policy. Test: `src/sender/run/admission_tests.rs::classic_type12_distinguishes_missing_copies_from_an_unanswered_probe`. See [UDP congestion control](#udp-congestion-control). |
 
@@ -167,15 +167,17 @@ whether a measurement is suitable for a shared path.
 | [§3.1.7](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.7) on ECN | ECN use requires compatible feedback, per-datagram observation, CE reporting and a congestion response. The [CoS profile](draft-stamp-cos-ecn.md#response-limits) depends on peer support and OS metadata. Diagnostics can flag bleaching or missing feedback. There is no automatic negotiation or fallback based on those observations. |
 | [§§3.1.9–3.1.10](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.9) and [§3.6](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.6) on restricted deployments | Relying on reserved capacity requires explicit provisioning and containment. A run limit ends a test at a preset point. It cannot detect sustained congestion and stop a test in response. See [operator precautions](../usage.md#planning-type-12-traffic). |
 
-To assess asym-5-11 and asym-5-13 on a controlled bottleneck, compare
-competing TCP traffic alone and with STAMP. Record both directions,
-including payload sizes, CE and drops, the delay from each signal to the
-rate change in RTTs, and throughput for each flow. Compare with
+The [controlled bottleneck test](../testing-netns.md#classic-ecn-bottleneck)
+compares TCP alone and with two concurrent STAMP sessions requesting
+Type 12 bursts. It records payload sizes, CE, queue drops and throughput
+for each direction. A separate outage tests repeated loss. Compare the
+decision delays in RTTs and aggregate STAMP/TCP throughput ratio with
 [§3.1.5](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.5),
 which gives a response within the next RTT as an example and recommends
-bandwidth use within an order of magnitude of TCP. Include repeated loss,
-overlapping sessions and reverse bursts. Loopback tests establish the
-rate decisions only.
+bandwidth use within an order of magnitude of TCP. The delay starts at
+feedback receipt or timeout expiry, so a long configured timeout can hide
+many RTTs of loss. These short samples cannot establish sustained fairness
+or bound the impact on other traffic.
 
 ### Reply size and route MTU
 

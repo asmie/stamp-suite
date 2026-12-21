@@ -3,7 +3,7 @@
 `tests/netns_conformance.rs` starts real reflectors and senders in Linux
 network namespaces joined by veth links, and records the traffic with tcpdump.
 It covers CoS marking, TTL/Hop Limit, SRv6, SR-MPLS, header reflection, Address Groups,
-BER, Type 12 bursts and bond member selection with synthetic packets and
+BER, Type 12 bursts, Classic ECN under load and bond member selection with synthetic packets and
 the real sender. Most scenarios use two namespaces. The routed tests
 add one or two transit routers. Every scenario is `#[ignore]`d, so
 ordinary Cargo runs skip them. Other tests that need namespaces or capabilities
@@ -23,12 +23,12 @@ privileges. Build the pnet reflector first (see
 
 ```sh
 cargo test --locked --test netns_conformance --no-run --message-format=json > /tmp/netns-artifacts.json
-python3 scripts/run_privileged_test.py /tmp/netns-artifacts.json netns_conformance 18 \
+python3 scripts/run_privileged_test.py /tmp/netns-artifacts.json netns_conformance 19 \
   sudo env STAMP_NETNS_TESTS=1 STAMP_NETNS_PNET_BIN="$PWD/target/pnet/debug/stamp-suite"
 ```
 
 `scripts/run_privileged_test.py` picks exactly one test executable from the
-Cargo JSON and checks that it lists the expected number of ignored tests (18
+Cargo JSON and checks that it lists the expected number of ignored tests (19
 here). It sets `STAMP_REQUIRE_PRIVILEGED=1` after the prefix command and runs
 the tests serially with their output shown. The count check stops a build with
 the wrong features from passing with an empty suite. Effective root can be
@@ -85,6 +85,7 @@ Extra prerequisites per scenario:
 | 3d, SR-MPLS return path | Linux MPLS routing and IP encapsulation. Load `mpls_router` and `mpls_iptunnel` on the host before entering a user namespace. |
 | 4b, pnet header capture | `STAMP_NETNS_PNET_BIN` set to a reflector built with `ttl-pnet` |
 | 9 through 13, bond members | `tc` (iproute2), Linux bonding, `sch_ingress`, `cls_fw`, `cls_matchall`, `act_mirred`, `act_skbedit`, per-message `SO_MARK` and `SO_RCVMARK` |
+| 14, Classic ECN | `tc` with JSON statistics, `sch_tbf`, `sch_codel` with `ce_threshold`, `sch_netem` and `sysctl` |
 
 Set `STAMP_NETNS_CAPTURE_DIR` to a directory to keep each completed pcap (see
 [Retaining successful SRv6 evidence](#retaining-successful-srv6-evidence)).
@@ -111,6 +112,50 @@ Set `STAMP_NETNS_CAPTURE_DIR` to a directory to keep each completed pcap (see
 | 11 | `scenario_11_lag_sender_steering` | [Sender steering](#sender-member-steering) across two virtual members, including startup and live rule removal. |
 | 12 | `scenario_12_lag_sender_ingress` | [Sender ingress](#sender-member-ingress) with wrong-link replies and filter changes during the final wait. |
 | 13 | `scenario_13_lag_reflector` | [Reflector member selection](#reflector-member-selection) with ID learning, return-path conflicts and carrier loss. |
+| 14 | `scenario_14_classic_ecn_bottleneck` | [Classic ECN bottleneck](#classic-ecn-bottleneck) with competing TCP, simultaneous STAMP sessions and a separate loss phase. |
+
+### Classic ECN bottleneck
+
+[Scenario 14](../tests/netns/congestion.rs) shapes one IPv4 veth egress
+at a time, first toward the reflector and then toward the sender. A 4 Mbit/s
+token bucket limits a CoDel queue with ECN and an 18 ms CE threshold. The
+bulk TCP flow runs in the shaped direction with TCP ECN disabled in its
+transmitting namespace. Each run samples the same TCP connection for two
+seconds alone and two seconds with two ECT(0) senders, after 750 ms of
+warmup per sample. Each sender starts at 8 ms and can request up to three
+1,000-byte Type 12 replies spaced 1 ms apart.
+
+The test checks that the shaper throttles both samples and that each
+session sees CE only in the shaped direction, backs off and receives
+additional replies. After stopping TCP and allowing 750 ms for recovery,
+the fixture replaces the queue with 100% netem loss. Each sender must
+increase its interval on at least two timeouts. The test checks the
+doubling rule, 64 ms cap and controller counters.
+
+Set `STAMP_NETNS_CAPTURE_DIR` to retain `classic-forward.json` and
+`classic-reverse.json` with matching sender-side pcaps. Read each report
+as follows.
+
+- `baseline` and `shared` give TCP payload delivered per second, the
+  sampling bounds and queue statistics near each window boundary.
+  Subtract the initial drop count from the final count for each queue.
+  `loss_queue` covers the separate forced outage.
+- The per-session `forward` and `reverse` payload sizes, CE counts and
+  rates cover the shared sample only. `tcp_retained_fraction` divides
+  shared TCP throughput by baseline throughput. `aggregate_stamp_to_tcp`
+  divides both sessions' combined payload rate in the shaped direction
+  by concurrent TCP throughput.
+- Session summaries and decisions cover the entire run. The sender's
+  `stamp_suite::congestion=debug` events time each Classic backoff decision
+  from socket receipt or the newest expired deadline. The report expresses
+  this delay in units of median RTT and, for CE, the individual probe's
+  elapsed time including any copy spacing. An admitted event can leave
+  the interval unchanged at the cap.
+
+Decision latency excludes the wait until the next packet goes on the wire.
+Throughput ratios describe one short transfer on a virtual link. They have
+no pass threshold and cannot establish general TCP fairness. See the
+[RFC 8085 review](conformance/draft-asymmetrical-pkts.md#udp-congestion-control).
 
 ### Reading the routed captures
 
