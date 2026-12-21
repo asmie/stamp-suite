@@ -170,6 +170,8 @@ pub(super) struct SenderRun {
     socket: Arc<UdpSocket>,
     #[cfg(target_os = "linux")]
     egress: Option<crate::lag::Egress>,
+    #[cfg(target_os = "windows")]
+    probe_ecn: Option<ProbeEcn>,
     inbox: Option<tokio::sync::mpsc::Receiver<multiplex::Reply>>,
     /// The connected peer, kept to refresh the route (see `refresh_route`).
     #[cfg(target_os = "linux")]
@@ -418,6 +420,12 @@ impl SenderRun {
             socket,
             #[cfg(target_os = "linux")]
             egress: None,
+            #[cfg(target_os = "windows")]
+            probe_ecn: if conf.cos {
+                ProbeEcn::new(conf.remote_ip(), conf.ecn)
+            } else {
+                None
+            },
             cmsg_buf: if inbox.is_some() {
                 Vec::new()
             } else {
@@ -858,7 +866,24 @@ impl SenderRun {
             return self.refuse_probe(refusal, attach_access_report);
         }
         let result = self.transmit_probe(seq, &mut packet).await;
+        #[cfg(target_os = "windows")]
+        let result = match result {
+            // Only a definite capability rejection before any successful send
+            // permits switching to ordinary UDP. Never mix baselines in one run.
+            Err(e) if self.fallback_probe_ecn(&e) => self.transmit_probe(seq, &mut packet).await,
+            other => other,
+        };
         self.finish_probe_send(seq, packet.len(), attach_access_report, result)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn fallback_probe_ecn(&mut self, error: &std::io::Error) -> bool {
+        if self.packets_sent != 0 || self.probe_ecn.is_none() || !ProbeEcn::unsupported(error) {
+            return false;
+        }
+        log::warn!("Winsock rejected ECN marking: {error}. Using system ECN policy for this run");
+        self.probe_ecn = None;
+        true
     }
 
     async fn transmit_probe(
@@ -877,6 +902,16 @@ impl SenderRun {
         #[cfg(target_os = "linux")]
         if let Some(member) = &self.egress {
             return member.send(&self.socket, packet, stamp).await;
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(mark) = self.probe_ecn {
+            return self
+                .socket
+                .async_io(tokio::io::Interest::WRITABLE, || {
+                    let time = stamp(packet);
+                    mark.send(&self.socket, packet).map(|n| (n, time))
+                })
+                .await;
         }
         let time = stamp(packet);
         self.socket.send(packet).await.map(|n| (n, time))
@@ -902,6 +937,10 @@ impl SenderRun {
                 crate::warn_throttled!("Failed to send packet {seq}: {e}");
             }
             Ok((n, stamp)) if n == packet_len => {
+                #[cfg(target_os = "windows")]
+                if self.packets_sent == 0 && self.probe_ecn.is_some() {
+                    self.measurements.confirm_probe_ecn();
+                }
                 self.consecutive_send_errors = 0;
                 if attach_access_report {
                     if let Some(state) = self.access_report_state.as_mut() {

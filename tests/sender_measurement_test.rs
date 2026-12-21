@@ -635,6 +635,21 @@ fn sender_cos_fields_and_automatic_ect_response_reach_the_wire() {
                 peer.send_to(&response, source).unwrap();
                 let stats = sender.finish();
                 assert_eq!(stats["packets_received"], 1);
+                #[cfg(target_os = "windows")]
+                if include_cos {
+                    let report = &stats["measurements"]["ecn"];
+                    if ecn == 3 {
+                        // EC1 still requests CE, but Winsock forbids originating CE.
+                        assert!(report["configured_egress_ecn"].is_null());
+                        assert_eq!(
+                            report["forward"]["unknown_reasons"]["local_marking_unavailable"],
+                            1
+                        );
+                    } else {
+                        assert_eq!(report["configured_egress_ecn"], ecn);
+                        assert_eq!(report["forward"]["transitions"][usize::from(ecn)][3], 1);
+                    }
+                }
                 let active = include_cos && matches!(ecn, 1 | 2);
                 assert_eq!(stats["congestion"].is_object(), active);
                 if active {

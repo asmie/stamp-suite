@@ -690,10 +690,18 @@ Forward feedback comes from the EC2 field of the CoS TLV. The sender also
 reads the reply's IP ECN bits on Linux, macOS, FreeBSD and Windows. Linux
 uses IPv4 marking and receive options for IPv4-mapped IPv6 destinations.
 
-On Windows, `--cos` requests [Winsock ECN metadata](https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn)
-for the connected peer. If setup fails, the sender logs a warning and
-continues using forward feedback. Windows sends probes with the system's
-default IP marking. The EC1 request in the TLV still applies to the reply.
+On Windows, `--cos` uses [Winsock ECN](https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn)
+to mark each probe with Not-ECT, ECT(1) or ECT(0). Winsock prohibits sending
+CE, so `--ecn 3` leaves probe ECN to the system and still requests CE in
+the reply. Windows policy controls probe DSCP. The CoS TLV always carries
+the requested DSCP1 and EC1 values.
+
+If the provider explicitly rejects the marking option before any successful
+send, the sender logs a warning and retries with system ECN policy for the
+rest of that run. After the first marked send, a marking failure follows
+normal send-error handling to keep the forward comparison consistent.
+Reverse ECN setup is independent. A receive setup failure leaves forward
+feedback available.
 
 The same factor scales the Type-12 interval of later requests, including
 Access Report retries. The number of reply copies requested stays the same.

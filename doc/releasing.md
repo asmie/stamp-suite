@@ -278,10 +278,10 @@ sender peers without starting the pnet capture receiver. The scheduler tests
 use a fixed MTU. A separate test checks that when the route MTU is unknown, a
 size-controlled burst is dropped and an ordinary reply still goes out.
 
-The library tests also exercise Windows reverse ECN on IPv4 and IPv6
-loopback. An independent peer uses `WSASendMsg` to change the ECN marking
-between replies. The tests require `WSARecvMsg` metadata and check the
-ordinary UDP fallback separately. CE decoding uses a constructed control
+The library tests also exercise ECN in both directions on Windows IPv4 and
+IPv6 loopback. A peer checks the marks on probes and uses `WSASendMsg` to
+change the marking between replies. The tests require `WSARecvMsg` metadata
+and check the ordinary UDP fallback separately. CE decoding uses a constructed control
 record because [Winsock rejects application-sent CE](https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn).
 
 The job builds with `ttl-pnet,metrics,control` and runs Clippy on that

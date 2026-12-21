@@ -14,7 +14,7 @@ mod winsock_ecn;
 #[cfg(target_os = "windows")]
 pub(super) use windows::{egress_mtu, enable_mtu_discovery};
 #[cfg(target_os = "windows")]
-pub(super) use winsock_ecn::ReplyEcn;
+pub(super) use winsock_ecn::{ProbeEcn, ReplyEcn};
 
 #[cfg(target_os = "macos")]
 pub(super) use crate::net_policy::macos_mtu::{egress_mtu, enable_mtu_discovery};

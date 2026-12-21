@@ -145,12 +145,26 @@ pub(super) async fn open_socket(
     } else {
         None
     };
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+    #[cfg(target_os = "windows")]
+    let configured_egress_ecn = {
+        if conf.cos && conf.dscp != 0 {
+            log::warn!("Windows uses system DSCP policy for probes. DSCP1 still requests the reply marking");
+        }
+        if conf.cos && conf.ecn == 3 {
+            log::warn!("Winsock cannot originate CE. Probes use system ECN policy and EC1 still requests CE");
+        }
+        // Per-message ECN is confirmed only after the first complete send.
+        None
+    };
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "windows"
+    )))]
     let configured_egress_ecn = {
         if conf.cos {
-            log::warn!("Egress DSCP/ECN marking is unavailable on this platform");
-            #[cfg(not(target_os = "windows"))]
-            log::warn!("Reverse-path ECN is unavailable. Only reflected CoS EC2 is active");
+            log::warn!("Egress marking and reverse-path ECN are unavailable. Only reflected CoS EC2 is active");
         }
         None
     };

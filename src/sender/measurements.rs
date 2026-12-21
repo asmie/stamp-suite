@@ -312,6 +312,15 @@ impl Measurements {
         self.summary.ecn = Some(super::ecn::EcnSummary::new(requested, configured));
     }
 
+    /// Winsock accepts ECN per datagram. The first complete marked send
+    /// establishes a baseline that stays fixed for the rest of the run.
+    #[cfg(target_os = "windows")]
+    pub(super) fn confirm_probe_ecn(&mut self) {
+        if let Some(ecn) = self.summary.ecn.as_mut() {
+            ecn.configured_egress_ecn = Some(ecn.requested_ecn);
+        }
+    }
+
     pub(super) fn record_ecn(
         &mut self,
         cos: Option<super::telemetry::CosObservation>,

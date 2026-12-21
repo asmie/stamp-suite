@@ -5,7 +5,7 @@ use std::{mem::size_of, os::windows::io::AsRawSocket, ptr};
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::Networking::WinSock::{
     WSAGetLastError, WSASendMsg, CMSGHDR, IPPROTO_IP, IPPROTO_IPV6, IPV6_ECN, IP_ECN, WSABUF,
-    WSAEMSGSIZE, WSAMSG,
+    WSAEACCES, WSAEINVAL, WSAEMSGSIZE, WSAENOPROTOOPT, WSAEOPNOTSUPP, WSAEWOULDBLOCK, WSAMSG,
 };
 
 // Independent peer. Winsock permits sending Not-ECT and ECT but rejects CE.
@@ -119,13 +119,110 @@ async fn reply_ecn_changes_per_datagram_on_one_socket() {
             assert_eq!(summary.unavailable_reply_ip_ecn, 0);
             assert_eq!(summary.reverse.bleaching, 1);
             assert_eq!(summary.reverse.transitions[2], [1, 1, 1, 0]);
-            #[cfg(target_os = "windows")]
-            {
-                assert_eq!(summary.configured_egress_ecn, None);
-                assert_eq!(summary.forward.unknown_reasons.local_marking_unavailable, 3);
-            }
+            assert_eq!(summary.configured_egress_ecn, Some(2));
+            assert_eq!(summary.forward.transitions[2][2], 3);
+            assert_eq!(summary.forward.unknown, 0);
             assert_eq!(sender.congestion.as_ref().unwrap().summary().ce_replies, 0);
         }
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[tokio::test]
+async fn winsock_probe_marks_reach_the_peer_before_forward_comparison() {
+    for ip in ["127.0.0.1", "::1"] {
+        for auth in [false, true] {
+            for ecn in 0..=2 {
+                let (mut sender, peer) =
+                    open_profile(ip, auth, 4, ClockFormat::NTP, ecn, false).await;
+                let addr = sender.socket.local_addr().unwrap();
+                peer.connect(addr).await.unwrap();
+                let receiver = ReplyEcn::enable(&peer, addr.ip()).unwrap();
+                assert_eq!(
+                    sender
+                        .measurements
+                        .snapshot()
+                        .ecn
+                        .unwrap()
+                        .configured_egress_ecn,
+                    None
+                );
+                let mut buf = [0; 2048];
+                for report in [true, false] {
+                    sender.send_probe(report).await.unwrap();
+                    let (len, observed) = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        peer.async_io(tokio::io::Interest::READABLE, || {
+                            receiver.recv(&peer, &mut buf)
+                        }),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                    assert_eq!(observed, Some(ecn), "{ip} auth={auth}");
+                    assert!(len >= if auth { 112 } else { 44 });
+                    if auth {
+                        assert_eq!(&buf[96..112], &sign(&buf[..96]));
+                    }
+                    assert_eq!(
+                        sender
+                            .measurements
+                            .snapshot()
+                            .ecn
+                            .unwrap()
+                            .configured_egress_ecn,
+                        observed
+                    );
+                }
+                let unsupported = std::io::Error::from_raw_os_error(WSAEOPNOTSUPP);
+                assert!(
+                    !sender.fallback_probe_ecn(&unsupported),
+                    "cannot switch a live baseline"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[tokio::test]
+async fn winsock_probe_fallback_is_bounded_and_keeps_the_baseline_unknown() {
+    for code in [WSAENOPROTOOPT, WSAEOPNOTSUPP] {
+        let (mut sender, peer) = open("127.0.0.1", true, 2, ClockFormat::NTP).await;
+        for other in [WSAEWOULDBLOCK, WSAEMSGSIZE, WSAEACCES, WSAEINVAL] {
+            assert!(!sender.fallback_probe_ecn(&std::io::Error::from_raw_os_error(other)));
+        }
+        let short = Ok((
+            1,
+            ProbeStamp {
+                at: Instant::now(),
+                t1: 0,
+            },
+        ));
+        assert!(sender.finish_probe_send(0, 112, true, short).is_err());
+        assert_eq!(sender.packets_sent, 0);
+        assert_eq!(
+            sender
+                .measurements
+                .snapshot()
+                .ecn
+                .unwrap()
+                .configured_egress_ecn,
+            None
+        );
+
+        let unsupported = std::io::Error::from_raw_os_error(code);
+        assert!(sender.fallback_probe_ecn(&unsupported));
+        assert!(!sender.fallback_probe_ecn(&unsupported));
+        let request = next_probe(&mut sender, &peer).await;
+        let reply = reflected(&request, true, 1);
+        sender.recv_buf[..reply.len()].copy_from_slice(&reply);
+        let output = crate::stats::StatsOutput::new(crate::stats::OutputFormat::Json).unwrap();
+        sender.on_reply(&output, reply.len(), None, None);
+        let ecn = sender.measurements.snapshot().ecn.unwrap();
+        assert_eq!(ecn.configured_egress_ecn, None);
+        assert_eq!(ecn.forward.unknown_reasons.local_marking_unavailable, 1);
+        assert_eq!(sender.congestion.as_ref().unwrap().summary().ce_replies, 1);
     }
 }
 

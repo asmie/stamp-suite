@@ -125,7 +125,11 @@ requests `IP_RECVECN` or `IPV6_RECVECN` for the peer's wire family.
 values and rejects truncated, mismatched and out-of-range records.
 [Winsock ECN](https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn)
 allows applications to send ECT and Not-ECT but rejects an explicit CE send.
-The Windows loopback peer therefore cannot provide in-path CE evidence.
+The sender uses `WSASendMsg` to mark probes with the three permitted values.
+`winsock_probe_marks_reach_the_peer_before_forward_comparison` checks IPv4
+and IPv6 peer metadata, and `winsock_probe_fallback_is_bounded_and_keeps_the_baseline_unknown`
+checks injected failures before the first send. Windows probe DSCP still
+depends on system policy. Loopback cannot establish in-path CE behavior.
 `missing_reply_metadata_keeps_forward_ce` checks the independent forward
 response when the receive extension is unavailable.
 
