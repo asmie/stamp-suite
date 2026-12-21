@@ -650,8 +650,15 @@ Otherwise it uses the lowest admitted value and also sets C; an empty policy
 uses the default DSCP 0. DSCP2 always reports what arrived. A restricted policy
 that cannot be enforced suppresses processed CoS replies.
 
-Windows leaves DSCP to the system and reports RPD=01 on unrestricted
-replies. It applies ECN independently on each datagram. A CE request
+The Windows sender loads qWAVE from System32 only for a nonzero probe DSCP
+with CoS enabled. `src/sender/socket/qwave.rs` sets up one non-adaptive flow
+per connected socket on a blocking worker. The sender shares the guard only
+after [querying the flow priority](https://learn.microsoft.com/en-us/windows/win32/api/qos2/nf-qos2-qosqueryflow).
+The last owner [closes the handle](https://learn.microsoft.com/en-us/windows/win32/api/qos2/nf-qos2-qosclosehandle),
+which removes its flow. Probe sends need no additional QoS calls.
+
+Windows reflectors leave DSCP to the system and report RPD=01 on unrestricted
+draft replies. They apply ECN independently on each datagram. A CE request
 goes directly to the Not-ECT fallback. The reflector reports RPE=10
 for Not-ECT fallback or RPE=01 when even Not-ECT cannot be applied.
 Destination rules are checked again for the address the reply actually goes

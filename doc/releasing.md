@@ -306,6 +306,21 @@ cargo test --locked --no-fail-fast --no-default-features --features ttl-pnet,met
   --test header_request_wire_test --test tlv_flag_semantics --test sender_schedule_test
 ```
 
+The required Windows tests allow qWAVE to decline loopback DSCP. To test
+nonzero [Windows sender DSCP](usage.md#cos-profiles), use a routable lab
+peer and an account authorized for DSCP marking. Run the following in
+PowerShell with the lab IP substituted for the example. Repeat with IPv6.
+
+```powershell
+$env:STAMP_QWAVE_PEER = "192.0.2.2"
+cargo test --locked --features ttl-pnet --lib qwave_confirms_nonzero_dscp_on_a_shared_sender_socket -- --ignored --nocapture
+```
+
+This checks admission and readback for DSCP 46 without sending probes.
+For wire evidence, run a separate `--cos --dscp 46 --ecn 2` session and
+capture the arriving traffic class at the peer. Keep the sender report and
+capture together. The expected traffic class is 0xba.
+
 When the sender picks its own source port, it retries on Windows `WSAEACCES`
 (10013), trying up to 128 candidate ports. An explicitly configured port, or
 any other error, fails straight away. Tests cover both address families,

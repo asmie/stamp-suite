@@ -512,10 +512,16 @@ bytes. The `echoed_ec1` and `rpe` histograms remain empty, and a usable CoS
 reply counts as `legacy_or_unconfirmed` for reverse comparisons. Forward
 measurements, raw reply IP observations and CE backoff remain active.
 
-`configured_egress_ecn` is the
-local baseline for comparison with the reflector's EC2. On Linux, macOS and
-FreeBSD the sender verifies the requested DSCP and ECN by reading the
-socket setting back. Windows accepts ECN per datagram, so the baseline
+`requested_dscp` records the requested DSCP1 value. `configured_egress_dscp`
+records the local DSCP at setup only when readback matches. On Windows this
+is the [qWAVE packet priority](https://learn.microsoft.com/en-us/windows/win32/api/qos2/ns-qos2-qos_packet_priority)
+for conformant traffic. System policy, including the default Windows DSCP 0
+case, leaves this field null. A null value means unknown. Local confirmation
+does not establish the DSCP that reached the peer.
+
+`configured_egress_ecn` is the local baseline for comparison with the
+reflector's EC2. On Linux, macOS and FreeBSD the sender verifies the
+requested DSCP and ECN by reading the socket setting back. Windows accepts ECN per datagram, so the baseline
 becomes available only after the first complete marked send. It stays null
 for a Windows CE request or a fallback to system marking. Without a local
 baseline the forward transition is unknown, even when EC2 is usable.

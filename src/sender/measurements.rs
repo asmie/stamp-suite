@@ -311,11 +311,14 @@ impl Measurements {
     pub(super) fn enable_ecn(
         &mut self,
         conf: &crate::configuration::Configuration,
-        configured: Option<u8>,
+        configured_egress_dscp: Option<u8>,
+        configured_egress_ecn: Option<u8>,
     ) {
         self.summary.ecn = Some(super::ecn::EcnSummary {
             cos_profile: conf.cos_profile,
-            ..super::ecn::EcnSummary::new(conf.ecn, configured)
+            requested_dscp: conf.dscp,
+            configured_egress_dscp,
+            ..super::ecn::EcnSummary::new(conf.ecn, configured_egress_ecn)
         });
     }
 

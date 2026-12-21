@@ -25,6 +25,10 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Added
 
+- Windows senders request nonzero probe DSCP through qWAVE when `--cos`
+  is enabled. [CoS reports](doc/measurements.md#ecn-observations) include
+  requested and locally confirmed DSCP separately on all platforms.
+
 - Select [RFC 8972 CoS](doc/usage.md#cos-profiles) with `--cos-profile rfc8972`.
   Both endpoints reserve all 16 trailing bits. The reflector checks only
   DSCP1 and always copies ingress DSCP on refusal, even outside the list.

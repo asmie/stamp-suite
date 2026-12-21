@@ -673,8 +673,9 @@ reply with DSCP 46. Keep `draft` if your network restricts fallback DSCP.
 
 The RFC reflector suppresses processed CoS replies if the ingress traffic
 class is missing or it cannot apply either the requested or fallback DSCP.
-Windows currently lacks DSCP marking, so use a DSCP-capable reflector for
-this profile. Unrelated requests and opaque echoes keep their usual handling.
+Windows reflectors currently lack per-reply DSCP marking. Use a DSCP-capable
+reflector for this profile. Unrelated requests and opaque echoes keep their
+usual handling.
 
 **ECN response.** `--cos` with `--ecn 1` or `--ecn 2` turns on AIMD pacing. A
 CE-marked reply multiplies the send interval by `--ecn-backoff-factor`, up to
@@ -704,7 +705,7 @@ uses IPv4 marking and receive options for IPv4-mapped IPv6 destinations.
 On Windows, `--cos` uses [Winsock ECN](https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn)
 to mark each probe with Not-ECT, ECT(1) or ECT(0). Winsock prohibits sending
 CE, so `--ecn 3` leaves probe ECN to the system. The draft profile still
-requests CE in the reply. Windows policy controls probe DSCP.
+requests CE in the reply.
 
 If the provider explicitly rejects the marking option before any successful
 send, the sender logs a warning and retries with system ECN policy for the
@@ -713,8 +714,22 @@ normal send-error handling to keep the forward comparison consistent.
 Reverse ECN setup is independent. A receive setup failure leaves forward
 feedback available.
 
-The same factor scales the Type-12 interval of later requests, including
-Access Report retries. The number of reply copies requested stays the same.
+**Windows probe DSCP.** In both profiles, `--cos --dscp 46` requests DSCP 46
+on the connected sender socket as well as in DSCP1. For a nonzero DSCP,
+the sender creates a [non-adaptive qWAVE flow](https://learn.microsoft.com/en-us/windows/win32/api/qos2/nf-qos2-qosaddsockettoflow).
+[Setting a specific DSCP](https://learn.microsoft.com/en-us/windows/win32/api/qos2/nf-qos2-qossetflow)
+requires membership in Administrators or Network Configuration Operators.
+Micro-sessions sharing the socket also share that flow.
+
+If qWAVE is missing, denies the request or returns a different marking, the
+sender logs a warning, releases the flow and continues under system policy.
+The default DSCP 0 leaves system policy in place without opening a flow.
+DSCP1 and per-probe ECN remain independent. Check
+[`configured_egress_dscp`](measurements.md#ecn-observations) and capture
+traffic at the peer to verify the marking on the wire.
+
+**Burst pacing.** `--ecn-backoff-factor` also scales the Type-12 interval
+of later requests, including Access Report retries. The number of reply copies requested stays the same.
 While the sender is backed off, a zero burst interval is raised to 1 ms and
 then scaled by the same factor. Control-only requests keep their required zero
 interval. With `--send-delay 0`, the 1 ms burst floor stays in force at a 1 ms

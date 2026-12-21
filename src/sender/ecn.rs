@@ -8,6 +8,9 @@ use crate::cos_policy::CosProfile;
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct EcnSummary {
     pub cos_profile: CosProfile,
+    pub requested_dscp: u8,
+    /// DSCP confirmed by local socket or QoS flow readback at setup.
+    pub configured_egress_dscp: Option<u8>,
     pub requested_ecn: u8,
     /// Socket marking accepted by the OS, not proof of actual wire marking.
     pub configured_egress_ecn: Option<u8>,
@@ -121,6 +124,8 @@ impl EcnSummary {
     pub(crate) fn new(requested_ecn: u8, configured_egress_ecn: Option<u8>) -> Self {
         Self {
             cos_profile: CosProfile::default(),
+            requested_dscp: 0,
+            configured_egress_dscp: None,
             requested_ecn,
             configured_egress_ecn,
             replies: 0,

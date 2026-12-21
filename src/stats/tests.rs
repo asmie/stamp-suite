@@ -1036,6 +1036,7 @@ async fn shared_output_preserves_final_order_and_one_csv_header() {
 #[test]
 fn ecn_observations_use_existing_report_containers() {
     let mut ecn = EcnSummary::new(2, None);
+    ecn.requested_dscp = 46;
     ecn.replies = 2;
     ecn.unavailable_cos = 2;
     ecn.reply_ip_ecn = [0, 0, 0, 1];
@@ -1057,7 +1058,8 @@ fn ecn_observations_use_existing_report_containers() {
     snap.write_report(&mut text, OutputFormat::Text, false, true)
         .unwrap();
     let text = String::from_utf8(text).unwrap();
-    assert!(text.contains("configured egress unknown"));
+    assert!(text.contains("DSCP requested 46, configured egress unknown"));
+    assert!(text.contains("requested 2, configured egress unknown"));
     assert!(text.contains("reverse comparable 0, unknown 2"));
     assert!(text.contains("ECN forward: 0 comparable, 2 unknown"));
     assert!(text.contains("ECN reverse unknown reasons: CoS unavailable 1"));
@@ -1074,6 +1076,11 @@ fn ecn_observations_use_existing_report_containers() {
     let cells = csv_report(&csv);
     let measurements: serde_json::Value = serde_json::from_str(&cells["measurements"]).unwrap();
     assert_eq!(measurements["ecn"], json["measurements"]["ecn"]);
+    assert_eq!(measurements["ecn"]["requested_dscp"], 46);
+    assert_eq!(
+        measurements["ecn"]["configured_egress_dscp"],
+        serde_json::Value::Null
+    );
     assert_eq!(measurements["ecn"]["reverse_unknown"], 2);
     assert_eq!(
         measurements["ecn"]["forward"]["unknown_reasons"]["cos_unavailable"],
@@ -1091,6 +1098,8 @@ fn ecn_observations_use_existing_report_containers() {
 #[test]
 fn ecn_directional_report_preserves_transition_matrix_and_outcome_labels() {
     let mut ecn = EcnSummary::new(2, Some(2));
+    ecn.requested_dscp = 46;
+    ecn.configured_egress_dscp = Some(46);
     ecn.replies = 4;
     ecn.usable_cos = 4;
     ecn.received_ec2 = [1; 4];
@@ -1120,6 +1129,7 @@ fn ecn_directional_report_preserves_transition_matrix_and_outcome_labels() {
     snap.write_report(&mut text, OutputFormat::Text, false, true)
         .unwrap();
     let text = String::from_utf8(text).unwrap();
+    assert!(text.contains("DSCP requested 46, configured egress 46"));
     for direction in ["forward", "reverse"] {
         assert!(text.contains(&format!("ECN {direction}: 4 comparable, 0 unknown; 1 unchanged, 1 bleaching, 1 ECT-to-CE, 1 other remarking; 1 observed CE")));
     }
@@ -1137,6 +1147,7 @@ fn ecn_directional_report_preserves_transition_matrix_and_outcome_labels() {
         measurements["ecn"]["reverse"]["transitions"][2],
         serde_json::json!([1, 1, 1, 1])
     );
+    assert_eq!(measurements["ecn"]["configured_egress_dscp"], 46);
     assert_eq!(measurements["ecn"]["forward"]["bleaching"], 1);
     assert_eq!(measurements["ecn"]["forward"]["ce_marked"], 1);
 }

@@ -248,8 +248,13 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     **24e implemented.** [CoS profiles](usage.md#cos-profiles) separate
     the default BPM -00 rules from RFC 8972 reserved bits and DSCP fallback.
     Tests cover both IP families, signatures, bursts, routing retries, missing
-    metadata and marking failures. Windows DSCP marking and native in-path
-    CE evidence remain open.
+    metadata and marking failures.
+
+    **24f implemented.** [Windows senders](usage.md#cos-profiles) request
+    nonzero probe DSCP through qWAVE once per connected socket. Reports
+    separate the requested value from local readback. Native Windows
+    [DSCP qualification](releasing.md#windows-runtime-gate), per-reply
+    reflector DSCP marking and native in-path CE evidence remain open.
 
 25. **Verify Classic ECN behavior.** Map congestion requirements to the
     [sender controller](../src/sender/congestion.rs). Test feedback windows,

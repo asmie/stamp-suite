@@ -271,3 +271,52 @@ async fn missing_reply_metadata_keeps_forward_ce() {
         );
     }
 }
+
+/// qWAVE may decline loopback flows. Use a routable lab address to require
+/// real QoS admission and readback without transmitting a STAMP probe.
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires a Windows QoS-capable route and permission to set DSCP"]
+async fn qwave_confirms_nonzero_dscp_on_a_shared_sender_socket() {
+    let peer = std::env::var("STAMP_QWAVE_PEER").expect("set STAMP_QWAVE_PEER to a lab IP");
+    let ip: std::net::IpAddr = peer.parse().unwrap();
+    assert!(!ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast());
+    let mut conf = Configuration::parse_from([
+        "test",
+        "--local-addr",
+        if ip.is_ipv6() { "::" } else { "0.0.0.0" },
+        "--local-port",
+        "0",
+        "--remote-addr",
+        &peer,
+        "--hwtstamp",
+        "off",
+        "--cos",
+        "--dscp",
+        "46",
+        "--ecn",
+        "2",
+    ]);
+    conf.validate().unwrap();
+    let transport = Transport::open(&conf, true).await.unwrap();
+    let flow = Arc::downgrade(transport.dscp_flow.as_ref().expect("DSCP 46 readback"));
+    let other = transport.clone();
+    drop(transport);
+    assert_eq!(flow.strong_count(), 1);
+    drop(other);
+    assert!(flow.upgrade().is_none());
+
+    conf.dscp = 0;
+    assert!(Transport::open(&conf, false)
+        .await
+        .unwrap()
+        .dscp_flow
+        .is_none());
+    conf.dscp = 46;
+    conf.cos = false;
+    assert!(Transport::open(&conf, false)
+        .await
+        .unwrap()
+        .dscp_flow
+        .is_none());
+}

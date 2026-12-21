@@ -70,6 +70,9 @@ enum Wait<'a> {
 /// when several independent schedules use the same connected socket.
 #[derive(Clone)]
 struct Transport {
+    // Drop the last flow reference before its socket on normal shutdown.
+    #[cfg(windows)]
+    dscp_flow: Option<Arc<qwave::ProbeDscp>>,
     socket: Arc<UdpSocket>,
     configured_egress_ecn: Option<u8>,
     receive: ReceiveOptions,
@@ -103,8 +106,17 @@ impl Transport {
         } else {
             None
         };
+        let socket = Arc::new(socket);
+        #[cfg(windows)]
+        let dscp_flow = if conf.cos && conf.dscp != 0 {
+            qwave::probe_flow(Arc::clone(&socket), conf.dscp).await
+        } else {
+            None
+        };
         Ok(Self {
-            socket: Arc::new(socket),
+            #[cfg(windows)]
+            dscp_flow,
+            socket,
             configured_egress_ecn,
             receive: ReceiveOptions {
                 #[cfg(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos")))]
@@ -167,6 +179,9 @@ pub(super) struct SenderRun {
     conf: Arc<Configuration>,
     /// Labels reports when several targets run at once.
     label: Option<String>,
+    /// Retain the shared QoS flow through the last probe and retransmission.
+    #[cfg(windows)]
+    _dscp_flow: Option<Arc<qwave::ProbeDscp>>,
     socket: Arc<UdpSocket>,
     #[cfg(target_os = "linux")]
     egress: Option<crate::lag::Egress>,
@@ -313,7 +328,12 @@ impl SenderRun {
         let sess = Session::new(0);
         let mut measurements = Measurements::new();
         if conf.cos {
-            measurements.enable_ecn(conf, transport.configured_egress_ecn);
+            #[cfg(windows)]
+            let dscp = transport.dscp_flow.as_ref().map(|_| conf.dscp);
+            // Unix verifies the entire traffic class in a single readback.
+            #[cfg(not(windows))]
+            let dscp = transport.configured_egress_ecn.map(|_| conf.dscp);
+            measurements.enable_ecn(conf, dscp, transport.configured_egress_ecn);
         }
         if conf.reflected_control_no_ext_hdr {
             measurements.enable_ipv6_ext_control();
@@ -417,6 +437,8 @@ impl SenderRun {
         let mut run = Self {
             conf: Arc::clone(&shared_conf),
             label: None,
+            #[cfg(windows)]
+            _dscp_flow: transport.dscp_flow,
             socket,
             #[cfg(target_os = "linux")]
             egress: None,

@@ -561,6 +561,8 @@ fn sender_cos_marks_probes_and_observes_reverse_ecn_on_the_wire() {
                     .unwrap();
                 let stats = sender.finish();
                 let ecn = &stats["measurements"]["ecn"];
+                assert_eq!(ecn["requested_dscp"], 46);
+                assert_eq!(ecn["configured_egress_dscp"], 46, "{ip}: {ecn}");
                 assert_eq!(ecn["configured_egress_ecn"], 2, "{ip}: {ecn}");
                 assert_eq!(ecn["reply_ip_ecn"][usize::from(reverse)], 1, "{ip}: {ecn}");
                 assert_eq!(ecn["forward"]["transitions"][2][usize::from(forward)], 1);
@@ -649,6 +651,10 @@ fn sender_cos_fields_and_automatic_ect_response_reach_the_wire() {
                 #[cfg(target_os = "windows")]
                 if include_cos {
                     let report = &stats["measurements"]["ecn"];
+                    assert_eq!(report["requested_dscp"], 46);
+                    let dscp = report.get("configured_egress_dscp").unwrap();
+                    // A provider can refuse qWAVE for loopback. ECN is independent.
+                    assert!(dscp.is_null() || dscp == 46);
                     if ecn == 3 {
                         // EC1 still requests CE, but Winsock forbids originating CE.
                         assert!(report["configured_egress_ecn"].is_null());

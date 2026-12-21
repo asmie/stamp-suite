@@ -25,7 +25,8 @@ The supported profile includes the reflector's DSCP and ECN admission policy
 AIMD rate response to CE marks. The sender reads reverse-path ECN from IP
 metadata on Linux, macOS, FreeBSD and Windows. When reverse metadata is
 unavailable the sender can still use EC2 feedback in the reflected CoS TLV.
-Windows leaves DSCP to the system because the legacy Winsock
+Windows senders request [nonzero probe DSCP](../usage.md#cos-profiles)
+through qWAVE. Windows reflectors leave DSCP to the system because the legacy Winsock
 [IP_TOS option](https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-ip-socket-options)
 cannot reliably set it. The reflector reports RPD=01 and uses separate
 [Winsock ECN control messages](https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn)
@@ -127,8 +128,15 @@ allows applications to send ECT and Not-ECT but rejects an explicit CE send.
 The sender uses `WSASendMsg` to mark probes with the three permitted values.
 `winsock_probe_marks_reach_the_peer_before_forward_comparison` checks IPv4
 and IPv6 peer metadata, and `winsock_probe_fallback_is_bounded_and_keeps_the_baseline_unknown`
-checks injected failures before the first send. Windows probe DSCP still
-depends on system policy. Loopback cannot establish in-path CE behavior.
+checks injected failures before the first send. Loopback cannot establish
+in-path CE behavior.
+
+`src/sender/socket/qwave.rs::qwave_keeps_one_verified_flow_until_the_last_schedule_exits`
+and `src/sender/socket/qwave.rs::qwave_discards_denied_unreadable_or_remarked_flows_before_fallback`
+use injected results to verify the unshifted DSCP, readback and cleanup.
+The [optional native check](../releasing.md#windows-runtime-gate) requires
+a real route and permission to set DSCP. Native readback and external wire
+capture remain unverified.
 `missing_reply_metadata_keeps_forward_ce` checks the independent forward
 response when the receive extension is unavailable.
 

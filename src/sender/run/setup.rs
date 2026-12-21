@@ -147,9 +147,6 @@ pub(super) async fn open_socket(
     };
     #[cfg(target_os = "windows")]
     let configured_egress_ecn = {
-        if conf.cos && conf.dscp != 0 {
-            log::warn!("Windows uses system DSCP policy for probes. DSCP1 still requests the reply marking");
-        }
         if conf.cos && conf.ecn == 3 {
             log::warn!("Winsock cannot originate CE. Probes use system ECN policy");
         }
