@@ -277,6 +277,13 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     loss, delayed or duplicate marks, recovery and Type 12 response bounds.
     Review the RFC 8085 exclusion in the Type 12 matrix and document which
     requirements apply to STAMP. Validate under controlled bottleneck load.
+
+    **25a implemented.** [Classic ECN feedback](conformance/draft-stamp-cos-ecn.md#sender-rate-response)
+    groups CE from probes in flight and limits recovery to fresh, timely
+    feedback. Tests cover reordering, duplicates, the interval cap and
+    signed Type 12 copies. Loss response, the RFC 8085 review and controlled
+    bottleneck tests remain open.
+
 26. **Implement and qualify L4S separately.** Specify scalable response,
     feedback accuracy and fallback conditions before enabling ECT(1) operation
     with a scalable controller. Test sustained and sparse marking, overload,

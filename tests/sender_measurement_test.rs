@@ -1693,3 +1693,62 @@ fn sender_reports_ipv6_ext_control_only_for_admitted_unique_replies() {
         );
     }
 }
+
+#[test]
+fn classic_ecn_counts_signed_burst_marks_but_backs_off_once() {
+    for ip in ["127.0.0.1", "::1"] {
+        for ecn in ["2", "1"] {
+            let peer = UdpSocket::bind((ip, 0)).unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let sender = Sender::start_profile(
+                &peer,
+                true,
+                3,
+                3,
+                false,
+                &[
+                    "--cos",
+                    "--ecn",
+                    ecn,
+                    "--send-delay",
+                    "150",
+                    "--ecn-recovery-step",
+                    "10",
+                ],
+            );
+            warm_up_burst(&peer, Mode::Authenticated);
+            let mut probe = [0; 512];
+            let (len, source) = peer.recv_from(&mut probe).unwrap();
+            let request = &probe[..len];
+            Mode::Authenticated.assert_sealed(request);
+            assert_eq!(&request[120..128], &[0x80, 12, 0, 12, 0, 0, 0, 3]);
+            // Two marked copies separated by a clean one. Replay the first
+            // verbatim to exercise deduplication before either rate policy.
+            for (index, ec2) in [3, 2, 3].into_iter().enumerate() {
+                let (response, _) = build_reply(request, true, 10 + index as u32, |bytes| {
+                    bytes.extend_from_slice(&[0, 4, 0, 4, 0, ec2 << 2, request[118] | 0x30, 0]);
+                    bytes.push(0);
+                    bytes.extend_from_slice(&request[121..136]);
+                });
+                peer.send_to(&response, source).unwrap();
+                if index == 0 {
+                    peer.send_to(&response, source).unwrap();
+                }
+            }
+            let stats = sender.finish();
+            let m = &stats["measurements"];
+            assert_eq!(m["unique_replies"], 6);
+            assert_eq!(m["duplicate_replies"], 1);
+            assert_eq!(m["ecn"]["received_ec2"][3], 2);
+            let c = &stats["congestion"];
+            assert_eq!(c["ce_replies"], 2);
+            if ecn == "2" {
+                assert_eq!(c["backoffs_applied"], 1);
+                assert_eq!(c["current_interval_ms"], 300.0);
+            } else {
+                assert_eq!(c["backoffs_applied"], 2);
+                assert_eq!(c["current_interval_ms"], 580.0);
+            }
+        }
+    }
+}

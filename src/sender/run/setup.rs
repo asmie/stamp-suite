@@ -286,7 +286,11 @@ pub(super) fn congestion_controller(
                 ""
             }
         );
-        CongestionState::new(params)
+        if conf.ecn == 2 {
+            CongestionState::classic(params, Duration::from_secs(u64::from(conf.timeout)))
+        } else {
+            CongestionState::new(params)
+        }
     })
 }
 

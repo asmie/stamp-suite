@@ -425,11 +425,11 @@ fn process_response_at(
             .get(&seq)
             .or_else(|| ctx.measurements.as_ref().and_then(|m| m.probe(seq)));
         (
-            probe.map(|p| p.wire_timestamp),
+            probe.map(|p| (p.wire_timestamp, p.send_time)),
             probe.and_then(|p| p.reply_key.as_ref()).or(ctx.hmac_key),
         )
     };
-    let wire_timestamp;
+    let probe_times;
     let mut reply_tlvs = None;
 
     // Parse the reply and, in extension mode, validate its TLVs. Lenient
@@ -452,7 +452,7 @@ fn process_response_at(
             let base = &ext_packet.base;
             let seq_num = base.sess_sender_seq_number;
             let reply_key;
-            (wire_timestamp, reply_key) = probe_for(seq_num);
+            (probe_times, reply_key) = probe_for(seq_num);
             let recv_ts = base.receive_timestamp;
             let send_ts = base.timestamp;
             let ttl = base.sess_sender_ttl;
@@ -537,7 +537,7 @@ fn process_response_at(
                 ReflectedPacketAuthenticated::from_bytes_lenient_with_canonical(data);
             let seq_num = packet.sess_sender_seq_number;
             let reply_key;
-            (wire_timestamp, reply_key) = probe_for(seq_num);
+            (probe_times, reply_key) = probe_for(seq_num);
             let recv_ts = packet.receive_timestamp;
             let send_ts = packet.timestamp;
             let ttl = packet.sess_sender_ttl;
@@ -572,7 +572,7 @@ fn process_response_at(
         ext_packet.tlvs.validate_known_tlv_lengths();
         let base = &ext_packet.base;
         let reply_key;
-        (wire_timestamp, reply_key) = probe_for(base.sess_sender_seq_number);
+        (probe_times, reply_key) = probe_for(base.sess_sender_seq_number);
 
         // Validate TLVs if present
         let telemetry = if ext_packet.has_tlvs() || want_msid {
@@ -634,7 +634,7 @@ fn process_response_at(
     } else {
         // Parse base packet only (lenient)
         let packet = ReflectedPacketUnauthenticated::from_bytes_lenient(data);
-        wire_timestamp = probe_for(packet.sess_sender_seq_number).0;
+        probe_times = probe_for(packet.sess_sender_seq_number).0;
         (
             packet.sess_sender_seq_number,
             packet.receive_timestamp,
@@ -650,7 +650,7 @@ fn process_response_at(
     // Match the original wire T1 before deduplication, SSID policy, learning or
     // control feedback. A sequence number alone can name a newer probe after
     // wrap/reuse. Retained history permits valid late replies and burst copies.
-    let Some(wire_timestamp) = wire_timestamp else {
+    let Some((wire_timestamp, sent)) = probe_times else {
         if let Some(m) = ctx.measurements.as_mut() {
             m.unknown_reply();
         }
@@ -714,6 +714,7 @@ fn process_response_at(
     let reference = crate::time::unix_now().0;
     let remote_error = ErrorEstimate::from_wire(reflector_error);
 
+    let pending = ctx.pending.get(&seq_num);
     if let Some(measurements) = ctx.measurements.as_mut() {
         let key = ReplyKey {
             sender: seq_num,
@@ -721,7 +722,7 @@ fn process_response_at(
             reflector: reflector_seq,
             t3: reflector_send_ts,
         };
-        let Some((probe, ordinal)) = measurements.accept(key, ctx.pending.get(&seq_num)) else {
+        let Some((probe, ordinal)) = measurements.accept(key, pending) else {
             return; // duplicate or outside retained sent-probe history
         };
         let send_time = probe.send_time;
@@ -752,7 +753,7 @@ fn process_response_at(
         });
         if let (Some(ber), Some(sent_padding)) = (ctx.ber.as_mut(), ber_padding) {
             ber.received(recv_time);
-            if ber.control_requested || ctx.pending.contains_key(&seq_num) {
+            if ber.control_requested || pending.is_some() {
                 let integrity_ok = telemetry
                     .as_ref()
                     .is_some_and(|t| t.hmac.permits_measurements());
@@ -776,10 +777,10 @@ fn process_response_at(
         let forward_ce = telemetry.as_ref().is_some_and(|info| info.forward_ce);
         let reverse_ce = reply_ecn == Some(0b11);
         if forward_ce || reverse_ce {
-            state.controller.on_ce_observed();
+            state.on_ce(sent, recv_time);
             log::info!(
                 "ECN congestion response: CE observed on seq={} (forward={} reverse={}); \
-                 send interval backed off to {:?} (draft-ietf-bpm-stamp-cos-ecn-00 §3.4)",
+                 current send interval {:?} (draft-ietf-bpm-stamp-cos-ecn-00 §3.4)",
                 seq_num,
                 forward_ce,
                 reverse_ce,
@@ -793,7 +794,7 @@ fn process_response_at(
             // Absence of usable forward feedback is not a clean observation.
             // Recovery needs one unambiguous CoS report, including verified
             // TLV integrity when keyed. CE from either direction still wins.
-            state.controller.on_clean_reply();
+            state.on_clean(sent, recv_time, pending.is_some());
         }
     }
 

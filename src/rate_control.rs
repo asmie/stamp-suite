@@ -1,16 +1,9 @@
 //! Sender congestion response (draft-ietf-bpm-stamp-cos-ecn-00 §3.4).
 //!
-//! The send loop reports CE from the CoS EC2 field or reply IP header to
-//! `AimdController::on_ce_observed`, and clean replies to
-//! `AimdController::on_clean_reply` only with usable non-CE CoS feedback and
-//! no observed reverse CE. Missing feedback does not authorize recovery.
-//! The controller supplies the next send
-//! interval through `AimdController::current_interval`; it owns no timers.
-//!
-//! This provides CE response capability, not a demonstrated RFC 3168/9330
-//! controller: recovery is per clean reply, without RTT epochs or a congestion
-//! window. ECT(1) marking alone does not implement scalable L4S control. See
-//! doc/conformance/draft-stamp-cos-ecn.md for the remaining consistency limits.
+//! The sender admits feedback before changing the interval. Classic ECN
+//! groups in-flight probes in `sender/congestion.rs`. This arithmetic layer
+//! owns no timers. ECT(1) marking alone does not implement scalable L4S
+//! control. See doc/conformance/draft-stamp-cos-ecn.md for the limits.
 
 use std::time::Duration;
 
@@ -28,14 +21,14 @@ pub struct AimdParams {
     /// `AimdController::on_clean_reply` and the starting point on
     /// construction.
     pub base_interval: Duration,
-    /// Multiplicative factor applied to the current interval on each CE
-    /// observation (`--ecn-backoff-factor`). Must be `> 1.0` for a CE to
+    /// Multiplicative factor applied to the current interval on each admitted
+    /// backoff (`--ecn-backoff-factor`). Must be `> 1.0` for a CE to
     /// have any effect; the controller does not enforce this itself.
     pub backoff_factor: f64,
     /// Upper bound on the interval a backoff can reach (`--ecn-max-delay`).
     pub max_interval: Duration,
-    /// Additive amount subtracted from the current interval after each
-    /// clean (non-CE) reply, on the way back down to `base_interval`
+    /// Additive amount subtracted from the current interval at each
+    /// recovery step, on the way back down to `base_interval`
     /// (`--ecn-recovery-step`).
     pub recovery_step: Duration,
 }
@@ -44,14 +37,11 @@ pub struct AimdParams {
 /// in the sender's stats output (`stats::CongestionSummary`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AimdStats {
-    /// Number of times `AimdController::on_ce_observed` was called, that is,
-    /// CE-marked replies seen on the forward or reverse path. A reply flagged
-    /// in both directions counts once, since only one backoff step is applied
-    /// per reply.
+    /// Distinct CE-marked replies, including those grouped into an earlier
+    /// backoff. A reply marked in both directions counts once.
     pub ce_observations: u64,
-    /// Number of times a CE observation actually grew the interval (i.e.
-    /// excludes CE observations that arrived while already saturated at
-    /// `max_interval`).
+    /// Number of interval increases. Grouped marks and marks at the
+    /// configured cap still count toward `ce_observations`.
     pub backoffs_applied: u64,
     /// Current controlled interval.
     pub current_interval: Duration,
@@ -62,7 +52,7 @@ pub struct AimdStats {
 }
 
 /// AIMD controller expressed in send intervals.
-/// CE multiplies the interval up to `max_interval`; each clean reply subtracts
+/// Backoff multiplies the interval up to `max_interval`. Recovery subtracts
 /// `recovery_step` down to `base_interval`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AimdController {
@@ -114,11 +104,17 @@ impl AimdController {
         (self.current.as_secs_f64() / base_secs).max(1.0)
     }
 
+    /// Count a distinct CE-marked reply even when its flight has already
+    /// triggered congestion control.
+    pub(crate) fn count_ce(&mut self) {
+        self.ce_observations += 1;
+    }
+
     /// Records a CE-marked reply: multiplicatively grows the interval
     /// (capped at `params.max_interval`), per draft-ietf-bpm-stamp-cos-ecn-00
     /// §3.4 (observe EC2 and be capable of reducing the rate on CE).
     pub fn on_ce_observed(&mut self) {
-        self.ce_observations += 1;
+        self.count_ce();
         // Multiplying zero cannot grow it; bump to a floor first so backoff
         // from "as fast as possible" is real.
         let floor = if self.current.is_zero() {

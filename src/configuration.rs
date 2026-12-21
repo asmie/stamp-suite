@@ -821,8 +821,9 @@ pub struct Configuration {
     #[clap(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..4), help_heading = "Class of Service and ECN", hide_short_help = true)]
     pub ecn: u8,
 
-    /// Multiply the send interval by this factor on each CE-marked reply,
-    /// capped at `--ecn-max-delay` (draft-ietf-bpm-stamp-cos-ecn-00 §3.4).
+    /// Multiply the send interval on CE, capped at `--ecn-max-delay`.
+    /// ECT(0) backs off once for probes already in flight. ECT(1) backs
+    /// off per marked reply (draft-ietf-bpm-stamp-cos-ecn-00 §3.4).
     /// Must exceed 1.0. Active with `--cos` and `--ecn` ECT0 (2) or ECT1 (1).
     /// See `--ecn-recovery-step` for recovery pacing.
     #[clap(
@@ -845,9 +846,9 @@ pub struct Configuration {
     )]
     pub ecn_max_delay: u32,
 
-    /// AIMD recovery in milliseconds per usable non-CE CoS reply, down to
-    /// --send-delay. Missing or unusable CoS holds the interval; observed CE
-    /// still backs off (draft-ietf-bpm-stamp-cos-ecn-00 §3.4).
+    /// Subtract this many milliseconds on usable non-CE feedback, down to
+    /// --send-delay. ECT(0) requires a timely first reply to a probe sent
+    /// after the last rate decision. ECT(1) recovers per usable clean reply.
     #[clap(
         long,
         default_value_t = 50,

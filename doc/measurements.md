@@ -505,6 +505,13 @@ absent. The counters cover accepted distinct reply copies, including retained
 late replies and additional burst copies. Duplicates, wrong SSIDs, stale
 echoed timestamps and rejected replies are not counted.
 
+For an active [ECN controller](usage.md#cos-profiles), `congestion.ce_replies`
+counts distinct accepted replies with CE in either direction. A reply
+marked in both directions counts once. `congestion.backoffs_applied` counts
+actual interval increases. With ECT(0), several marks from probes already
+in flight can cause one increase. At the interval cap, further CE marks
+increase only the observation count.
+
 `cos_profile` records the [CoS profile](usage.md#cos-profiles).
 `requested_ecn` is the configured probe marking and, in the default `draft`
 profile, the EC1 request. With `rfc8972`, the sender ignores both reserved

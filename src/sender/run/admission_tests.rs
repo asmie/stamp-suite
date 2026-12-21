@@ -251,6 +251,11 @@ async fn retained_late_and_additional_copies_require_the_original_echo() {
             receive(&mut sender, &copy);
             assert_eq!(sender.measurements.snapshot().additional_replies, 1);
             assert_eq!(sender.measurements.snapshot().unique_replies, 2);
+            // A late first mark still backs off. The replay is ignored and
+            // the distinct second copy counts without multiplying again.
+            let congestion = sender.congestion.as_ref().unwrap().summary();
+            assert_eq!(congestion.ce_replies, 2);
+            assert_eq!(congestion.backoffs_applied, 1);
         }
     }
 }

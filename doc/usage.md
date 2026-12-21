@@ -676,19 +676,31 @@ class is missing or it cannot apply either the requested or fallback DSCP.
 On Windows, the reflector requires qWAVE to confirm the selected DSCP.
 Unrelated requests and opaque echoes keep their usual handling.
 
-**ECN response.** `--cos` with `--ecn 1` or `--ecn 2` turns on AIMD pacing. A
-CE-marked reply multiplies the send interval by `--ecn-backoff-factor`, up to
+**ECN response.** `--cos` with `--ecn 1` or `--ecn 2` turns on AIMD pacing.
+A backoff multiplies the send interval by `--ecn-backoff-factor`, up to
 `--ecn-max-delay` milliseconds. If the multiplication would round back to the
 same interval, the sender adds 1 ns instead (the resolution of the duration
 type), still without going past the cap. This keeps factors very close to 1
 from stalling. It does not mean the wire timing is accurate to a nanosecond.
 
-Each reply with exactly one usable non-CE CoS report and no reverse CE
-shortens the interval by `--ecn-recovery-step` milliseconds, down to
-`--send-delay`. Missing, ambiguous or unusable CoS feedback leaves the
-interval as it is. With a key configured, recovery needs a verified TLV HMAC,
-so an unsigned or unverifiable report cannot speed up sending. Such replies can
-still give valid RTT and loss observations from the base packet.
+With **ECT(0)** (`--ecn 2`), the first CE mark in either direction covers
+all probes already sent when that feedback arrives. Further marks from
+those probes still count, including marks on other burst copies. Only a
+probe sent after that response can trigger another backoff. For example,
+three marked copies of one probe at a 100 ms base interval produce one
+backoff to 200 ms with the default factor.
+
+Recovery subtracts `--ecn-recovery-step` milliseconds, down to
+`--send-delay`. With ECT(0), only the first accepted reply to a pending
+probe sent after the previous backoff or recovery can shorten the interval.
+The reply must arrive before any configured timeout. A CE mark at the
+interval cap still blocks recovery from older probes.
+
+With **ECT(1)** (`--ecn 1`), each distinct marked reply triggers backoff
+and each usable clean reply allows recovery. This provides no L4S guarantee.
+Both modes require exactly one usable non-CE CoS report and no observed
+reverse CE for recovery. With a key configured, recovery requires a verified
+TLV HMAC. Missing or ambiguous reports can still give valid RTT samples.
 
 Backoff also pushes back the deadline of the next pending probe. With a
 Poisson schedule it scales the gap that was already drawn. Each backoff is
@@ -736,9 +748,10 @@ with system DSCP and RPD=01. Other unverified CoS replies count as
 drops the affected datagram as `send_failed`, even for ordinary traffic.
 See the [Windows lab checks](releasing.md#windows-runtime-gate).
 
-**Burst pacing.** `--ecn-backoff-factor` also scales the Type-12 interval
-of later requests, including Access Report retries. The number of reply copies requested stays the same.
-While the sender is backed off, a zero burst interval is raised to 1 ms and
+**Burst pacing.** CE resets an active [Type 12 burst](#burst-replies-type-12)
+to one unpadded reply. When complete feedback permits multiple copies again,
+the sender scales the requested gap by the current backoff factor, including
+on Access Report retries. While backed off, a zero burst interval is raised to 1 ms and
 then scaled by the same factor. Control-only requests keep their required zero
 interval. With `--send-delay 0`, the 1 ms burst floor stays in force at a 1 ms
 ECN cap and during partial recovery below 1 ms. It goes away only when the

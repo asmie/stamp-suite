@@ -542,8 +542,7 @@ pub struct CongestionSummary {
     /// by both counts once.
     pub ce_replies: u64,
     /// Number of times a CE observation actually grew the send interval
-    /// (excludes CE observations that arrived with the interval already at
-    /// the `--ecn-max-delay` cap).
+    /// (excludes marks in an already covered flight or at the interval cap).
     pub backoffs_applied: u64,
     /// The send interval in effect when the run ended, milliseconds.
     pub current_interval_ms: f64,

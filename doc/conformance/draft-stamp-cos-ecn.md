@@ -56,7 +56,7 @@ remarking, so deployments still need packet captures.
 | cos-ecn-3.4-1 | Observe EC2 and be capable of reducing the sending rate on CE [multiple CoS packets within an RTT with ECT0 or ECT1] | MUST | Sender | Compliant | `src/sender/validate.rs::validate_reflected_tlvs`, `src/sender.rs::process_response`, `on_ce_observed` (`src/rate_control.rs`). `test_process_response_forward_path_ce_backs_off_congestion_controller` (`src/sender/tests.rs`). See [sender rate response](#sender-rate-response). Binary test: `tests/sender_measurement_test.rs::sender_cos_fields_and_automatic_ect_response_reach_the_wire` verifies automatic ECT0/ECT1 controller activation and a CE backoff with independent peer signatures. |
 | cos-ecn-3.4-2 | Observe reflected IP ECN and be capable of reducing the sending rate on CE [ECT0 or ECT1 in EC1] | MUST | Sender | Partial | `AimdController` (`src/rate_control.rs`). Tests: `test_process_response_forward_path_ce_backs_off_congestion_controller`, `test_process_response_reverse_path_ce_backs_off_congestion_controller` (`src/sender/tests.rs`). The independent peer in `tests/sender_measurement_test.rs::sender_cos_marks_probes_and_observes_reverse_ecn_on_the_wire` checks both directions on Linux, macOS and FreeBSD. Windows uses `src/net_policy/winsock_ecn.rs`. The native test `reply_ecn_changes_per_datagram_on_one_socket` covers ECT and Not-ECT. A real Windows reverse CE path remains unverified. |
 | cos-ecn-3.4-3 | Observe reflected IP ECN and be capable of adjusting future Reflected Test Packet Control parameters on CE [CoS TLV with Type 12] | MUST | Sender | Partial | CE returns Type 12 to one unpadded reply. When complete feedback permits another burst, normal sends and Access Report retries use the current AIMD interval scale. See `src/sender/run/admission_tests.rs::type12_growth_requires_distinct_signed_copies_and_restarts_after_c_or_ce`, `test_wait_phase_retransmit_still_carries_scaled_control_tlv` and `ce_backoff_paces_zero_interval_bursts_but_preserves_control_only_zero` (`src/sender/tests.rs`). Windows reverse CE and the resulting change to the next Type 12 request still need in-path verification. |
-| cos-ecn-3.4-4 | Congestion response must be consistent with RFC 3168 and RFC 9330. | MUST | Sender | Partial | `src/rate_control.rs::AimdController` reduces the requested rate on CE, including Type 12 pacing, but per-reply interval recovery is not an RTT/window-based Classic controller or a demonstrated scalable L4S controller. See [response limits](#response-limits); full consistency evidence remains open. |
+| cos-ecn-3.4-4 | Congestion response must be consistent with RFC 3168 and RFC 9330. | MUST | Sender | Partial | `src/sender/congestion.rs` groups ECT(0) feedback from probes already in flight. `src/rate_control.rs::AimdController` reduces the rate on CE, including Type 12 pacing. Equivalent loss response, Classic fairness and scalable L4S behavior remain open. See [response limits](#response-limits); full consistency evidence remains open. |
 | cos-ecn-3.4-5 | Enable congestion response except for controlled measurements agreed with network operators. | MUST | Sender | Compliant | `src/sender/run.rs::SenderRun::open` enables AIMD for CoS ECT0/ECT1 without a disable override. Test: `tests/sender_measurement_test.rs::sender_cos_fields_and_automatic_ect_response_reach_the_wire` invokes the binary in both families and all key modes, captures the originated CoS and verifies controller presence plus a backoff on signed forward CE. Default/no-CoS and CoS Not-ECT/CE inputs are negative controls. This establishes enablement/capability; controller consistency remains Partial below. |
 | cos-ecn-3.4-6 | For controlled measurements, limit rate and duration, including reflected traffic, and prevent impact outside the test. | SHOULD | Operator | N-A | Operator responsibility; [operator guidance](../usage.md#ecn-deployment-and-interpretation) maps duration/count, send delay and reflector caps. No controlled-measurement override is implemented. |
 | cos-ecn-4.1-1 | Both peers should support the extended CoS TLV. | SHOULD | Both | Compliant | `src/tlv/typed/cos.rs::ClassOfServiceTlv`; [deployment guidance](../usage.md#ecn-deployment-and-interpretation) requires checking peer support and on-wire behavior. |
@@ -279,16 +279,36 @@ changes no rate state (`mismatched_ssid_preserves_measurement_and_control_state`
 in `src/sender/tests.rs`). The sender enables
 AIMD pacing when `--cos` is set with ECT0 or ECT1 (`--ecn 2` or `--ecn 1`);
 `--ecn-backoff-factor`, `--ecn-max-delay` and `--ecn-recovery-step` tune it.
-`AimdController` backs off once per accepted CE reply. Reverse-path ECN comes
-from IP metadata and is not covered by STAMP HMAC.
+Reverse-path ECN comes from IP metadata outside STAMP HMAC coverage.
+
+For ECT(0), [RFC 3168 §5](https://www.rfc-editor.org/rfc/rfc3168.html#section-5)
+motivates grouping indications of congestion within one flight.
+`src/sender/congestion.rs` uses each target's monotonic send and receive
+times. A CE response covers all probes sent up to and including that
+instant. Additional marks on those probes contribute to `ce_replies`
+without moving the boundary or increasing the interval again. A new
+probe sent after that response can trigger a new backoff. Each mark
+still reaches the independent Type 12 feedback checks.
+
+Recovery requires a timely first reply to a pending probe sent after
+the previous rate decision. A CE mark at the cap starts a fresh window
+even though `backoffs_applied` stays unchanged. A recovery step never
+suppresses a subsequent CE response. ECT(1) retains per-reply pacing.
+
+Tests in `src/sender/congestion.rs` cover reordered feedback, timestamp
+ties, deadlines and the cap. The signed burst in
+`tests/sender_measurement_test.rs::classic_ecn_counts_signed_burst_marks_but_backs_off_once`
+includes a duplicate and a clean copy between two marks.
+`src/sender/run/admission_tests.rs::retained_late_and_additional_copies_require_the_original_echo`
+covers late copies after timeout.
 
 ### Response limits
 
 The default backoff factor of 2 doubles the interval and halves the requested
 probe rate, up to the configured maximum delay. It also scales future Type 12
 intervals; a zero burst interval uses a 1 ms floor before scaling while backed off.
-Control-only requests keep their required zero interval. Reply counts remain
-unchanged. Response remains enabled for CoS ECT0/ECT1 and has no
+Control-only requests keep their required zero interval. CE resets active
+bursts to one unpadded reply. Response remains enabled for CoS ECT0/ECT1 and has no
 controlled-measurement disable option.
 
 Duration rounding cannot stall backoff below the cap: factors just above one
@@ -331,10 +351,12 @@ precedence, including reverse IP CE when CoS is unusable. Tests:
 This is feedback admission, not an assertion that an unobserved reverse path
 is congestion-free or that non-CE proves the absence of bleaching.
 
-This demonstrates CE response capability. It does not establish all the
-consistency required by section 3.4. Recovery subtracts a fixed interval on
-each clean reply; it does not implement a congestion window, RTT epochs,
-Classic fairness evidence or an L4S scalable controller. In particular,
+These checks establish CE response capability. The ECT(0) flight boundary
+uses feedback arrival, without estimating RTT or maintaining a congestion
+window. Recovery subtracts a fixed interval. Missing replies alone do not
+trigger an equivalent rate cut. [RFC 8085 §3.1.5](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.5)
+calls for considering loss rate and response time. Rate selection under
+loss and coexistence at a bottleneck still need evaluation. In particular,
 using ECT(1) does not establish compliance with the L4S architecture in
 [RFC 9330 §4.3](https://www.rfc-editor.org/rfc/rfc9330.html#section-4.3).
 [RFC 3168 §6.1.2](https://www.rfc-editor.org/rfc/rfc3168.html#section-6.1.2)
