@@ -298,9 +298,12 @@ and BER. Run hardware checks as soon as the relevant code is ready.
 
     **25e implemented.** [Type 12 pacing](conformance/draft-asymmetrical-pkts.md#burst-timing)
     enforces each request's nominal burst span across periodic probes,
-    Poisson probes and Access Report retries. Path delay variation and
-    reflector dispatch lag can still cause overlap. Aggregate pacing and
-    rate selection using measured loss and RTT remain open.
+    Poisson probes and Access Report retries.
+
+    **25f implemented.** Multi-copy requests now include the session's
+    measured first-reply RTT in the completion estimate. Delayed first
+    replies can extend the wait. Single-copy pacing, aggregate pacing
+    and rate selection using measured loss and RTT remain open.
 
 26. **Implement and qualify L4S separately.** Specify scalable response,
     feedback accuracy and fallback conditions before enabling ECT(1) operation

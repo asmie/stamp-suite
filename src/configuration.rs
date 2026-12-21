@@ -1492,9 +1492,9 @@ impl Configuration {
         }
         Some(format!(
             "--send-delay {:?} is shorter than the {:.3} ms span of {} replies \
-             spaced {} ns apart. The sender waits for the requested burst span \
-             before sending another probe (RFC 10052 §5). Raise \
-             --send-delay to at least {} ms, or lower the count/interval.",
+             spaced {} ns apart. The sender waits for the burst span plus the \
+             measured first-reply RTT (RFC 10052 §5). Allow at least {} ms \
+             plus that RTT in --send-delay, or lower the count/interval.",
             self.send_delay.duration(),
             burst_ns as f64 / 1_000_000.0,
             self.reflected_control_count,

@@ -835,8 +835,15 @@ measurements. The pending record holds the actual requested count so
 a later change cannot alter the reply totals for that probe.
 
 Each successful multi-copy send sets a monotonic deadline from socket
-acceptance plus the requested first-to-last copy span. The timeline keeps
-this deadline separate from the drawn gap so congestion backoff scales
+acceptance plus the most recent first-reply RTT and the requested
+first-to-last copy span. The sender uses local monotonic times, so it
+needs no clock alignment. Each session stores one sample ordered by
+probe send time. Only the first distinct, validated echo of a request
+can update it. A slower first reply to the latest burst can extend the
+deadline to arrival plus the span encoded in that request. A valid
+CE-marked echo can supply timing while still resetting the copy count.
+
+The timeline keeps this deadline separate from the drawn gap so backoff scales
 only that gap. The later deadline wins, subject to the run duration. The
 next draw starts from that deadline to avoid catch-up after a long burst.
 A retry can extend the wait and a scheduled probe can postpone a retry.

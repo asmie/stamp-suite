@@ -233,8 +233,6 @@ pub(super) struct SenderRun {
     /// Reply window of the last successfully sent report retry. A delivery
     /// acknowledgement must not discard that probe's later burst copies.
     access_report_reply_deadline: Option<Instant>,
-    /// Earliest next Type 12 request, independent of feedback and eviction.
-    burst_end: Option<Instant>,
     /// TLVs sent with every probe; per-probe TLVs are added at build time.
     extra_tlvs: Vec<RawTlv>,
     /// Original TLVs for header reflection or BER on a known route; each
@@ -498,7 +496,6 @@ impl SenderRun {
             respond_to_loss,
             access_report_state,
             access_report_reply_deadline: None,
-            burst_end: None,
             extra_tlvs,
             probe_template,
             probe_size,
@@ -718,8 +715,9 @@ impl SenderRun {
                 interval,
             } = &mut wait
             {
-                // A timer-driven retry can start another burst mid-wait.
-                if let Some(end) = self.burst_end.take() {
+                // A retry can start a burst mid-wait, and a late first
+                // copy can extend its expected completion.
+                if let Some(end) = self.burst_deadline() {
                     timeline.hold_until(end.into());
                 }
                 let updated = timeline.back_off(gap, interval, self.send_interval());
@@ -1010,18 +1008,8 @@ impl SenderRun {
                         state.record_sent(Instant::now());
                     }
                 }
-                if let Some(burst) = &self.measurements.burst {
-                    if !burst.span.is_zero() {
-                        // T1 can precede a socket writability wait. Anchor the
-                        // hold at acceptance, before record_sent can evict state.
-                        let end = Instant::now() + burst.span;
-                        self.burst_end = Some(end);
-                        if let Some(state) = self.access_report_state.as_mut() {
-                            state.defer_retry_until(end);
-                        }
-                    }
-                }
                 self.record_sent(seq, stamp.at, stamp.t1);
+                self.defer_burst_retry();
                 if attach_access_report
                     && self
                         .access_report_state
@@ -1189,7 +1177,7 @@ impl SenderRun {
             .measurements
             .burst
             .as_mut()
-            .map_or(1, |b| b.sent(ordinal, send_time));
+            .map_or(1, |b| b.sent(ordinal, send_time, Instant::now));
         let probe = PendingPacket {
             requested,
             reply_key: self.key_updates.as_ref().and(self.send_mode.key()).cloned(),
@@ -1324,6 +1312,19 @@ impl SenderRun {
                 if tlv.tlv_type == TlvType::MicroSessionId {
                     *tlv = micro_session_request_tlv(id, Some(peer));
                 }
+            }
+        }
+        self.defer_burst_retry();
+    }
+
+    fn burst_deadline(&self) -> Option<Instant> {
+        self.measurements.burst.as_ref()?.deadline()
+    }
+
+    fn defer_burst_retry(&mut self) {
+        if let Some(end) = self.burst_deadline() {
+            if let Some(state) = &mut self.access_report_state {
+                state.defer_retry_until(end);
             }
         }
     }

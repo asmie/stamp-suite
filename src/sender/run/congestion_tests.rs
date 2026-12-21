@@ -85,7 +85,7 @@ async fn backed_off_zero_base_bursts_keep_the_floor_on_wire() {
                         echo.flags = Default::default();
                         let mut list = TlvList::new();
                         list.push(echo).unwrap();
-                        let count = burst.sent(ordinal, now);
+                        let count = burst.sent(ordinal, now, || now);
                         for _ in 0..count {
                             burst.reply(
                                 ordinal,
@@ -113,9 +113,7 @@ async fn backed_off_zero_base_bursts_keep_the_floor_on_wire() {
                         let attach_report = step % 2 == 1;
                         let before = Instant::now();
                         sender.send_probe(attach_report).await.unwrap();
-                        // This test drives send_probe directly, so consume the
-                        // floor as the normal receive loop would.
-                        let end = sender.burst_end.take();
+                        let end = sender.burst_deadline();
                         if expected_ns == 0 {
                             assert!(end.is_none());
                         } else {

@@ -716,10 +716,15 @@ fn peer(auth: bool) -> UdpSocket {
 // Acknowledge the first two levels without acknowledging any Access Report.
 // Echo the actual Type 12 fields and give each reply an independent sequence.
 fn warm_up_burst(peer: &UdpSocket, mode: Mode) {
-    warm_up_with_gap(peer, mode, 1_000_000);
+    warm_up_with_gap(peer, mode, 1_000_000, Duration::ZERO);
 }
 
-fn warm_up_with_gap(peer: &UdpSocket, mode: Mode, gap_ns: u32) -> Instant {
+fn warm_up_with_gap(
+    peer: &UdpSocket,
+    mode: Mode,
+    gap_ns: u32,
+    dispatch_delay: Duration,
+) -> Instant {
     let mut received = Instant::now();
     for expected in [1u16, 2] {
         let mut request = [0; 2048];
@@ -739,6 +744,9 @@ fn warm_up_with_gap(peer: &UdpSocket, mode: Mode, gap_ns: u32) -> Instant {
         assert_eq!(&control[6..8], &expected.to_be_bytes());
         let gap = if expected == 1 { 0 } else { gap_ns };
         assert_eq!(&control[8..12], &gap.to_be_bytes());
+        if expected == 2 && !dispatch_delay.is_zero() {
+            std::thread::sleep(dispatch_delay);
+        }
         control[0] = 0;
         for copy in 0..expected {
             let mut response = reply_with_extensions(request, mode.authenticated(), &control);
@@ -794,14 +802,16 @@ fn type12_span_holds_scheduled_probes_and_access_report_retries() {
             false,
             &args,
         );
-        // Even immediate completion of both copies must not release the
-        // next request early. A third-packet retry runs after the probe loop.
-        let second = warm_up_with_gap(&peer, Mode::Open, gap_ns);
+        // Delay first dispatch, then return both copies immediately. The
+        // full requested span must still follow that first observation.
+        let dispatch_delay = Duration::from_millis(180);
+        let second = warm_up_with_gap(&peer, Mode::Open, gap_ns, dispatch_delay);
         let mut request = [0; 2048];
         let (size, source) = peer.recv_from(&mut request).unwrap();
         let elapsed = second.elapsed();
         assert!(
-            elapsed + Duration::from_millis(50) >= Duration::from_nanos(u64::from(gap_ns)),
+            elapsed + Duration::from_millis(50)
+                >= dispatch_delay + Duration::from_nanos(u64::from(gap_ns)),
             "early Type 12 request after {elapsed:?}, args={args:?}"
         );
         let mut tail = request[44..size].to_vec();

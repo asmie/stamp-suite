@@ -627,7 +627,7 @@ window after the final retry. The Access Report timer runs both while probes
 are being paced and during the final reply wait, so long scheduled gaps or a
 longer `--timeout` do not delay retries. A retry can precede a scheduled
 probe delayed by congestion backoff. If a [Type 12 burst](#burst-replies-type-12)
-is still within its requested span, the retry waits until that span ends.
+is still within its estimated completion time, the retry waits until then.
 An acknowledgement during the wait cancels the retry. The final
 acknowledgement timeout stays unchanged when no retries remain.
 
@@ -1166,13 +1166,17 @@ or unusable control feedback return the sender to one unpadded reply.
 A fresh valid exchange allows growth again. Access Report retries use
 the same rules.
 
-After a successful send, the session waits at least
-`(requested copies - 1) × requested interval` before the next probe or
-Access Report retry. The interval includes any ECN scaling. A longer
-scheduled gap still applies to the next measurement. Early replies and
-loss of feedback leave the minimum wait in place. A single reply or a
-zero interval adds no delay. The final probe goes straight to reply
-collection.
+After a successful multi-copy request, the minimum wait before the next
+probe or Access Report retry is the first-reply RTT plus
+`(requested copies - 1) × requested interval`. The sender uses the
+latest validated first reply and includes any ECN scaling in the interval.
+Zero spacing still leaves the RTT. Single-copy requests add no wait.
+
+For example, three copies spaced 10 ms apart with a 15 ms first-reply
+RTT give a minimum wait of 35 ms. If the first copy arrives after 25 ms,
+the wait grows to 45 ms. Earlier replies cannot shorten the wait. A longer
+scheduled gap still applies to the next measurement. The final probe goes
+straight to reply collection.
 
 Every copy gets its own T3 and, in stateful mode, a sequence number assigned in
 transmission order. T2 and the echoed sender fields identify the original
@@ -1202,9 +1206,10 @@ apart. Include headers and retries in the
 Use periodic spacing with room for the round trip, the longest burst
 after backoff and timing variation. Set `--timeout` long enough to see
 the last reply. The startup warning compares configured values, while
-the runtime minimum uses each request. It covers the nominal copy span
-within one session. Variable path delay, late reflector dispatch and
-independently paced sessions can still cause overlapping replies.
+the runtime minimum uses each request and the session's observed RTT.
+This estimate includes reverse transit. If the first copy is lost,
+the next observed copy can make the estimate longer. Sudden delay changes,
+late dispatch and independent sessions can still cause overlapping replies.
 
 On shared paths, agree on limits for delay, loss and CE with the operator
 before starting. Monitor other traffic and stop the test if those limits
