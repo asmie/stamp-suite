@@ -259,6 +259,17 @@ the DSCP policy, per-copy signatures and ordinary replies after a burst.
 See the [lab procedure](../releasing.md#native-reflector-wire-test).
 Linux control runs leave native Windows and macOS results open.
 
+### Native sender qualification
+
+`tests/sender_measurement_test/lab.rs::native_sender_loopback_control`
+checks both profiles on a clean path and originates reverse CE and Not-ECT
+at the Linux peer for draft controls. The [paired lab tests](../releasing.md#native-sender-wire-test)
+`native_sender_wire` and `native_sender_peer` use a separate path device
+for directional marking. The peer checks the second authenticated Type 12
+request and the sender checks the transition counts, CE observations and
+controller interval. A peer pass alone cannot establish reverse reception.
+Native Windows results and sustained congestion response remain open.
+
 ### Sender rate response
 
 `validate_reflected_tlvs` reports forward-path CE only from a usable reflected

@@ -1,6 +1,10 @@
 //! Independent wire peer verifies sender summaries and final burst draining.
 #[path = "common/child.rs"]
 mod child;
+#[path = "common/cos_lab.rs"]
+mod cos_lab;
+#[path = "sender_measurement_test/lab.rs"]
+mod lab;
 #[path = "common/wire_hmac.rs"]
 mod wire_hmac;
 #[path = "common/wire_mode.rs"]
@@ -10,7 +14,7 @@ mod wire_mode;
 mod wire_tos;
 use child::ChildProcess;
 use std::{
-    net::UdpSocket,
+    net::{SocketAddr, UdpSocket},
     process::Command,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -29,8 +33,10 @@ impl Sender {
         extensions: bool,
         extra: &[&str],
     ) -> Self {
-        Self::start_endpoint(
-            peer.local_addr().unwrap(),
+        let target = peer.local_addr().unwrap();
+        Self::start_between(
+            SocketAddr::new(target.ip(), 0),
+            target,
             auth,
             count,
             copies,
@@ -39,8 +45,9 @@ impl Sender {
         )
     }
 
-    fn start_endpoint(
-        target: std::net::SocketAddr,
+    fn start_between(
+        local: SocketAddr,
+        target: SocketAddr,
         auth: bool,
         count: u32,
         copies: u16,
@@ -56,9 +63,9 @@ impl Sender {
                 "--remote-port",
                 &target.port().to_string(),
                 "--local-addr",
-                &ip,
+                &local.ip().to_string(),
                 "--local-port",
-                "0",
+                &local.port().to_string(),
                 "--count",
                 &count.to_string(),
                 "--hwtstamp",
@@ -115,6 +122,25 @@ fn reply(
     dm: [u32; 3],
     previous: Option<(u32, u64)>,
 ) -> (Vec<u8>, u64) {
+    build_reply(request, auth, reflected, |bytes| {
+        bytes.extend_from_slice(&[0, 5, 0, 12]);
+        for n in dm {
+            bytes.extend_from_slice(&n.to_be_bytes());
+        }
+        bytes.extend_from_slice(&[0, 7, 0, 16]);
+        let (previous_seq, previous_ts) = previous.unwrap_or((0, 0));
+        bytes.extend_from_slice(&previous_seq.to_be_bytes());
+        bytes.extend_from_slice(&previous_ts.to_be_bytes());
+        bytes.extend_from_slice(&[2, 0, 0, 0]);
+    })
+}
+
+fn build_reply(
+    request: &[u8],
+    auth: bool,
+    reflected: u32,
+    extensions: impl FnOnce(&mut Vec<u8>),
+) -> (Vec<u8>, u64) {
     let base = if auth { 112 } else { 44 };
     let (ts, err, rx, seq, echo, echo_err, ttl) = if auth {
         (16, 24, 32, 48, 64, 72, 80)
@@ -132,15 +158,7 @@ fn reply(
     bytes[echo..echo + 8].copy_from_slice(&request[ts..ts + 8]);
     bytes[echo_err..echo_err + 2].copy_from_slice(&request[err..err + 2]);
     bytes[ttl] = 64;
-    bytes.extend_from_slice(&[0, 5, 0, 12]);
-    for n in dm {
-        bytes.extend_from_slice(&n.to_be_bytes());
-    }
-    bytes.extend_from_slice(&[0, 7, 0, 16]);
-    let (previous_seq, previous_ts) = previous.unwrap_or((0, 0));
-    bytes.extend_from_slice(&previous_seq.to_be_bytes());
-    bytes.extend_from_slice(&previous_ts.to_be_bytes());
-    bytes.extend_from_slice(&[2, 0, 0, 0]);
+    extensions(&mut bytes);
     if auth {
         let digest = sign(&[&bytes[..4], &bytes[base..]]);
         bytes.extend_from_slice(&[0, 8, 0, 16]);
@@ -152,18 +170,7 @@ fn reply(
 }
 
 fn reply_with_extensions(request: &[u8], auth: bool, tail: &[u8]) -> Vec<u8> {
-    let (mut bytes, _) = reply(request, auth, 10, [1, 1, 1], None);
-    let base = if auth { 112 } else { 44 };
-    bytes.truncate(base);
-    bytes.extend_from_slice(tail);
-    if auth {
-        let digest = sign(&[&bytes[..4], &bytes[base..]]);
-        bytes.extend_from_slice(&[0, 8, 0, 16]);
-        bytes.extend_from_slice(&digest);
-        let digest = sign(&[&bytes[..96]]);
-        bytes[96..112].copy_from_slice(&digest);
-    }
-    bytes
+    build_reply(request, auth, 10, |bytes| bytes.extend_from_slice(tail)).0
 }
 
 #[test]
@@ -544,7 +551,8 @@ fn sender_cos_marks_probes_and_observes_reverse_ecn_on_the_wire() {
                 } else {
                     socket.set_tos_v4(reply_tos).unwrap();
                 }
-                let sender = Sender::start_endpoint(
+                let sender = Sender::start_between(
+                    SocketAddr::new(target, 0),
                     endpoint,
                     auth,
                     1,

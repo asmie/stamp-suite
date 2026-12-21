@@ -266,6 +266,12 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     Linux loopback exercises the peer. Native reflector runs and sender
     feedback under in-path CE still need lab evidence.
 
+    **24i implemented.** The [native sender wire test](releasing.md#native-sender-wire-test)
+    pairs a real sender with an independent Linux peer. It checks DSCP,
+    directional ECN, the next Type 12 request and the reported backoff.
+    Linux namespace tests exercised both address families. Native Windows,
+    macOS and FreeBSD qualification still requires paired lab reports.
+
 25. **Verify Classic ECN behavior.** Map congestion requirements to the
     [sender controller](../src/sender/congestion.rs). Test feedback windows,
     loss, delayed or duplicate marks, recovery and Type 12 response bounds.

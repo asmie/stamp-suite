@@ -328,7 +328,9 @@ and `--ecn 2`. Expect traffic class 0x2a. Follow with an ordinary request
 from that port and check the reply against an unmarked baseline. Keep the
 captures and sender reports together.
 Use the [native reflector wire test](#native-reflector-wire-test) to check
-the reflector independently with a Linux peer.
+the reflector independently with a Linux peer. The [native sender wire
+test](#native-sender-wire-test) checks probe marking and congestion feedback
+without requiring a capture driver on the sender.
 
 When the sender picks its own source port, it retries on Windows `WSAEACCES`
 (10013), trying up to 128 candidate ports. An explicitly configured port, or
@@ -408,7 +410,73 @@ and captures from both sides of the rewrite. The report records supplied
 build details, addresses, hex payloads, configured probe traffic class and
 received reply traffic class. A `fail` event or an incomplete file cannot
 qualify a run. Record unavailable platforms separately. This checks the
-reflector and the path. Sender rate response needs separate evidence.
+reflector and the path. Check the sender separately as described below.
+
+### Native sender wire test
+
+Use two isolated hosts with the same checkout and a round trip comfortably
+below 300 ms. The [sender test](../tests/sender_measurement_test/lab.rs)
+starts the actual CLI. A Linux UDP peer checks both authenticated probes
+and sends signed replies using the public test key. Reserve the two UDP
+ports and use directly routable addresses without port translation. Stop
+any reflector on the peer port. Windows requires permission to set DSCP
+through [qWAVE](usage.md#cos-profiles).
+
+Build the test on both hosts before starting either side. Use
+`cargo test --locked --test sender_measurement_test --no-run` on Linux.
+On Windows add `--features ttl-pnet` to that command. Set the same addresses,
+sender platform, sender backend, revision, profile and path on both hosts.
+Use fresh report filenames for each run. These examples exercise reverse
+CE on a Windows sender after the lab device is configured to mark ECT(0)
+replies as CE. The tests never configure the device.
+
+Start the observation peer on Linux.
+
+```sh
+export STAMP_COS_SENDER=192.0.2.10:32861 STAMP_COS_REFLECTOR=192.0.2.20:32862
+export STAMP_COS_PLATFORM=windows STAMP_COS_BACKEND=winsock
+export STAMP_COS_REVISION="$(git rev-parse HEAD)"
+export STAMP_COS_PROFILE=draft STAMP_COS_PATH=reverse-ce
+export STAMP_COS_REPORT=peer-ipv4-reverse-ce.jsonl
+cargo test --locked --test sender_measurement_test -- \
+  --ignored --exact lab::peer::native_sender_peer --nocapture
+```
+
+Once the peer prints `Ready`, start the sender within 60 seconds. In
+PowerShell on Windows use the following commands.
+
+```powershell
+$env:STAMP_COS_SENDER = "192.0.2.10:32861"
+$env:STAMP_COS_REFLECTOR = "192.0.2.20:32862"
+$env:STAMP_COS_PLATFORM = "windows"
+$env:STAMP_COS_BACKEND = "winsock"
+$env:STAMP_COS_REVISION = git rev-parse HEAD
+$env:STAMP_COS_PROFILE = "draft"
+$env:STAMP_COS_PATH = "reverse-ce"
+$env:STAMP_COS_REPORT = "sender-ipv4-reverse-ce.jsonl"
+cargo test --locked --features ttl-pnet --test sender_measurement_test -- `
+  --ignored --exact lab::native_sender_wire --nocapture
+```
+
+On Unix use the same test name with the platform's Cargo features. Repeat
+the [five draft paths](#native-reflector-wire-test) and the clean `rfc8972`
+path for IPv4 and IPv6. Bracket IPv6 addresses on both hosts.
+
+Require one passing test on each host and a final `pass` in **both** JSON
+Lines files. Retain the matching pair, path counters and packet captures.
+The peer checks DSCP 46, probe ECN, signatures and the Type 12 request.
+The sender checks local DSCP and ECN setup, the directional measurements
+and the final controller interval.
+
+| Path | Copies requested by probes 1 and 2 | Replies received | Final interval |
+|---|---|---|---|
+| CE on either leg | 1, 1 | 2 | 1200 ms |
+| Clean or bleached | 1, 2 | 3 | 300 ms |
+
+Two CE observations each double the starting 300 ms interval. With RFC
+8972, the peer sends Not-ECT replies and the sender records the reverse
+comparison as unknown. These checks cover controller state and the next
+request. They do not measure scheduling precision or sustained congestion.
 
 ### Hardware timestamps
 

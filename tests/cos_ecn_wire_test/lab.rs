@@ -1,10 +1,9 @@
 //! Linux observation peer for a dedicated native reflector. The same
 //! exchange runs against a local child in CI, without requiring capture.
+use super::cos_lab::{self, CosPath};
 use super::{request, socket_option, verify_cos_reply, wire_tos, Mode, Reflector};
 use serde_json::json;
 use std::{
-    env,
-    fs::File,
     io::Write,
     net::{SocketAddr, UdpSocket},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -12,33 +11,7 @@ use std::{
 
 const MODE: Mode = Mode::Authenticated;
 
-#[derive(Clone, Copy)]
-struct Path {
-    rfc: bool,
-    forward: u8,
-    reverse: u8,
-}
-
-impl Path {
-    // All CoS probes leave with DSCP 51 and ECT(0). For draft replies
-    // EC1 also requests ECT(0). Only an external device changes these bits.
-    fn new(profile: &str, path: &str) -> Self {
-        let (forward, reverse) = match (profile, path) {
-            ("rfc8972", "clean") => (2, 0),
-            ("draft", "clean") => (2, 2),
-            ("draft", "forward-ce") => (3, 2),
-            ("draft", "reverse-ce") => (2, 3),
-            ("draft", "forward-bleach") => (0, 2),
-            ("draft", "reverse-bleach") => (2, 0),
-            _ => panic!("unsupported reflector profile/path: {profile}/{path}"),
-        };
-        Self {
-            rfc: profile == "rfc8972",
-            forward,
-            reverse,
-        }
-    }
-
+impl CosPath {
     fn verify(self, bytes: &[u8], tos: u8, dscp: u8) {
         // The reflector admits 0,10,46. DSCP1=34 forces the two profiles
         // to diverge: draft chooses 0 with C, RFC 8972 copies ingress 51.
@@ -74,7 +47,7 @@ fn peer(target: SocketAddr) -> UdpSocket {
     socket
 }
 
-fn exercise(target: SocketAddr, path: Path, mut evidence: impl Write) {
+fn exercise(target: SocketAddr, path: CosPath, mut evidence: impl Write) {
     let peers = [peer(target), peer(target)];
     let addresses = peers.each_ref().map(|p| p.local_addr().unwrap());
     assert_eq!(addresses[0].ip(), addresses[1].ip());
@@ -189,7 +162,7 @@ fn native_reflector_peer_loopback_control() {
             let mut evidence = Vec::new();
             exercise(
                 reflector.address,
-                Path::new(profile, "clean"),
+                CosPath::new(profile, "clean"),
                 &mut evidence,
             );
             let records: Vec<serde_json::Value> = std::str::from_utf8(&evidence)
@@ -209,28 +182,7 @@ fn native_reflector_peer_loopback_control() {
 #[test]
 #[ignore = "requires a dedicated stateful reflector, see doc/releasing.md"]
 fn native_reflector_wire() {
-    let required = |key| {
-        env::var(key)
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| panic!("set {key} for the lab run"))
-    };
-    let target: SocketAddr = required("STAMP_COS_REFLECTOR").parse().unwrap();
-    assert!(target.port() != 0 && !target.ip().is_unspecified() && !target.ip().is_multicast());
-    let profile = required("STAMP_COS_PROFILE");
-    let scenario = required("STAMP_COS_PATH");
-    let path = Path::new(&profile, &scenario);
-    let header = json!({
-        "schema_version": 1, "event": "start", "role": "reflector",
-        "target": target, "family": if target.is_ipv6() { 6 } else { 4 },
-        "platform": required("STAMP_COS_PLATFORM"), "backend": required("STAMP_COS_BACKEND"),
-        "revision": required("STAMP_COS_REVISION"), "profile": profile, "path": scenario
+    cos_lab::run("reflector", None, |target, path, report| {
+        exercise(target, path, report)
     });
-    let mut report = File::create_new(required("STAMP_COS_REPORT")).unwrap();
-    writeln!(report, "{header}").unwrap();
-    // Keep the mismatch and the original test failure, even if a write fails.
-    if let Err(failure) = std::panic::catch_unwind(|| exercise(target, path, &report)) {
-        let _ = writeln!(report, "{}", json!({"event": "fail"}));
-        std::panic::resume_unwind(failure);
-    }
 }

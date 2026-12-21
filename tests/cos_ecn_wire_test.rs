@@ -4,6 +4,8 @@
     any(feature = "ttl-nix", not(feature = "ttl-pnet"))
 ))]
 
+#[path = "common/cos_lab.rs"]
+mod cos_lab;
 #[path = "cos_ecn_wire_test/lab.rs"]
 mod lab;
 

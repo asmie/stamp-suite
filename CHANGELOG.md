@@ -25,6 +25,10 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Added
 
+- A [native sender wire test](doc/releasing.md#native-sender-wire-test)
+  checks DSCP and ECN feedback against a Linux peer, including the next
+  Type 12 request and reported backoff after CE.
+
 - A [Linux observation peer](doc/releasing.md#native-reflector-wire-test)
   checks native reflector DSCP, ECN, signed bursts and ordinary replies
   across two sender ports. It saves the exchange as JSON Lines.
