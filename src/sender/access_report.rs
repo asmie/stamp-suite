@@ -96,15 +96,16 @@ impl AccessReportRetransmitState {
         true
     }
 
-    /// A retry carries Type 12 too. It must wait for the previous request's
-    /// burst, even if an intervening measurement started that burst. Keep
-    /// the final acknowledgement timeout unchanged when no send remains.
-    pub(super) fn defer_retry_until(&mut self, end: Instant) {
-        if let AccessReportPhase::Armed { attempt, deadline } = &mut self.phase {
-            if *attempt < self.max_retries {
-                *deadline = (*deadline).max(end);
-            }
-        }
+    /// Keep the report timer intact. A single Type 12 reply can release
+    /// the pacing hold early, and exhaustion never requires another send.
+    pub(super) fn paced_deadline(&self, hold: Option<Instant>) -> Option<Instant> {
+        let AccessReportPhase::Armed { attempt, deadline } = self.phase else {
+            return None;
+        };
+        Some(match hold {
+            Some(end) if attempt < self.max_retries => deadline.max(end),
+            _ => deadline,
+        })
     }
 
     /// Postpones a due retransmission whose datagram was not sent by one timer
@@ -195,18 +196,21 @@ mod tests {
         let report = AccessReportTlv::new(1, 1);
         let mut state = AccessReportRetransmitState::new(timeout, 1, report);
         state.record_sent(now);
-        state.defer_retry_until(now);
-        assert_eq!(state.armed_deadline(), Some(now + timeout));
+        assert_eq!(state.paced_deadline(Some(now)), Some(now + timeout));
         let end = now + timeout * 2;
-        state.defer_retry_until(end);
-        assert!(!state.due(end - Duration::from_nanos(1)));
+        assert_eq!(state.paced_deadline(Some(end)), Some(end));
+        assert_eq!(state.paced_deadline(None), Some(now + timeout));
         assert_eq!(state.retransmissions(), 0);
         let mut acknowledged = state.clone();
         acknowledged.acknowledge(report);
+        assert_eq!(acknowledged.paced_deadline(Some(end)), None);
         assert!(!acknowledged.due(end));
         assert_eq!(acknowledged.outcome(), AccessReportOutcome::Acknowledged);
         assert!(state.record_sent(end));
-        state.defer_retry_until(end + timeout * 2);
+        assert_eq!(
+            state.paced_deadline(Some(end + timeout * 2)),
+            Some(end + timeout)
+        );
         assert!(!state.due(end + timeout));
         assert_eq!(state.outcome(), AccessReportOutcome::Aborted);
     }

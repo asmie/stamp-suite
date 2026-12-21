@@ -11,7 +11,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 - `--reflected-control-count` now sets a maximum. Burst sessions start
   with one unpadded reply and increase by one after each complete, valid
-  exchange. For multiple copies, the sender adds the measured first-reply
+  exchange. For one copy the sender waits for the matching reply or a
+  bounded deadline, including IPv6 extension-header control requests.
+  For multiple copies, the sender adds the measured first-reply
   RTT to the requested burst span before the next probe or Access Report
   retry. A delayed first copy can extend the wait.
   An explicit zero requests no replies. See

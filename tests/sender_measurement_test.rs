@@ -765,6 +765,115 @@ fn warm_up_with_gap(
 }
 
 #[test]
+fn type12_single_copy_waits_for_the_matching_reply_before_sending_again() {
+    // Both dynamic warm-up and the fixed IPv6 header request carry Type 12.
+    // Return C twice to keep the next requests at one copy.
+    for (mode, copies) in [(Mode::Open, 3), (Mode::Authenticated, 1)] {
+        let auth = mode.authenticated();
+        let peer = peer(auth);
+        let mut args = vec!["--send-delay", "0", "--timeout", "3"];
+        if copies == 1 {
+            args.push("--request-reply-ext-hdr");
+        }
+        let sender = Sender::start_profile(&peer, auth, 3, copies, false, &args);
+        let mut buf = [0; 512];
+        let mut previous = None;
+        for index in 0..3 {
+            let (len, source) = peer.recv_from(&mut buf).unwrap();
+            let request = &buf[..len];
+            mode.assert_sealed(request);
+            let mut control = request[mode.base()..mode.base() + 16].to_vec();
+            assert_eq!(&control[..8], &[0x80, 12, 0, 12, 0, 0, 0, 1]);
+            control[0] = if index < 2 { 0x10 } else { 0 };
+            if index < 2 {
+                let stale = previous.take().unwrap_or_else(|| {
+                    let mut wrong = request.to_vec();
+                    wrong[mode.timestamp()] ^= 1;
+                    reply_with_extensions(&wrong, auth, &control)
+                });
+                peer.send_to(&stale, source).unwrap();
+                peer.set_read_timeout(Some(Duration::from_millis(120)))
+                    .unwrap();
+                let error = peer.recv(&mut [0; 512]).expect_err("early Type 12 probe");
+                assert!(matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ));
+                peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            }
+            let response = reply_with_extensions(request, auth, &control);
+            peer.send_to(&response, source).unwrap();
+            previous = Some(response);
+        }
+        let stats = sender.finish();
+        assert_eq!(stats["packets_received"], 3);
+        assert_eq!(stats["measurements"]["mismatched_replies"], 1);
+        assert_eq!(stats["measurements"]["duplicate_replies"], 1);
+    }
+}
+
+#[test]
+fn type12_single_copy_releases_an_overdue_retry_after_the_probe_loop() {
+    let peer = peer(false);
+    // No timed expiry or final drain. The second probe carries no report,
+    // so the original delivery timer expires while its reply is outstanding.
+    let sender = Sender::start_profile(
+        &peer,
+        false,
+        2,
+        3,
+        false,
+        &[
+            "--send-delay",
+            "50ms",
+            "--timeout",
+            "0",
+            "--access-report",
+            "1",
+            "--access-report-timeout",
+            "1",
+            "--access-report-retries",
+            "1",
+        ],
+    );
+    let mut buffer = [0; 512];
+    let mut control = [0u8; 16];
+    control[..8].copy_from_slice(&[0x10, 12, 0, 12, 0, 0, 0, 1]);
+    let (size, source) = peer.recv_from(&mut buffer).unwrap();
+    assert_eq!(&buffer[44..48], &[0x80, 6, 0, 4]);
+    peer.send_to(
+        &reply_with_extensions(&buffer[..size], false, &control),
+        source,
+    )
+    .unwrap();
+    let (size, _) = peer.recv_from(&mut buffer).unwrap();
+    assert_eq!(&buffer[44..52], &[0x80, 12, 0, 12, 0, 0, 0, 1]);
+    peer.set_read_timeout(Some(Duration::from_millis(1250)))
+        .unwrap();
+    let error = peer
+        .recv(&mut [0; 512])
+        .expect_err("retry bypassed one-copy wait");
+    assert!(matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    ));
+    peer.send_to(
+        &reply_with_extensions(&buffer[..size], false, &control),
+        source,
+    )
+    .unwrap();
+    let (size, _) = peer.recv_from(&mut buffer).unwrap();
+    assert_eq!(&buffer[44..52], &[0x80, 6, 0, 4, 0x10, 1, 0, 0]);
+    let ack = reply_with_extensions(&buffer[..size], false, &[0, 6, 0, 4, 0x10, 1, 0, 0]);
+    peer.send_to(&ack, source).unwrap();
+    let stats = sender.finish();
+    assert_eq!(stats["packets_sent"], 3);
+    assert_eq!(stats["packets_received"], 3);
+    assert_eq!(stats["access_report"]["outcome"], "acknowledged");
+    assert_eq!(stats["access_report"]["retransmissions"], 1);
+}
+
+#[test]
 fn type12_span_holds_scheduled_probes_and_access_report_retries() {
     // The second request starts a burst. Exercise both orders of a retry
     // and a scheduled probe as well as a session without retries.

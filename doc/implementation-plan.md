@@ -11,7 +11,7 @@ it spans independent changes. Keep each intermediate revision buildable.
 |---|---|---|
 | [RFC 9503](conformance/rfc9503.md) | 1 partial. Nested flags on skipped or failed-integrity copies | 13–15 |
 | [RFC 9534](conformance/rfc9534.md) | 8 partial. Physical LAG qualification | 16–20 |
-| [RFC 10052](conformance/draft-asymmetrical-pkts.md) | 5 partial. Exact MTU sizing, copy spacing, burst overlap, in-service impact and congestion response | 9–12, 24–26 |
+| [RFC 10052](conformance/draft-asymmetrical-pkts.md) | 4 partial. Exact MTU sizing, copy spacing, in-service impact and congestion response | 9–12, 24–26 |
 | [IP header reflection -26](conformance/draft-stamp-ext-hdr.md) | 5 partial. Capture, reverse headers and selector ambiguity | 1–2, 21–23 |
 | [CoS/ECN -00](conformance/draft-stamp-cos-ecn.md) | 3 partial. Reverse feedback, Classic ECN and L4S behavior | 24–26 |
 | [Residual BER -02](conformance/draft-stamp-ber.md) | 5 partial. Validation, sizing, Type 12 and per-member operation | 9–12, 16–20, 27–29 |
@@ -302,8 +302,13 @@ and BER. Run hardware checks as soon as the relevant code is ready.
 
     **25f implemented.** Multi-copy requests now include the session's
     measured first-reply RTT in the completion estimate. Delayed first
-    replies can extend the wait. Single-copy pacing, aggregate pacing
-    and rate selection using measured loss and RTT remain open.
+    replies can extend the wait.
+
+    **25g implemented.** [Single-copy Type 12 pacing](conformance/draft-asymmetrical-pkts.md#burst-timing)
+    waits for a matching reply or a bounded deadline, including during
+    Access Report delivery. This completes expected per-session pacing
+    for asym-5-09. Aggregate pacing and rate selection using measured
+    loss and RTT remain open.
 
 26. **Implement and qualify L4S separately.** Specify scalable response,
     feedback accuracy and fallback conditions before enabling ECT(1) operation

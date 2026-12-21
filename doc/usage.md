@@ -624,10 +624,11 @@ Access Report. Retries continue after the main send loop ends, until the
 reflector acknowledges the report or the retries run out. A silent peer can
 therefore make a short run last longer, by the retry budget plus the reply
 window after the final retry. The Access Report timer runs both while probes
-are being paced and during the final reply wait, so long scheduled gaps or a
-longer `--timeout` do not delay retries. A retry can precede a scheduled
-probe delayed by congestion backoff. If a [Type 12 burst](#burst-replies-type-12)
-is still within its estimated completion time, the retry waits until then.
+are being paced and during the final reply wait. A retry can precede a
+scheduled probe delayed by congestion backoff. It observes the same
+[Type 12 pacing](#burst-replies-type-12) as a scheduled probe. If the
+timer expires while another probe is waiting for its single reply, the
+retry becomes eligible as soon as the reply arrives or that wait ends.
 An acknowledgement during the wait cancels the retry. The final
 acknowledgement timeout stays unchanged when no retries remain.
 
@@ -1166,11 +1167,19 @@ or unusable control feedback return the sender to one unpadded reply.
 A fresh valid exchange allows growth again. Access Report retries use
 the same rules.
 
+After sending a Type 12 request for one copy, the sender waits for a
+matching reply before the next probe or Access Report retry. This applies
+to warm-up, recovery and `--request-reply-ext-hdr`. A silent peer holds
+the sender for at most `--timeout` seconds. With `--timeout 0`, a
+three-second pacing limit applies without expiring the probe. If the
+request carried an Access Report, its own timer can end the wait sooner.
+Ordinary probes without Type 12 and zero-copy requests have no such wait.
+
 After a successful multi-copy request, the minimum wait before the next
 probe or Access Report retry is the first-reply RTT plus
 `(requested copies - 1) × requested interval`. The sender uses the
 latest validated first reply and includes any ECN scaling in the interval.
-Zero spacing still leaves the RTT. Single-copy requests add no wait.
+Zero spacing still leaves the RTT.
 
 For example, three copies spaced 10 ms apart with a 15 ms first-reply
 RTT give a minimum wait of 35 ms. If the first copy arrives after 25 ms,

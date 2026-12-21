@@ -41,7 +41,71 @@ async fn run_with(limit: u32, timeout: u8, extra: &[&str]) -> (SenderRun, UdpSoc
 }
 
 fn record(run: &mut SenderRun, seq: u32, time: Instant) {
-    run.record_sent(seq, time, generate_timestamp(ClockFormat::NTP));
+    run.record_sent(seq, time, generate_timestamp(ClockFormat::NTP), None);
+}
+
+#[tokio::test]
+async fn type12_single_copy_timeout_bounds_pacing_without_changing_loss_policy() {
+    for (timeout, args, wait_secs) in [
+        (0, &["--reflected-control-count", "3"][..], Some(3)),
+        (2, &["--reflected-control-count", "3"], Some(2)),
+        (2, &["--reflected-control-count", "0"], None),
+        (2, &[], None),
+    ] {
+        let (mut sender, _peer) = run_with(1, timeout, args).await;
+        let before = Instant::now();
+        record(&mut sender, 1, before);
+        let Some(seconds) = wait_secs else {
+            assert!(sender.burst_deadline().is_none());
+            continue;
+        };
+        let gap = Duration::from_secs(seconds);
+        let deadline = sender.burst_deadline().unwrap();
+        assert!((before + gap..=Instant::now() + gap).contains(&deadline));
+        sender.expire_at(deadline);
+        assert_eq!(sender.pending.contains_key(&1), timeout == 0);
+        assert_eq!(sender.packets_lost, u64::from(timeout != 0));
+    }
+}
+
+#[tokio::test]
+async fn type12_single_copy_rejects_an_older_answer_and_shutdown_interrupts_the_wait() {
+    let (mut sender, _peer) = run_with(2, 0, &["--reflected-control-count", "3"]).await;
+    let now = Instant::now();
+    // With no timed expiry, a probe can still be pending after its
+    // three-second pacing limit. Its first valid reply belongs to it alone.
+    record(&mut sender, 1, now - Duration::from_secs(4));
+    record(&mut sender, 2, now);
+    let end = sender.burst_deadline().unwrap();
+    reply(&mut sender, 1, true);
+    assert_eq!(sender.packets_received, 1);
+    assert_eq!(sender.burst_deadline(), Some(end));
+
+    let output = crate::stats::StatsOutput::new(crate::stats::OutputFormat::Json).unwrap();
+    let mut timeline = SendTimeline::new(now.into(), 0, None);
+    let gap = Duration::ZERO;
+    let wait = timeline.after_probe(gap, tokio::time::Instant::now);
+    let stop = sender.shutdown.clone();
+    let receive = sender.receive_until(
+        wait.deadline,
+        Wait::NextSend {
+            timeline: &mut timeline,
+            gap,
+            interval: sender.send_interval(),
+        },
+        &output,
+    );
+    tokio::pin!(receive);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), &mut receive)
+            .await
+            .is_err()
+    );
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(1), receive)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test]

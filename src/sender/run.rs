@@ -174,6 +174,13 @@ struct ProbeStamp {
     t1: u64,
 }
 
+/// A one-copy Type 12 request completes with the admitted base reply.
+/// The deadline also bounds the wait when the peer is silent.
+struct SingleReplyWait {
+    seq: u32,
+    until: Instant,
+}
+
 /// State of one sender run.
 pub(super) struct SenderRun {
     conf: Arc<Configuration>,
@@ -233,6 +240,7 @@ pub(super) struct SenderRun {
     /// Reply window of the last successfully sent report retry. A delivery
     /// acknowledgement must not discard that probe's later burst copies.
     access_report_reply_deadline: Option<Instant>,
+    single_reply: Option<SingleReplyWait>,
     /// TLVs sent with every probe; per-probe TLVs are added at build time.
     extra_tlvs: Vec<RawTlv>,
     /// Original TLVs for header reflection or BER on a known route; each
@@ -496,6 +504,7 @@ impl SenderRun {
             respond_to_loss,
             access_report_state,
             access_report_reply_deadline: None,
+            single_reply: None,
             extra_tlvs,
             probe_template,
             probe_size,
@@ -581,21 +590,20 @@ impl SenderRun {
                 .as_ref()
                 .is_some_and(|state| state.has_started() && !state.is_terminal())
         {
-            if self
-                .access_report_state
-                .as_mut()
-                .is_some_and(|state| state.due(Instant::now()))
-            {
-                self.send_probe(true).await?;
-                continue;
-            }
-            let Some(deadline) = self
-                .access_report_state
-                .as_ref()
-                .and_then(|state| state.armed_deadline())
-            else {
+            let Some(deadline) = self.report_deadline() else {
                 break;
             };
+            let now = Instant::now();
+            if now >= deadline {
+                if self
+                    .access_report_state
+                    .as_mut()
+                    .is_some_and(|state| state.due(now))
+                {
+                    self.send_probe(true).await?;
+                }
+                continue;
+            }
             let deadline = tokio::time::Instant::from_std(deadline);
             if !self
                 .receive_until(deadline, Wait::AccessReport, output)
@@ -741,14 +749,15 @@ impl SenderRun {
                 .monitor
                 .as_ref()
                 .and_then(|m| m.deadline());
-            // Report timing is independent of the drawn gap and drain.
-            // Only a successful burst request can postpone a due retry.
-            let access_report_due = if matches!(wait, Wait::NextSend { .. } | Wait::Drain) {
-                self.access_report_state
-                    .as_ref()
-                    .and_then(|state| state.armed_deadline())
-            } else {
+            // Recompute after each reply. A single copy can release the
+            // wait, while late dispatch of a burst can extend it.
+            let access_report_due = if matches!(wait, Wait::AccessReport) {
+                if let Some(at) = self.report_deadline() {
+                    deadline = at.into();
+                }
                 None
+            } else {
+                self.report_deadline()
             };
             let report_timer = &mut self.report_timer;
             // Unbiased: under a steady stream of replies a biased select
@@ -1003,13 +1012,14 @@ impl SenderRun {
                     self.measurements.confirm_probe_ecn();
                 }
                 self.consecutive_send_errors = 0;
+                let mut report_deadline = None;
                 if attach_access_report {
                     if let Some(state) = self.access_report_state.as_mut() {
                         state.record_sent(Instant::now());
+                        report_deadline = state.armed_deadline();
                     }
                 }
-                self.record_sent(seq, stamp.at, stamp.t1);
-                self.defer_burst_retry();
+                self.record_sent(seq, stamp.at, stamp.t1, report_deadline);
                 if attach_access_report
                     && self
                         .access_report_state
@@ -1146,7 +1156,13 @@ impl SenderRun {
         }
     }
 
-    fn record_sent(&mut self, seq: u32, send_time: Instant, send_timestamp: u64) {
+    fn record_sent(
+        &mut self,
+        seq: u32,
+        send_time: Instant,
+        send_timestamp: u64,
+        report_deadline: Option<Instant>,
+    ) {
         self.packets_sent += 1;
         self.observers.probe_sent();
         // An explicit Type 12 count of zero has no expected reply or loss timer.
@@ -1178,6 +1194,22 @@ impl SenderRun {
             .burst
             .as_mut()
             .map_or(1, |b| b.sent(ordinal, send_time, Instant::now));
+        if self.measurements.burst.is_some() || self.conf.reflected_control_no_ext_hdr {
+            self.single_reply = (requested == 1).then(|| {
+                // With timed loss disabled, use the sparse no-feedback gap
+                // from RFC 8085 §3.1.3 without expiring the pending probe.
+                let wait = if self.timeout.is_zero() {
+                    Duration::from_secs(3)
+                } else {
+                    self.timeout
+                };
+                let end = Instant::now() + wait;
+                SingleReplyWait {
+                    seq,
+                    until: report_deadline.map_or(end, |at| at.min(end)),
+                }
+            });
+        }
         let probe = PendingPacket {
             requested,
             reply_key: self.key_updates.as_ref().and(self.send_mode.key()).cloned(),
@@ -1265,6 +1297,7 @@ impl SenderRun {
         }
         let conf = &self.conf;
         let previous_peer = self.latched_reflector_msid;
+        let previous_received = self.packets_received;
         let mut ctx = SenderRecvContext {
             local_error_estimate: Some(self.error_estimate),
             measurements: Some(&mut self.measurements),
@@ -1289,6 +1322,7 @@ impl SenderRun {
             zero_ssid_seen: &mut self.zero_ssid_seen,
             observers: &self.observers,
         };
+        let received = arrival.at;
         process_response_at(
             &self.recv_buf[..len],
             self.use_auth,
@@ -1314,19 +1348,29 @@ impl SenderRun {
                 }
             }
         }
-        self.defer_burst_retry();
+        if let Some(wait) = &mut self.single_reply {
+            // Expiry and extra burst copies do not advance packets_received.
+            // In the usual single-probe case the table is now empty.
+            if self.packets_received != previous_received
+                && received < wait.until
+                && (self.pending.is_empty() || !self.pending.contains_key(&wait.seq))
+            {
+                wait.until = received;
+            }
+        }
     }
 
     fn burst_deadline(&self) -> Option<Instant> {
-        self.measurements.burst.as_ref()?.deadline()
+        self.single_reply
+            .as_ref()
+            .map(|wait| wait.until)
+            .or_else(|| self.measurements.burst.as_ref()?.deadline())
     }
 
-    fn defer_burst_retry(&mut self) {
-        if let Some(end) = self.burst_deadline() {
-            if let Some(state) = &mut self.access_report_state {
-                state.defer_retry_until(end);
-            }
-        }
+    fn report_deadline(&self) -> Option<Instant> {
+        self.access_report_state
+            .as_ref()?
+            .paced_deadline(self.burst_deadline())
     }
 
     /// Only actual reply deadlines signal loss. Local eviction, sequence

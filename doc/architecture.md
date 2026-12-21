@@ -834,11 +834,20 @@ restores the initial request. Older replies can still contribute to
 measurements. The pending record holds the actual requested count so
 a later change cannot alter the reply totals for that probe.
 
+For a one-copy Type 12 request, the sender tracks the sequence and a
+deadline. An admitted matching base reply can release this wait even
+when the Type 12 echo cannot earn growth. An older probe's reply, a
+duplicate or an invalid base packet cannot release it. The deadline
+is the earlier of the reply timeout and any report timer armed by that
+send. A disabled reply timeout uses a three-second pacing limit without
+changing loss accounting. The retry scheduler recomputes eligibility
+against the original report timer after each reply.
+
 Each successful multi-copy send sets a monotonic deadline from socket
 acceptance plus the most recent first-reply RTT and the requested
 first-to-last copy span. The sender uses local monotonic times, so it
 needs no clock alignment. Each session stores one sample ordered by
-probe send time. Only the first distinct, validated echo of a request
+probe send order. Only the first distinct, validated echo of a request
 can update it. A slower first reply to the latest burst can extend the
 deadline to arrival plus the span encoded in that request. A valid
 CE-marked echo can supply timing while still resetting the copy count.

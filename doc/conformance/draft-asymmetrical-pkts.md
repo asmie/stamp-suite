@@ -5,7 +5,7 @@ RFC 10052 Type-12 requirements, implementation and tests.
 Revision frozen: RFC 10052, September 2026.
 Source: [RFC 10052](https://www.rfc-editor.org/rfc/rfc10052).
 
-Summary: 47 clauses: 36 Compliant, 5 Partial, 0 Gap, 6 N-A, 0 Excluded.
+Summary: 47 clauses: 37 Compliant, 4 Partial, 0 Gap, 6 N-A, 0 Excluded.
 
 ## Scope
 
@@ -71,7 +71,7 @@ trimmed with `...`.
 | asym-5-06 | "a Session-Sender SHOULD sign packets using the HMAC TLV when sending such messages in unauthenticated mode [RFC8762]." | SHOULD | Sender | Compliant | `src/configuration.rs::Configuration::hmac_key` and `--hmac-key-file` work in unauthenticated mode together with `--reflected-control-*`; `src/configuration.rs::Configuration::validate` places no restriction on the combination. |
 | asym-5-07 | "a STAMP Session-Reflector SHOULD use the value of the Sequence Number field [RFC8762] of the received STAMP test packet" [to detect replays] | SHOULD | Reflector | Compliant | `src/receiver/replay.rs::evaluate_replay`, `Session::classify_replay` and `Session::commit_replay` (`src/session.rs`); see [Replay handling](#replay-handling). Tests: `non_monotonic_control_gets_one_u_flagged_reply`, `tests/replay_control_test.rs`. |
 | asym-5-08 | "If that value ... is not monotonically increasing, then the Session-Reflector MUST respond with a single reflected packet, setting the U flag to 1" | MUST | Reflector | Compliant | `src/receiver/mod.rs::apply_semantic_tlv_processing` sets U and ignores count, padding and interval. Tests: `non_monotonic_control_preserves_tlv_validation_and_group_filters`, `non_monotonic_control_does_not_execute_zero_count_or_disabled_requests`, `tests/replay_control_test.rs`. |
-| asym-5-09 | "A Session-Sender SHOULD NOT send the next STAMP test packet with the Reflected Test Packet Control TLV before the Session-Reflector is expected to complete transmitting all reflected packets ..." | SHOULD NOT | Sender | Partial | `src/sender/burst.rs::Pacing` estimates completion for multi-copy requests using first-reply RTT and requested spacing, including retries. Single-copy requests still use the ordinary schedule. Tests: `tests/sender_measurement_test.rs::type12_span_holds_scheduled_probes_and_access_report_retries`, `src/sender/burst.rs::first_copy_turnaround_extends_only_the_current_burst`, `src/sender/schedule/timeline_tests.rs::burst_floor_preserves_the_draw_and_rebases_the_following_gap`, `src/sender/run/congestion_tests.rs::backed_off_zero_base_bursts_keep_the_floor_on_wire`. See [burst timing](#burst-timing). |
+| asym-5-09 | "A Session-Sender SHOULD NOT send the next STAMP test packet with the Reflected Test Packet Control TLV before the Session-Reflector is expected to complete transmitting all reflected packets ..." | SHOULD NOT | Sender | Compliant | `src/sender/run.rs::SingleReplyWait` waits for one admitted reply or its deadline. `src/sender/burst.rs::Pacing` estimates multi-copy completion from first-reply RTT and requested spacing. Both apply to probes and retries. Tests: `tests/sender_measurement_test.rs::type12_single_copy_waits_for_the_matching_reply_before_sending_again`, `tests/sender_measurement_test.rs::type12_single_copy_releases_an_overdue_retry_after_the_probe_loop`, `tests/sender_measurement_test.rs::type12_span_holds_scheduled_probes_and_access_report_retries`, `src/sender/schedule/timeline_tests.rs::burst_floor_preserves_the_draw_and_rebases_the_following_gap`. See [burst timing](#burst-timing). |
 | asym-5-10 | "When planning In-Service capacity measurement operators SHOULD follow recommendations formulated in Sections 3 and 7 of [RFC7497]." | SHOULD | N-A | N-A | Operator planning guidance that refers to another document. |
 | asym-5-11 | "Implementations and operational procedures SHOULD ensure that the use of STAMP for In-Service measurement does not unintentionally degrade data traffic or lead to misinterpretation of ECN-related congestion signals." | SHOULD | Both | Partial | The sender starts conservatively, the reflector enforces [Type 12 limits](#type-12-limits), and [ECN diagnostics](../measurements.md#directional-ecn-diagnostics) distinguish unknown feedback from observed changes. [Bottleneck measurements](../testing-netns.md#classic-ecn-bottleneck) cover one competing TCP flow on a Linux virtual link. Tests: `tests/netns/congestion.rs::scenario_14_classic_ecn_bottleneck`, `tests/type12_policy_test.rs::exact_rate_volume_and_zero_count_decisions_reach_the_wire`, `src/sender/ecn/tests.rs::ecn_unknown_reasons_are_exclusive_and_do_not_fabricate_transitions`. |
 | asym-5-12 | "Appropriate thresholds and mitigation actions remain deployment-specific and SHOULD be guided by operator policy and network performance objectives." | SHOULD | N-A | N-A | Operator policy guidance with no protocol action. |
@@ -225,6 +225,17 @@ Limits behind the Partial score of asym-3-08:
 
 ### Burst timing
 
+For a single copy, the sender waits for an admitted reply to that probe.
+This covers warm-up, recovery and IPv6 extension-header control. The wait
+ends at the reply timeout or, if earlier, the report deadline armed by the
+same packet. With timed expiry disabled, the sender uses a three-second
+pacing limit based on [RFC 8085 §3.1.3](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.3).
+That limit never marks a probe lost. Tests
+`src/sender/run/pending_tests.rs::type12_single_copy_timeout_bounds_pacing_without_changing_loss_policy`
+and `src/sender/run/pending_tests.rs::type12_single_copy_rejects_an_older_answer_and_shutdown_interrupts_the_wait`
+cover silent peers, delayed replies and cancellation.
+A zero-copy request expects no transmission and needs no wait.
+
 `src/sender/burst.rs::Flight::span` computes `(count - 1) × interval`
 from the transmitted request, including ECN scaling. For multiple copies,
 the sender adds the latest validated first-reply RTT to that span at
@@ -233,16 +244,15 @@ and reverse transit. If the first valid copy arrives later than predicted,
 the sender waits the full span from that arrival. Later copies do not
 update the estimate. A periodic or Poisson probe uses
 the later of that deadline and its congestion-adjusted schedule.
-`src/sender/access_report.rs::AccessReportRetransmitState::defer_retry_until`
+`src/sender/access_report.rs::AccessReportRetransmitState::paced_deadline`
 applies the same minimum to pending retransmissions through the final
 reply wait. The startup warning uses the configured maximum count.
 
-Single-copy requests, including the initial probe, do not impose an
-RTT floor. This leaves asym-5-09 Partial. For multiple copies, a missing
-or delayed first reply can still arrive after the next probe is sent.
-The deadline estimates completion without waiting indefinitely for
-feedback. `src/sender/burst.rs::old_or_invalid_echo_cannot_retime_a_newer_burst`
-checks sample ordering and integrity failure.
+The score covers expected completion within a session. Unexpected delays
+can still cause actual transmissions to overlap, and other sessions have
+independent schedules. `src/sender/burst.rs::first_copy_turnaround_extends_only_the_current_burst`
+and `src/sender/burst.rs::old_or_invalid_echo_cannot_retime_a_newer_burst`
+check timing updates, ordering and integrity failure.
 
 Both backends use [absolute deadlines](../architecture.md) from the first
 successful dispatch. A late copy can shorten the next gap, subject to the
