@@ -303,7 +303,7 @@ src_install() {
 	dodoc README.md CHANGELOG.md SECURITY.md THIRD_PARTY_NOTICES.txt \
 		doc/usage.md doc/architecture.md doc/security.md
 	docinto examples
-	dodoc examples/sender.toml examples/reflector.toml
+	dodoc examples/sender.toml examples/reflector.toml examples/capacity.toml
 
 	if use snmp; then
 		insinto /usr/share/snmp/mibs

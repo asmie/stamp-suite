@@ -991,7 +991,38 @@ checks explicit conflicts and 128 consecutive excluded draws.
 checks CLI and TOML validation and propagation to mixed-family targets.
 The [port requirement](draft-stamp-ext-hdr.md#port-and-policing-limits)
 is Compliant with a complete inventory. Unlisted listeners on other addresses
-remain undetectable by a normal bind. Aggregate capacity remains open.
+remain undetectable by a normal bind.
+
+## Deployment capacity provisioning
+
+`tests/capacity_test.rs::capacity_example_fits_exactly_in_both_directions`
+runs the packaged example with two processes modeled as sharing one source
+IP. The reflector receives 250 packets and 33,600 bytes per second. The
+two reverse streams require 650 tokens per second and 14 burst tokens.
+`tests/capacity_test.rs::capacity_exit_codes_distinguish_excess_missing_and_invalid_input`
+checks a reverse burst one byte over budget and distinguishes incomplete
+inputs from invalid files and conflicting arguments.
+
+`src/capacity/tests.rs::aggregate_budgets_and_shared_reflector_bucket_are_checked_independently`
+exceeds all six limits by one. Moving one sender to a different IP leaves
+four aggregate failures. Mapped and native IPv4 share a source budget.
+`src/capacity/tests.rs::no_reply_still_costs_admission_and_zero_burst_uses_the_runtime_default`
+covers suppression and unlimited per-source rates.
+`src/capacity/tests.rs::shared_overflow_bucket_prevents_a_false_pass_at_high_source_counts`
+checks the boundary where the reflector can no longer give each source
+its own bucket. The [provisioned profile](draft-stamp-ext-hdr.md#port-and-policing-limits)
+assumes the declared inventory describes the deployment. These checks do
+not measure physical throughput.
+
+A separate Linux loopback check used two concurrent sender processes on
+`127.0.0.1`, each sending one 72-byte IPv4 packet to the same reflector.
+The inventory specified two sessions, one probe/s and one burst probe per
+session, one reply per probe, and `max_pps = 2`. With a fresh reflector and
+a two-token burst the checker reported `fits` and both senders received
+replies. With a fresh one-token burst the checker reported a required
+depth of two and an available depth of one. The reflector recorded one
+reply and one drop. This manual check depends on the probes arriving
+before a token refills. The automated tests use deterministic bounds.
 
 ## Required CI test-reference guard
 

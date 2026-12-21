@@ -6,7 +6,7 @@ implementation, tests and backend limits.
 Revision frozen: draft-ietf-ippm-stamp-ext-hdr-26, 27 October 2026.
 Source: [draft-ietf-ippm-stamp-ext-hdr-26](https://www.ietf.org/archive/id/draft-ietf-ippm-stamp-ext-hdr-26.txt).
 
-Summary: 75 clauses: 67 Compliant, 6 Partial, 0 Gap, 2 N-A, 0 Excluded.
+Summary: 75 clauses: 68 Compliant, 5 Partial, 0 Gap, 2 N-A, 0 Excluded.
 
 The Clause column paraphrases the draft. Row IDs are kept from earlier
 revisions where possible; the ordering and MTU rows use revision 26 section
@@ -200,7 +200,7 @@ loss. IOAM processing is not implemented.
 | ext-hdr-9.2-2 | Report active after a validated reply while transmitting. | Descriptive | Sender | Compliant | `src/sender/session_state.rs::Monitor`; admission precedes state changes. |
 | ext-hdr-9.2-3 | Report failed after the configured consecutive-loss threshold following activation. | Descriptive | Sender | Compliant | `src/sender/session_state.rs::Monitor`, `--session-loss-threshold`. |
 | ext-hdr-9.2-4 | Recover from failed to active after a validated reply while transmitting. | Descriptive | Sender | Compliant | `src/sender/session_state.rs::Monitor`. |
-| ext-hdr-9.3-1 | Provision receive policing to accommodate aggregate transmitted traffic and bursts. | MUST NOT | Both | Partial | Ingress limiting is disabled by default and caps are operator-provisioned. Test: `src/configuration/tests.rs::receive_policing_defaults_and_provisioned_cli_toml_values_reach_runtime` verifies defaults, CLI/TOML precedence and actual runtime rate/burst values. The application does not check receive limits against aggregate offered traffic, concurrent sessions and deployment capacity. See [port and policing limits](#port-and-policing-limits). |
+| ext-hdr-9.3-1 | Provision receive policing to accommodate aggregate transmitted traffic and bursts. | MUST NOT | Both | Compliant (complete provisioned bounds) | `src/capacity.rs::check` validates declared aggregate receive budgets in both directions and reflector per-source limits. Tests include `tests/capacity_test.rs::capacity_example_fits_exactly_in_both_directions`, `src/capacity/tests.rs::aggregate_budgets_and_shared_reflector_bucket_are_checked_independently` and `src/configuration/tests.rs::receive_policing_defaults_and_provisioned_cli_toml_values_reach_runtime`. See [port and policing limits](#port-and-policing-limits). |
 | ext-hdr-10-1 | Do not assign Session-IDs predictably. | MUST NOT | Sender | N-A | The application does not allocate Session-IDs. Nonzero values are provisioned by the operator; an unset SSID is the RFC 8972 zero value. |
 | ext-hdr-4.1-type | Use the assigned Type for the extension-header TLV. | MUST | Both | Compliant | `src/tlv/core.rs::REFLECTED_IPV6_EXT_HDR_TLV_TYPE` is 13. Tests: `tests/header_request_wire_test.rs::sender_header_requests_follow_actual_attached_order_and_select_subsets`, `tests/tlv_flag_semantics.rs::assigned_header_numbers_are_scoped_to_their_registry`. |
 | ext-hdr-4.2-mutable | Zero every Requested octet containing mutable option data; never depend on matching a zero-valued octet. | MUST / MUST NOT | Sender | Compliant | `src/configuration.rs::Configuration::validate_ext_hdr_flags` checks attached Hop-by-Hop and Destination Options header selectors, wildcard uniqueness and option change-en-route bits. The sender does not originate Routing headers. Tests: `tests/header_request_wire_test.rs::linux::sender_header_requests_follow_actual_attached_order_and_select_subsets`, `src/configuration/tests.rs::revision25_extension_selector_masks_mutable_option_data`. |
@@ -239,12 +239,14 @@ demonstrates same-endpoint bind protection. A previous manual run with
 a reflector at `127.0.0.1:56620` and a sender at `127.0.0.2:56620`
 demonstrated why the OS check alone is insufficient.
 
-Receive policing (token bucket) is off by default, and a test checks that
-configured rate and burst values reach the runtime from the CLI and TOML.
-Operators must size limits for concurrent sessions and bursts and compare
-local drop counters with loss reports. The aggregate policing row remains
-Partial because stamp-suite does not check whether receive limits can
-accommodate the configured traffic.
+The [offline capacity check](../usage.md#check-deployment-capacity)
+requires complete bounds for concurrent traffic, receiver capacities and
+the deployed reflector token buckets. The provisioned profile assumes a
+successful check and deployment of the checked settings. Receive policing
+defaults to disabled. An explicit `max_pps = 0` leaves aggregate packet and
+byte checks in force. Runtime changes, omitted flows and actual link
+capacity cannot be inferred from this report. Recheck after changes and
+compare local drop counters with loss reports.
 
 ### Request construction
 

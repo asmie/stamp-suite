@@ -89,6 +89,7 @@ or the wire format.
 | `receiver/mtu.rs`, `mtu/` | Route MTU lookup. Linux keeps a cache that route notifications invalidate; `mtu/windows.rs` queries IP Helper on every attempt; `mtu/macos.rs` estimates native IPv6 MTU without sending probes. |
 | `receiver/cleanup.rs` | The idle-session cleanup worker, one per reflector. |
 | `receiver/shared.rs` | `ReceiverSharedState` (counters, sessions, keys, caps, shutdown token) and `reload_keys`. |
+| `capacity.rs` | Offline [deployment checks](usage.md#check-deployment-capacity). Accumulates both directions per receiver and tokens per reflector and source, using the runtime limiter's burst default and source table size. |
 | `receiver/limits.rs` | Reflector counters, the per-source rate limiter and runtime Type 12 caps. |
 | `receiver/keys.rs` | Per-packet HMAC key selection. |
 | `receiver/replay.rs` | Sequence replay classification (RFC 10052 §5). |

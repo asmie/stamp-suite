@@ -25,6 +25,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Added
 
+- [Check deployment capacity](doc/usage.md#check-deployment-capacity) with
+  `--check-capacity PATH`. The offline JSON report compares concurrent
+  probes and replies with packet, byte, burst and per-source limits.
 - Senders can [exclude local reflector ports](doc/usage.md#ports-and-ttl)
   across addresses and IP families with repeated `--local-reflector-port`
   options or a TOML `local_reflector_port` array.

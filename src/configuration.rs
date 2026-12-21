@@ -383,6 +383,11 @@ pub struct Configuration {
     #[clap(long, exclusive = true, hide_short_help = true)]
     pub print_config_schema: bool,
 
+    /// Check aggregate receive rates, bursts and per-source reflector limits
+    /// in a deployment TOML file. Print JSON and exit without sending.
+    #[clap(long, exclusive = true, value_name = "PATH", hide_short_help = true)]
+    pub check_capacity: Option<PathBuf>,
+
     /// Check local RFC 9534 IDs against Linux bond members in a separate
     /// TOML inventory, print the interface indexes and exit without sending.
     #[clap(long, exclusive = true, value_name = "PATH", hide_short_help = true)]

@@ -48,6 +48,7 @@ in [release procedures](../doc/releasing.md#procedures).
 | `ber_measurement_test.rs` | End-to-end BER (draft-ietf-bpm-stamp-ber-02): directional errors, padding repair, HMAC, duplicate exclusion, peers without BER, C-flag cases; IPv4/IPv6, open/authenticated. | always; the real-reflector signing test needs Linux nix |
 | `ber_regression_test.rs` | BER counts and bit error bursts through packet processing. | always |
 | `burst_transmission_test.rs` | Live interleaved burst replies: IPv4/IPv6, open/authenticated, NTP/PTP, stateless/stateful, CoS, Direct Measurement, Follow-Up, HMAC and kernel TX correlation. | Linux, nix |
+| `capacity_test.rs` | Offline capacity CLI, bidirectional example totals, oversubscription, missing inputs, invalid inventory and exit codes. | always |
 | `clock_metadata_test.rs` | Clock discipline, timestamp encoding and TX provenance on the wire, for IPv4/IPv6, open/authenticated and stateless/stateful. | Linux, nix |
 | `config_file_test.rs` | TOML configuration file: CLI precedence, parse errors that name the path, unknown keys, and the logged warning for a config file writable by group or other. | always; the warning test needs Unix |
 | `control_api_test.rs` | Control API end to end over raw HTTP/1.1. | `control` |

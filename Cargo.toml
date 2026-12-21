@@ -145,6 +145,7 @@ assets = [
     ["doc/security.md",                           "usr/share/doc/stamp-suite/security.md",     "644"],
     ["examples/sender.toml",                      "usr/share/doc/stamp-suite/examples/",       "644"],
     ["examples/reflector.toml",                   "usr/share/doc/stamp-suite/examples/",       "644"],
+    ["examples/capacity.toml",                    "usr/share/doc/stamp-suite/examples/",       "644"],
 ]
 
 [package.metadata.deb.systemd-units]
@@ -172,6 +173,7 @@ assets = [
     { source = "doc/security.md",                  dest = "/usr/share/doc/stamp-suite/security.md",       mode = "644", doc = true },
     { source = "examples/sender.toml",             dest = "/usr/share/doc/stamp-suite/examples/sender.toml", mode = "644", doc = true },
     { source = "examples/reflector.toml",          dest = "/usr/share/doc/stamp-suite/examples/reflector.toml", mode = "644", doc = true },
+    { source = "examples/capacity.toml",           dest = "/usr/share/doc/stamp-suite/examples/capacity.toml", mode = "644", doc = true },
 ]
 pre_install_script = """
 set -e

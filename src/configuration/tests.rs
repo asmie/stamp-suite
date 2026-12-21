@@ -3221,6 +3221,7 @@ fn every_cli_option_has_a_config_file_key() {
         "config",
         "print_config_schema",
         "check_lag_members",
+        "check_capacity",
         "verbose",
         "help",
         "version",

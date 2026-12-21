@@ -98,8 +98,9 @@ unknown or misspelled keys. Common value types:
 | `hmac_key_file` | string (path) | `"/etc/stamp/hmac.key"` |
 
 The file does not accept `hmac_key`, which keeps plaintext keys out of
-configuration files, or `config`, which would be recursive. `verbose` and
-`print_config_schema` are command-line only as well.
+configuration files, or `config`, which would be recursive. `verbose`,
+`print_config_schema`, `check_capacity` and `check_lag_members` are
+command-line only as well.
 `stamp-suite --print-config-schema` prints a JSON Schema of the file format for
 editors and validators.
 
@@ -964,10 +965,78 @@ sudo systemctl kill --signal=SIGHUP stamp-suite.service
 `--reflector-rate-burst` sets the token-bucket size in packets; 0 uses the
 `--max-pps` value.
 
-Size these limits for the total traffic and the bursts you expect across all
-sessions. The reflector does not check its limits against the load senders
-transmit or against link capacity. When a sender reports loss,
-compare it with the reflector's rate-limiting counters.
+Size these limits for all concurrent sessions. Check the planned traffic
+before deployment. When a sender reports loss, compare it with the
+reflector's rate-limiting counters.
+
+### Check deployment capacity
+
+Run the offline check with a separate [deployment inventory](../examples/capacity.toml).
+
+```bash
+stamp-suite --check-capacity examples/capacity.toml
+```
+
+This command reads TOML, prints one JSON report and exits without opening
+a measurement socket. Use it separately from `--config`. It does not discover
+other processes, measure a link or change a running limiter.
+
+In the example, two processes share source IP `192.0.2.10`. The first
+runs two sessions at 100 probes/s with up to three replies per probe.
+The second sends 50 probes/s with one reply each. The reflector needs
+250 arriving packets/s and 33,600 bytes/s. Its per-source limiter needs
+650 tokens/s. If each session bursts two probes, six probes can arrive
+together and consume 14 tokens. The example fits exactly. Lower
+`reflector_rate_burst` to 13 to see the failing source and its required
+bucket size.
+
+#### Inventory fields
+
+- Set `complete = true` at the top only after accounting for every
+  concurrent flow and all receiving budgets. Leave it false while inputs
+  are provisional.
+- For each receive budget, add a `[receivers.NAME]` table with
+  `packets_per_second`, `bytes_per_second`, `burst_packets` and
+  `burst_bytes`. These are available capacities after reserving room for
+  other traffic. Zero means no capacity. Use a single name for all flows
+  sharing a budget. A name can receive both probes and replies.
+- On a reflector table also supply the deployed `max_pps` explicitly.
+  Zero disables only the per-source check. An omitted or zero
+  `reflector_rate_burst` uses `max_pps` when limiting is enabled. Each
+  reflector name represents one limiter. Split shared hardware capacity
+  between independent limiters before checking.
+- Add a `[[flow]]` for each group of identical sessions. Give the
+  `sender` and `reflector` receiver names, the `source_ip` seen by the
+  reflector, and the number of concurrent `sessions`. Use the actual reply
+  receiver's name for `sender` if replies go to an alternate address.
+  IPv4 and its IPv4-mapped representation share one source budget.
+- Give positive integer bounds per session in `probes_per_second` and
+  `burst_probes`. For any window of `t` seconds, a session should send at
+  most `burst_probes + probes_per_second × t` probes. Allow for timer
+  catch-up, retries, overlapping replies and arrival jitter. Round fractional
+  rates up. An average Poisson interval or a zero send
+  delay alone gives no safe peak bound. If a bound is unknown, leave the
+  inventory incomplete and omit the unbounded flow from the calculation.
+- Supply `request_bytes` and `reply_bytes` per packet, including IP, UDP,
+  STAMP, extensions, padding and any encapsulation the budget counts.
+  Use the largest applicable sizes. Set `replies_per_probe` to the maximum
+  possible copies, including fallback replies. Use zero only for guaranteed
+  suppression and then omit `reply_bytes` or set it to zero.
+
+The checker sums all rows and assumes their bursts can coincide. A probe
+costs one admission token even with no reply. Each reply after the first
+costs one more. Reverse rates and bursts include every copy. The report
+shows each receiver's demand, capacity and source token totals.
+
+| Exit | Result | Meaning |
+|---|---|---|
+| 0 | `fits` | All declared bounds fit and the inventory is marked complete. |
+| 1 | `exceeded` | At least one limit fails. Check `exceeded` and any remaining `incomplete` entries. |
+| 2 | Input error | The file is unreadable, malformed or contains an invalid flow or overflowing total. See stderr. |
+| 3 | `incomplete` | No known excess, but flows, confirmation or limits are missing, or sources may share the limiter's overflow bucket. |
+
+A successful report applies only to the supplied bounds. Recheck after
+changes to traffic, routes, live rate limits or available capacity.
 
 ### Burst replies (Type 12)
 

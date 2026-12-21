@@ -234,7 +234,7 @@ impl RateLimiter {
     const BUCKET_TTL: Duration = Duration::from_secs(60);
     const CLEANUP_INTERVAL: Duration = Duration::from_secs(10);
     /// New sources share an overflow budget once this table is full.
-    const MAX_SOURCES: usize = 16_384;
+    pub(crate) const MAX_SOURCES: usize = 16_384;
     const CLEANUP_BATCH: usize = 4;
 
     /// Creates a limiter with `rate` tokens/second and one second of burst capacity.
@@ -249,7 +249,7 @@ impl RateLimiter {
     }
 
     fn with_capacity(rate: u32, burst: u32, capacity: usize) -> Self {
-        let burst = if burst == 0 { rate } else { burst };
+        let burst = Self::effective_burst(rate, burst);
         let now = Instant::now();
         RateLimiter {
             limits: AtomicU64::new(Self::encode_limits(rate, burst)),
@@ -268,8 +268,16 @@ impl RateLimiter {
         }
     }
 
+    pub(crate) fn effective_burst(rate: u32, burst: u32) -> u32 {
+        if burst == 0 {
+            rate
+        } else {
+            burst
+        }
+    }
+
     fn encode_limits(rate: u32, burst: u32) -> u64 {
-        let burst = if burst == 0 { rate } else { burst };
+        let burst = Self::effective_burst(rate, burst);
         (u64::from(rate) << 32) | u64::from(burst)
     }
 

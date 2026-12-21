@@ -17,9 +17,9 @@ It says nothing about behavior that was not tested.
 | [RFC 8545](rfc8545.md): OWAMP/TWAMP port allocation | RFC 8545, March 2019 | 8 | 1 | 0 | 0 | 7 | 0 |
 | [RFC 10052](draft-asymmetrical-pkts.md): Reflected Test Packet Control (Type 12) | RFC 10052, September 2026 | 47 | 37 | 2 | 0 | 7 | 1 |
 | [draft-ietf-bpm-stamp-cos-ecn](draft-stamp-cos-ecn.md): CoS and ECN signaling | -00, 16 November 2026 | 31 | 19 | 3 | 0 | 9 | 0 |
-| [draft-ietf-ippm-stamp-ext-hdr](draft-stamp-ext-hdr.md): reflected headers (Types 13, 14) | -26, 27 October 2026 | 75 | 67 | 6 | 0 | 2 | 0 |
+| [draft-ietf-ippm-stamp-ext-hdr](draft-stamp-ext-hdr.md): reflected headers (Types 13, 14) | -26, 27 October 2026 | 75 | 68 | 5 | 0 | 2 | 0 |
 | [draft-ietf-bpm-stamp-ber](draft-stamp-ber.md): Residual BER | -02, 8 December 2026 | 74 | 68 | 5 | 0 | 1 | 0 |
-| **Total** | | **493** | **417** | **29** | **0** | **45** | **2** |
+| **Total** | | **493** | **418** | **28** | **0** | **45** | **2** |
 
 [`standards.json`](standards.json) pins the revision of each document; see
 [Checks](#checks).
@@ -80,7 +80,7 @@ compiles, is not evidence of runtime behavior.
 | Area | Supported profile and boundary | Evidence/details |
 |---|---|---|
 | Session admission | Admission is permissive by default. The RFC 8972 admission and provisioning rows are Compliant only with `--session-admission provisioned`. Installing a key does not provision a session. | [RFC 8972 scope](rfc8972.md#scope), [provisioning](../usage.md#session-provisioning) |
-| Deployment provisioning | Source-port separation is Compliant with a complete [local reflector port inventory](../usage.md#ports-and-ttl). A missing entry can allow reuse on another IP. Aggregate receive policing remains Partial because the deployment capacity is unchecked. | [Port and policing limits](draft-stamp-ext-hdr.md#port-and-policing-limits) |
+| Deployment provisioning | Source-port separation is Compliant with a complete [local reflector port inventory](../usage.md#ports-and-ttl). A missing entry can allow reuse on another IP. The [offline receive capacity check](../usage.md#check-deployment-capacity) requires complete flow bounds and receiver limits. It cannot verify live settings or detect omitted processes. | [Port and policing limits](draft-stamp-ext-hdr.md#port-and-policing-limits) |
 | Reply correlation | The sender accepts a reply only if it echoes the complete sequence number and the T1 that went out on the wire, even when trailing fields are parsed leniently. A repeated sequence number and T1 pair cannot prove that a reply is fresh. When a kernel TX timestamp corrects T1, matching still uses the T1 from the wire, and only the OWD calculation uses the corrected value. | [Reply accounting and limits](../measurements.md#probes-reply-copies-and-duplicates) |
 | Micro-sessions and LAG | The Linux sender and nix reflector validate ingress and steer replies over one UDP port pair. Captures verify two veth members. Physical NIC qualification remains open. | [RFC 9534](rfc9534.md), [sender reply validation](rfc9534.md#sender-reply-validation), [sender captures](../testing-netns.md#sender-member-steering), [reflector captures](../testing-netns.md#reflector-member-selection), [inventory](../testing-netns.md#bond-inventory-and-link-changes) |
 | Header reflection | Both header types are reflected only to sender IPs that the operator has allowed. On Linux, the nix backend can reflect Type 13 headers from ancillary data; fixed and nested headers (Type 14) need pnet. On the macOS nix backend, header requests get C. Both Linux backends can generate padding-only Hop-by-Hop and Destination Options headers for explicitly allowed senders. Other reverse-header requests get C when Type 12 is active. Linux senders can [observe reply headers](../measurements.md#observed-ipv6-reply-headers) independently. An all-features build defaults to nix and accepts `--reflector-backend pnet`. Revision 26 has contradictory examples for repeated selectors, so those rows are Partial. | [Backend support](draft-stamp-ext-hdr.md#backend-support), [revision interpretation](draft-stamp-ext-hdr.md#revision-26-interpretation) |

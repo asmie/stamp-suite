@@ -28,6 +28,10 @@ mod test_wire_hmac;
 #[doc(hidden)]
 pub mod ber;
 
+/// Offline deployment capacity checks.
+#[doc(hidden)]
+pub mod capacity;
+
 /// Clock format definitions (NTP/PTP).
 #[doc(hidden)]
 pub mod clock_format;
