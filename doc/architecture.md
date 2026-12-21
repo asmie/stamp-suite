@@ -108,6 +108,7 @@ or the wire format.
 | `session/inventory.rs` | Optional ordered index and size-limited session pages for the control plane. |
 | `session_identity.rs` | Session identity and static reflector admission (RFC 8972 §3). |
 | `net_policy.rs` | Outgoing TTL/Hop Limit 255, interface binding (`--interface`) and sender port selection (draft-ietf-ippm-stamp-ext-hdr-26 §3.1); `macos_mtu.rs` and `windows_mtu.rs` hold the platform MTU code that both roles share. |
+| `net_policy/winsock_ecn.rs` | Windows per-datagram ECN for connected probes and addressed replies, plus reply ECN reception. |
 | `net_scope.rs` | Interface zones for IPv6 link-local endpoints. |
 | `hwtstamp.rs` | Kernel and NIC timestamping with per-packet provenance. |
 | `stats.rs`, `stats/` | Statistics collection and text/JSON/CSV output; `stats/quantiles.rs` holds the fixed-memory quantiles and `stats/clock_quality.rs` the declared clock quality. |
@@ -641,8 +642,12 @@ support decides whether they can be applied. If the requested DSCP is refused,
 the reply reports RPD=01 and uses the received DSCP if policy permits it.
 Otherwise it uses the lowest admitted value and also sets C; an empty policy
 uses the default DSCP 0. DSCP2 always reports what arrived. A restricted policy
-that cannot be enforced suppresses processed CoS replies. An ECN fallback uses Not-ECT and reports RPE=10. If
-neither marking can be applied, unrestricted policies report RPE=01.
+that cannot be enforced suppresses processed CoS replies.
+
+Windows leaves DSCP to the system and reports RPD=01 on unrestricted
+replies. It applies ECN independently on each datagram. A CE request
+goes directly to the Not-ECT fallback. The reflector reports RPE=10
+for Not-ECT fallback or RPE=01 when even Not-ECT cannot be applied.
 Destination rules are checked again for the address the reply actually goes
 to, including return-path retries. The sender's AIMD response is described
 under [TLV-driven sender features](usage.md#tlv-driven-sender-features).

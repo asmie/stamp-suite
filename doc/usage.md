@@ -732,12 +732,18 @@ wire, confirm DSCP, ECN and RPE:
 - RPE=01: neither EC1 nor Not-ECT could be applied.
 - RPE=00: possibly a legacy peer.
 
-The C flag is separate from this capability report. Windows reflectors report
-RPE=01 because the backend cannot verify the marking. On macOS the marking read
-back from the socket option still has to be checked on the wire. Draw
-conclusions only about the capabilities you observed on the wire. RPE=00
-can indicate a legacy peer, but it does not prove one. A bleaching count
-does not say where the marking was lost.
+Windows reflectors leave DSCP to the system and report RPD=01. With
+unrestricted DSCP, they mark each reply with the permitted EC1 value.
+A CE request or a value refused by `--allowed-ecn` gets Not-ECT and
+RPE=10. If Winsock cannot apply even Not-ECT, the reflector uses the
+system default and RPE=01. Any restricted DSCP set for the destination,
+including `none`, suppresses the CoS reply and counts a `cos_policy` drop.
+
+The C flag is separate from this capability report. On macOS the marking
+read back from the socket option still has to be checked on the wire.
+Draw conclusions only about observed capabilities. RPE=00 can indicate a
+legacy peer, but it does not prove one. A bleaching count does not say
+where the marking was lost.
 
 Write down your `--allowed-dscp`, destination override and `--allowed-ecn`
 policies, and agree on them with the other network domains involved. Capture

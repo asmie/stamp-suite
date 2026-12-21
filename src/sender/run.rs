@@ -909,7 +909,7 @@ impl SenderRun {
                 .socket
                 .async_io(tokio::io::Interest::WRITABLE, || {
                     let time = stamp(packet);
-                    mark.send(&self.socket, packet).map(|n| (n, time))
+                    mark.send(&*self.socket, packet).map(|n| (n, time))
                 })
                 .await;
         }

@@ -5,8 +5,18 @@ use crate::cos_policy::{CosAdmissionPolicy, DscpSet, EcnSet};
 use crate::tlv::{PacketAddressInfo, TlvConformanceReason as Reason};
 
 fn reflect(policy: CosAdmissionPolicy, auth: bool, ipv6: bool, peer_c: bool) -> Transmission {
+    reflect_ecn(policy, auth, ipv6, peer_c, 2)
+}
+
+fn reflect_ecn(
+    policy: CosAdmissionPolicy,
+    auth: bool,
+    ipv6: bool,
+    peer_c: bool,
+    ec1: u8,
+) -> Transmission {
     let policy = Box::leak(Box::new(policy));
-    let mut cos = tlv(4, &[184, 0, 128, 0]); // DSCP1=46, EC1=2.
+    let mut cos = tlv(4, &[184, 0, ec1 << 6, 0]); // DSCP1=46.
     if peer_c {
         cos[0] |= TlvFlags::C;
     }
@@ -40,6 +50,10 @@ fn policy(values: &str) -> CosAdmissionPolicy {
 }
 
 fn check(bytes: &[u8], auth: bool, rpd: u8, rpe: u8, c: bool) {
+    check_ecn(bytes, auth, rpd, rpe, c, 2);
+}
+
+fn check_ecn(bytes: &[u8], auth: bool, rpd: u8, rpe: u8, c: bool, ec1: u8) {
     let list = verified(bytes, auth);
     let cos = list
         .iter()
@@ -47,7 +61,7 @@ fn check(bytes: &[u8], auth: bool, rpd: u8, rpe: u8, c: bool) {
         .unwrap();
     assert_eq!(cos.flags.conformant_reflected, c);
     // Ingress DSCP2/EC2 and requested DSCP1/EC1 remain observations/requests.
-    assert_eq!(cos.value, [184, 0xac | rpd, 0x80 | (rpe << 4), 0]);
+    assert_eq!(cos.value, [184, 0xac | rpd, (ec1 << 6) | (rpe << 4), 0]);
 }
 
 #[test]
@@ -224,41 +238,194 @@ fn empty_dscp_and_ecn_policy_answers_cos_on_default_marking() {
     }
 }
 
+#[test]
+fn ecn_only_backend_separates_dscp_refusal_from_ecn_and_signs_every_copy() {
+    for ipv6 in [false, true] {
+        for auth in [false, true] {
+            for requested in 0..=3 {
+                for allowed in [true, false] {
+                    let admitted = if allowed {
+                        EcnSet::all()
+                    } else {
+                        EcnSet::none()
+                    };
+                    let policy = CosAdmissionPolicy::new(DscpSet::all(), admitted, vec![]);
+                    let mut tx = reflect_ecn(policy, auth, ipv6, true, requested);
+                    let accepted = allowed && requested != 3;
+                    let mark = if accepted { requested } else { 0 };
+                    let counters = ReflectorCounters::new();
+                    for _ in 0..3 {
+                        let sent = tx.send_next_with_marking(
+                            MarkingSupport::EcnOnly,
+                            &counters,
+                            &RateLimiter::new(0),
+                            |_, _, _| Ok(1500),
+                            |bytes, _, options| {
+                                assert!(options.apply_tos);
+                                assert_eq!(options.tos, mark);
+                                check_ecn(
+                                    bytes,
+                                    auth,
+                                    1,
+                                    if accepted { 3 } else { 2 },
+                                    false,
+                                    requested,
+                                );
+                                Ok(bytes.len())
+                            },
+                        );
+                        assert!(sent.is_some());
+                    }
+                    assert_eq!(
+                        counters.tlv_conformance_count(Reason::CosMarkingUnavailable),
+                        0
+                    );
+                    assert_eq!(counters.tlv_conformance_count(Reason::CosDscpFallback), 0);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ecn_only_backend_retries_not_ect_once_and_caches_unavailable_per_burst() {
+    for (request, failures, expected) in [
+        (2, 1, vec![(true, 2, 3), (true, 0, 2)]),
+        (2, 2, vec![(true, 2, 3), (true, 0, 2), (false, 0, 1)]),
+        (3, 1, vec![(true, 0, 2), (false, 0, 1)]),
+        (0, 1, vec![(true, 0, 3), (false, 0, 1)]),
+    ] {
+        let mut tx = reflect_ecn(policy("all"), true, false, false, request);
+        let counters = ReflectorCounters::new();
+        let unavailable = !expected.last().unwrap().0;
+        for copy in 1..=3 {
+            let mut attempts = 0;
+            let states = if unavailable && copy > 1 {
+                &expected[expected.len() - 1..]
+            } else {
+                &expected[..]
+            };
+            let sent = tx.send_next_with_marking(
+                MarkingSupport::EcnOnly,
+                &counters,
+                &RateLimiter::new(0),
+                |_, _, _| Ok(1500),
+                |bytes, _, options| {
+                    let (apply, ecn, rpe) = states[attempts];
+                    assert_eq!((options.apply_tos, options.tos), (apply, ecn));
+                    check_ecn(bytes, true, 1, rpe, false, request);
+                    attempts += 1;
+                    if apply && attempts <= failures {
+                        return Err(cos_apply_error(io::ErrorKind::Unsupported.into()));
+                    }
+                    Ok(bytes.len())
+                },
+            );
+            assert!(sent.is_some());
+            assert_eq!(attempts, states.len());
+            assert_eq!(
+                counters.tlv_conformance_count(Reason::CosMarkingUnavailable),
+                if unavailable { copy } else { 0 }
+            );
+        }
+    }
+}
+
+#[test]
+fn ecn_only_backend_checks_restrictions_before_sending_and_after_route_changes() {
+    for restricted in ["none", "0", "46", "10,34"] {
+        for alternate in [false, true] {
+            let mut tx = reflect(policy(restricted), true, false, false);
+            let other = "127.0.0.2:4000".parse().unwrap();
+            if alternate {
+                tx.response.return_path_action = ReturnPathAction::AlternateAddress(other);
+                tx.response.cos_reply_policy = Some(super::super::CosReplyPolicy::new(
+                    46,
+                    DscpSet::all(),
+                    DscpSet::parse(restricted).unwrap(),
+                    2,
+                    true,
+                ));
+            }
+            let mut attempts = 0;
+            let result = tx.try_send_next_with_mtu(
+                MarkingSupport::EcnOnly,
+                &ReflectorCounters::new(),
+                &RateLimiter::new(0),
+                |_, _, _| Ok(1500),
+                |bytes, target, _| {
+                    assert_eq!(target, other);
+                    check(bytes, true, 1, 3, false);
+                    attempts += 1;
+                    Err(io::ErrorKind::NetworkUnreachable.into())
+                },
+            );
+            assert_eq!(result, Err("cos_policy"));
+            assert_eq!(attempts, usize::from(alternate));
+        }
+    }
+}
+
 #[cfg(windows)]
 #[test]
-fn windows_restricted_dscp_sends_nothing_and_permissive_reply_reports_rpe01() {
+fn windows_reflector_marks_permitted_ecn_and_suppresses_restricted_dscp() {
+    use crate::net_policy::winsock_ecn::ReplyEcn;
     use std::net::UdpSocket;
     for ipv6 in [false, true] {
         let ip = if ipv6 { "::1" } else { "127.0.0.1" };
         let receive = UdpSocket::bind((ip, 0)).unwrap();
         receive
-            .set_read_timeout(Some(Duration::from_millis(150)))
+            .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         let socket = UdpSocket::bind((ip, 0)).unwrap();
+        let target = receive.local_addr().unwrap();
+        receive.connect(socket.local_addr().unwrap()).unwrap();
+        let receiver = ReplyEcn::enable(&receive, target.ip()).unwrap();
         let mut sender = DatagramSender::new(&socket);
+        let mut data = [0; 512];
         for auth in [false, true] {
+            for request in [2, 3, 1, 0] {
+                let mut tx = reflect_ecn(policy("all"), auth, ipv6, false, request);
+                tx.source = target;
+                for _ in 0..3 {
+                    assert!(tx
+                        .send_next_with_marking(
+                            DatagramSender::MARKING,
+                            &ReflectorCounters::new(),
+                            &RateLimiter::new(0),
+                            |_, _, _| Ok(1500),
+                            |b, dst, opt| sender.send(b, dst, opt),
+                        )
+                        .is_some());
+                    let (len, observed) = receiver.recv(&receive, &mut data).unwrap();
+                    assert_eq!(observed, Some(if request == 3 { 0 } else { request }));
+                    check_ecn(
+                        &data[..len],
+                        auth,
+                        1,
+                        if request == 3 { 2 } else { 3 },
+                        false,
+                        request,
+                    );
+                }
+            }
             let mut tx = reflect(policy("34"), auth, ipv6, false);
-            tx.source = receive.local_addr().unwrap();
+            tx.source = target;
             assert!(tx
-                .send_next(
+                .send_next_with_marking(
+                    DatagramSender::MARKING,
                     &ReflectorCounters::new(),
                     &RateLimiter::new(0),
-                    |b, dst, opt| sender.send(b, dst, opt)
+                    |_, _, _| Ok(1500),
+                    |b, dst, opt| sender.send(b, dst, opt),
                 )
                 .is_none());
-            let mut data = [0; 512];
-            assert!(receive.recv_from(&mut data).is_err());
-            let mut tx = reflect(policy("all"), auth, ipv6, false);
-            tx.source = receive.local_addr().unwrap();
-            assert!(tx
-                .send_next(
-                    &ReflectorCounters::new(),
-                    &RateLimiter::new(0),
-                    |b, dst, opt| sender.send(b, dst, opt)
-                )
-                .is_some());
-            let (len, _) = receive.recv_from(&mut data).unwrap();
-            check(&data[..len], auth, 1, 1, false);
+            receive.set_nonblocking(true).unwrap();
+            assert_eq!(
+                receive.recv(&mut data).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            receive.set_nonblocking(false).unwrap();
         }
     }
 }
@@ -282,6 +449,7 @@ fn unenforceable_dscp_after_route_fallback_is_a_cos_policy_drop() {
         tx.response.return_path_action = ReturnPathAction::AlternateAddress(alternate);
         let mut attempts = 0;
         let reason = tx.try_send_next_with_mtu(
+            MarkingSupport::TrafficClass,
             &ReflectorCounters::new(),
             &RateLimiter::new(0),
             |_, _, _| Ok(usize::MAX),

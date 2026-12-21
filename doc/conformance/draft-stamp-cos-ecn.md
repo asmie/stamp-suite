@@ -24,14 +24,12 @@ The supported profile includes the reflector's DSCP and ECN admission policy
 AIMD rate response to CE marks. The sender reads reverse-path ECN from IP
 metadata on Linux, macOS, FreeBSD and Windows. When reverse metadata is
 unavailable the sender can still use EC2 feedback in the reflected CoS TLV.
-On Windows the reflector reports
-marking as unavailable with RPE=01 and keeps any C flag set for another
-reason: Microsoft documents the deprecated Winsock
+Windows leaves DSCP to the system because the legacy Winsock
 [IP_TOS option](https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-ip-socket-options)
-as unsuitable for setting ToS, so the reflector cannot know what reaches the
-wire. macOS
-sets a sticky socket option and reads it back; Linux marks each message with
-ancillary data. Readback does not prove delivery or detect downstream
+cannot reliably set it. The reflector reports RPD=01 and uses separate
+[Winsock ECN control messages](https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn)
+on unrestricted CoS replies. macOS sets a sticky socket option and reads
+it back. Linux marks each message with ancillary data. Readback does not prove delivery or detect downstream
 remarking, so deployments still need packet captures.
 
 ## Clauses
@@ -46,15 +44,15 @@ remarking, so deployments still need packet captures.
 | cos-ecn-3.2-1 | "A STAMP Session-Reflector that receives a test packet with the CoS TLV MUST include the CoS TLV in the reflected test packet" | MUST | Reflector | Compliant | Received processable CoS TLVs remain present with the original length. Test: `tests/cos_ecn_wire_test.rs::reflector_cos_bytes_and_wire_markings_follow_ingress_and_admission_policy` checks every copy, including global/destination admission rejection and interleaved ordinary traffic. |
 | cos-ecn-3.2-2 | "The Session-Reflector MUST copy the value of the DSCP and ECN fields of the IP header of the received STAMP test packet into the DSCP2 and EC2 fields" | MUST | Reflector | Compliant | `src/receiver/mod.rs::apply_semantic_tlv_processing` passes the received DSCP and ECN to `src/tlv/list/processing.rs::update_cos_value_in_place`. `test_cos_tlv_draft_figure_cross_vector` (`src/tlv/typed/cos.rs`) checks bytes computed by hand from the draft's Figure 1. Wire test: `tests/cos_ecn_wire_test.rs::reflector_cos_bytes_and_wire_markings_follow_ingress_and_admission_policy` checks ingress fields, admitted/policy-refused reply markings and RPD/RPE on every copy; capability-failure coverage remains injected. |
 | cos-ecn-3.2-3 | "The Session-Reflector MUST verify whether the use of the value of the DSCP1 field is permitted in the reflected test packet" | MUST | Reflector | Compliant | `CosAdmissionPolicy` (`src/cos_policy.rs`), applied in `src/receiver/mod.rs::apply_semantic_tlv_processing` against the reply destination. `cos_tlv_destination_scoped_policy_decides_per_peer` (`tests/tlv_flag_semantics.rs`). See [admission policy](#admission-policy). Wire test: `tests/cos_ecn_wire_test.rs::reflector_cos_bytes_and_wire_markings_follow_ingress_and_admission_policy` checks ingress fields, admitted/policy-refused reply markings and RPD/RPE on every copy; capability-failure coverage remains injected. |
-| cos-ecn-3.2-4 | When DSCP1 is permitted, use it in the reply IP header and set RPD=00. | MUST | Reflector | Compliant | `Transmission::send_next` (`src/receiver/transmit.rs`) and `send_datagram` (`src/receiver/transmit/datagram.rs`), `tests/burst_transmission_test.rs`. See [per-copy CoS](#per-copy-cos). Wire test: `tests/cos_ecn_wire_test.rs::reflector_cos_bytes_and_wire_markings_follow_ingress_and_admission_policy` checks ingress fields, admitted/policy-refused reply markings and RPD/RPE on every copy; capability-failure coverage remains injected. |
+| cos-ecn-3.2-4 | When DSCP1 is permitted, use it in the reply IP header and set RPD=00. | MUST | Reflector | Compliant | `Transmission::send_next_with_marking` (`src/receiver/transmit.rs`) and `send_datagram` (`src/receiver/transmit/datagram.rs`), `tests/burst_transmission_test.rs`. See [per-copy CoS](#per-copy-cos). Wire test: `tests/cos_ecn_wire_test.rs::reflector_cos_bytes_and_wire_markings_follow_ingress_and_admission_policy` checks ingress fields, admitted/policy-refused reply markings and RPD/RPE on every copy; capability-failure coverage remains injected. |
 | cos-ecn-3.2-5 | If DSCP1 is refused, use received DSCP2 as the fallback only when local policy permits it, with RPD=01. | MUST | Reflector | Compliant | `src/cos_policy.rs::DscpSet::select` checks both candidates against the effective destination set. `src/receiver/cos.rs::CosReplyPolicy` retains both primary and original-source policies for retries. Tests: `src/cos_policy.rs::selection_tests::dscp_selection_exhausts_candidate_pairs_and_policy_boundaries`, `src/receiver/transmit/dscp_tests.rs::dscp_route_retry_reselects_policy_and_sets_c_only_for_a_third_value`, `tests/cos_ecn_wire_test.rs::reflector_cos_bytes_and_wire_markings_follow_ingress_and_admission_policy`. |
 | cos-ecn-3.2-6 | "The Session-Reflector MUST set the ECN value in the IP header of the reflected STAMP test packet to the value of the EC1 field, if it is permitted and capable to do so" | MUST | Reflector | Compliant | `CosAdmissionPolicy` (`src/cos_policy.rs`) applies `--allowed-ecn`; a refused value forces Not-ECT and RPE 0b10. `cos_tlv_refused_ecn_forces_not_ect` (`tests/tlv_flag_semantics.rs`), `tests/burst_transmission_test.rs`. Wire test: `tests/cos_ecn_wire_test.rs::reflector_cos_bytes_and_wire_markings_follow_ingress_and_admission_policy` checks ingress fields, admitted/policy-refused reply markings and RPD/RPE on every copy; capability-failure coverage remains injected. |
-| cos-ecn-3.2-7 | "If the Session-Reflector is able to set the ECN value ... to the EC1 value, it MUST then set the RPE field ... to the value 0b11" | MUST | Reflector | Compliant | `Transmission::send_next` (`src/receiver/transmit.rs`) and `send_datagram` (`src/receiver/transmit/datagram.rs`), `tests/burst_transmission_test.rs`. See [per-copy CoS](#per-copy-cos). Wire test: `tests/cos_ecn_wire_test.rs::reflector_cos_bytes_and_wire_markings_follow_ingress_and_admission_policy` checks ingress fields, admitted/policy-refused reply markings and RPD/RPE on every copy; capability-failure coverage remains injected. |
+| cos-ecn-3.2-7 | "If the Session-Reflector is able to set the ECN value ... to the EC1 value, it MUST then set the RPE field ... to the value 0b11" | MUST | Reflector | Compliant | `Transmission::send_next_with_marking` (`src/receiver/transmit.rs`) and `send_datagram` (`src/receiver/transmit/datagram.rs`), `tests/burst_transmission_test.rs`. See [per-copy CoS](#per-copy-cos). Wire test: `tests/cos_ecn_wire_test.rs::reflector_cos_bytes_and_wire_markings_follow_ingress_and_admission_policy` checks ingress fields, admitted/policy-refused reply markings and RPD/RPE on every copy; capability-failure coverage remains injected. |
 | cos-ecn-3.2-8 | If EC1 cannot be applied but Not-ECT can, use Not-ECT in the reply IP header and report RPE=10. | MUST | Reflector | Compliant | `cos_unable_fallback_tos` and `set_cos_policy_rejected` (`src/receiver/reply_bytes.rs`), `cos_failure_uses_zero_ecn_fallback_and_resigns` (`src/receiver/transmit/tests.rs`). See [marking fallback](#marking-fallback). |
-| cos-ecn-3.2-9 | Report RPE=01 when neither EC1 nor Not-ECT can be applied. | MUST | Reflector | Compliant | `src/receiver/reply_bytes.rs::set_cos_marking_unavailable` sets RPE=01 and preserves independent C. Tests in `src/receiver/transmit/tests.rs`: `unavailable_ecn_sets_rpe01_on_every_copy_and_preserves_routing_and_signatures`, `unavailable_ecn_preserves_independent_c_in_signed_bursts`, `failed_not_ect_request_needs_no_identical_marking_retry`, `cos_unavailable_preserves_opaque_echoes_and_received_fields`. These inject capability failure across burst copies and key/family combinations; `windows_sender_sends_cos_unavailable_and_ordinary_replies` exercises the native Windows send path. See [marking fallback](#marking-fallback). |
-| cos-ecn-3.2-10 | If policy permits neither requested nor received DSCP, choose a locally permitted DSCP and report RPD=01 with C set. | MUST | Reflector | Compliant | Select the lowest admitted value, preserving observed DSCP2/EC2. An empty set selects the Default PHB (DSCP 0) and still answers; restricted sets cannot fall through to unmarked sends. See [empty policy](#empty-policy). Tests: `src/cos_policy.rs::selection_tests::empty_set_answers_on_the_default_dscp_as_a_third_value`, `src/receiver/transmit/dscp_tests.rs::empty_dscp_and_ecn_policy_answers_cos_on_default_marking`, `src/receiver/transmit/dscp_tests.rs::dscp_admission_marks_signed_bursts_and_counts_only_successful_third_values`, `src/receiver/transmit/dscp_tests.rs::dscp_marking_retry_never_uses_forbidden_received_value_or_unmarked_restricted_send`, `src/receiver/transmit/dscp_tests.rs::windows_restricted_dscp_sends_nothing_and_permissive_reply_reports_rpe01`, `tests/cos_ecn_wire_test.rs::empty_dscp_and_ecn_policy_answers_cos_on_default_marking`, `tests/cos_ecn_wire_test.rs::reflector_cos_bytes_and_wire_markings_follow_ingress_and_admission_policy`. See [admission policy](#admission-policy). |
+| cos-ecn-3.2-9 | Report RPE=01 when neither EC1 nor Not-ECT can be applied. | MUST | Reflector | Compliant | `src/receiver/reply_bytes.rs::set_cos_marking_unavailable` sets RPE=01 and preserves independent C. Tests in `src/receiver/transmit/tests.rs`: `unavailable_ecn_sets_rpe01_on_every_copy_and_preserves_routing_and_signatures`, `unavailable_ecn_preserves_independent_c_in_signed_bursts`, `failed_not_ect_request_needs_no_identical_marking_retry`, `cos_unavailable_preserves_opaque_echoes_and_received_fields`. These inject capability failure across burst copies and key/family combinations. `src/receiver/transmit/dscp_tests.rs::ecn_only_backend_retries_not_ect_once_and_caches_unavailable_per_burst` checks the ECN-only fallback. See [marking fallback](#marking-fallback). |
+| cos-ecn-3.2-10 | If policy permits neither requested nor received DSCP, choose a locally permitted DSCP and report RPD=01 with C set. | MUST | Reflector | Compliant | Select the lowest admitted value, preserving observed DSCP2/EC2. An empty set selects the Default PHB (DSCP 0) and still answers; restricted sets cannot fall through to unmarked sends. See [empty policy](#empty-policy). Tests: `src/cos_policy.rs::selection_tests::empty_set_answers_on_the_default_dscp_as_a_third_value`, `src/receiver/transmit/dscp_tests.rs::empty_dscp_and_ecn_policy_answers_cos_on_default_marking`, `src/receiver/transmit/dscp_tests.rs::dscp_admission_marks_signed_bursts_and_counts_only_successful_third_values`, `src/receiver/transmit/dscp_tests.rs::dscp_marking_retry_never_uses_forbidden_received_value_or_unmarked_restricted_send`, `src/receiver/transmit/dscp_tests.rs::windows_reflector_marks_permitted_ecn_and_suppresses_restricted_dscp`, `tests/cos_ecn_wire_test.rs::empty_dscp_and_ecn_policy_answers_cos_on_default_marking`, `tests/cos_ecn_wire_test.rs::reflector_cos_bytes_and_wire_markings_follow_ingress_and_admission_policy`. See [admission policy](#admission-policy). |
 | cos-ecn-3.4-1 | Observe EC2 and be capable of reducing the sending rate on CE [multiple CoS packets within an RTT with ECT0 or ECT1] | MUST | Sender | Compliant | `src/sender/validate.rs::validate_reflected_tlvs`, `src/sender.rs::process_response`, `on_ce_observed` (`src/rate_control.rs`). `test_process_response_forward_path_ce_backs_off_congestion_controller` (`src/sender/tests.rs`). See [sender rate response](#sender-rate-response). Binary test: `tests/sender_measurement_test.rs::sender_cos_fields_and_automatic_ect_response_reach_the_wire` verifies automatic ECT0/ECT1 controller activation and a CE backoff with independent peer signatures. |
-| cos-ecn-3.4-2 | Observe reflected IP ECN and be capable of reducing the sending rate on CE [ECT0 or ECT1 in EC1] | MUST | Sender | Partial | `AimdController` (`src/rate_control.rs`). Tests: `test_process_response_forward_path_ce_backs_off_congestion_controller`, `test_process_response_reverse_path_ce_backs_off_congestion_controller` (`src/sender/tests.rs`). The independent peer in `tests/sender_measurement_test.rs::sender_cos_marks_probes_and_observes_reverse_ecn_on_the_wire` checks both directions on Linux, macOS and FreeBSD. Windows uses `src/sender/socket/winsock_ecn.rs`. The native test `reply_ecn_changes_per_datagram_on_one_socket` covers ECT and Not-ECT. A real Windows reverse CE path remains unverified. |
+| cos-ecn-3.4-2 | Observe reflected IP ECN and be capable of reducing the sending rate on CE [ECT0 or ECT1 in EC1] | MUST | Sender | Partial | `AimdController` (`src/rate_control.rs`). Tests: `test_process_response_forward_path_ce_backs_off_congestion_controller`, `test_process_response_reverse_path_ce_backs_off_congestion_controller` (`src/sender/tests.rs`). The independent peer in `tests/sender_measurement_test.rs::sender_cos_marks_probes_and_observes_reverse_ecn_on_the_wire` checks both directions on Linux, macOS and FreeBSD. Windows uses `src/net_policy/winsock_ecn.rs`. The native test `reply_ecn_changes_per_datagram_on_one_socket` covers ECT and Not-ECT. A real Windows reverse CE path remains unverified. |
 | cos-ecn-3.4-3 | Observe reflected IP ECN and be capable of adjusting future Reflected Test Packet Control parameters on CE [CoS TLV with Type 12] | MUST | Sender | Partial | CE returns Type 12 to one unpadded reply. When complete feedback permits another burst, normal sends and Access Report retries use the current AIMD interval scale. See `src/sender/run/admission_tests.rs::type12_growth_requires_distinct_signed_copies_and_restarts_after_c_or_ce`, `test_wait_phase_retransmit_still_carries_scaled_control_tlv` and `ce_backoff_paces_zero_interval_bursts_but_preserves_control_only_zero` (`src/sender/tests.rs`). Windows reverse CE and the resulting change to the next Type 12 request still need in-path verification. |
 | cos-ecn-3.4-4 | Congestion response must be consistent with RFC 3168 and RFC 9330. | MUST | Sender | Partial | `src/rate_control.rs::AimdController` reduces the requested rate on CE, including Type 12 pacing, but per-reply interval recovery is not an RTT/window-based Classic controller or a demonstrated scalable L4S controller. See [response limits](#response-limits); full consistency evidence remains open. |
 | cos-ecn-3.4-5 | Enable congestion response except for controlled measurements agreed with network operators. | MUST | Sender | Compliant | `src/sender/run.rs::SenderRun::open` enables AIMD for CoS ECT0/ECT1 without a disable override. Test: `tests/sender_measurement_test.rs::sender_cos_fields_and_automatic_ect_response_reach_the_wire` invokes the binary in both families and all key modes, captures the originated CoS and verifies controller presence plus a backoff on signed forward CE. Default/no-CoS and CoS Not-ECT/CE inputs are negative controls. This establishes enablement/capability; controller consistency remains Partial below. |
@@ -170,7 +168,7 @@ set the ECN value ... to the EC1 value, but is able to use the value 0b00":
 Not-ECT and RPE=10.
 
 A restricted set, including `none`, still suppresses the reply when the
-backend cannot apply any marking, because the DSCP actually sent is then
+backend cannot enforce DSCP, because the DSCP actually sent is then
 unknown (see [marking fallback](#marking-fallback)). The drop is counted as
 `cos_policy`.
 
@@ -180,12 +178,12 @@ families and all key modes.
 
 ### Per-copy CoS
 
-`Transmission::send_next` (`src/receiver/transmit.rs`) applies the admitted
+`Transmission::send_next_with_marking` (`src/receiver/transmit.rs`) applies the admitted
 CoS value to every reply copy. On Linux, `send_datagram`
 (`src/receiver/transmit/datagram.rs`) sets IP_TOS or IPV6_TCLASS per message.
 Other Unix platforms set and read back the socket option just before their
-single sending task transmits. Windows reports marking unavailable with
-RPE=01. `tests/burst_transmission_test.rs`
+single sending task transmits. Windows uses `WSASendMsg` with `IP_ECN` or
+`IPV6_ECN` for each marked reply. `tests/burst_transmission_test.rs`
 checks that on-wire CoS stays correct when a request with a different CoS
 arrives between copies.
 
@@ -210,22 +208,25 @@ counters. Routing, source pinning and MTU policy are unaffected. A fallback to
 the original sender applies that sender's policy again; it removes only the C
 that a failed third-value attempt set.
 
-Windows therefore reports RPE=01 for unrestricted CoS requests and suppresses
-restricted CoS replies; ordinary replies skip the unsupported marking
-operation. Once one copy finds that a target cannot be marked, the remaining
-copies of the burst to that target start from the unmarked fallback instead of
-repeating both marking attempts.
+Windows suppresses CoS replies whenever a restricted destination DSCP
+policy applies, including after a route change. With unrestricted DSCP,
+RPD=01 is independent of ECN. The reflector selects RPE=11 for admitted
+Not-ECT or ECT and RPE=10 with Not-ECT for CE or a policy refusal. Only
+`WSAENOPROTOOPT` and `WSAEOPNOTSUPP` trigger marking retries. Failure
+to apply Not-ECT leads to RPE=01. Remaining copies to the same target
+reuse that result. Ordinary replies use the normal UDP send path.
 
 Tests in `src/receiver/transmit/tests.rs` cover setter and readback failures,
 values the OS ignores, cache invalidation, datagram versus option failures,
 opaque echoes, every burst copy, IPv4 and IPv6, and both authentication modes.
 `cos_failure_uses_zero_ecn_fallback_and_resigns` checks successful fallback;
 `unavailable_ecn_sets_rpe01_on_every_copy_and_preserves_routing_and_signatures`
-checks final RPE=01 and both HMACs. These are injected capability failures;
-`windows_sender_sends_cos_unavailable_and_ordinary_replies` exercises native
-Windows UDP sends with RPE=01. `tests/burst_transmission_test.rs` supplies
-Linux wire marking evidence. Neither shows that other implementations
-understand the BPM -00 meaning of RPE=01.
+checks final RPE=01 and both HMACs. These are injected capability failures.
+`windows_reflector_marks_permitted_ecn_and_suppresses_restricted_dscp`
+checks native IPv4 and IPv6 reply metadata and signed CoS fields on Windows.
+`windows_sender_sends_ordinary_replies_without_marking` covers ordinary UDP.
+`tests/burst_transmission_test.rs` supplies Linux wire marking evidence.
+These tests do not establish another implementation's interpretation of RPE=01.
 
 ### Sender rate response
 

@@ -428,7 +428,8 @@ pub async fn run_receiver_with_socket(
             let before = transmission.remaining;
             #[cfg(target_os = "linux")]
             let mut monitor_error = None;
-            let sent = transmission.send_next_with_mtu(
+            let sent = transmission.send_next_with_marking(
+                DatagramSender::MARKING,
                 &counters,
                 &shared.rate_limiter,
                 |target, options, refresh| {

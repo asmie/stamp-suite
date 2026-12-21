@@ -1,4 +1,4 @@
-//! Connected UDP ECN. Each direction uses one Winsock control message,
+//! Winsock UDP ECN for connected probes and addressed replies. Each direction uses one Winsock control message,
 //! IP_ECN or IPV6_ECN, carrying a native INT.
 
 use std::mem::{offset_of, size_of};
@@ -18,7 +18,7 @@ impl Control {
     const LEN: usize = offset_of!(Self, value) + size_of::<i32>();
 
     // Winsock can receive all four codepoints but cannot originate CE.
-    fn for_probe(ecn: u8, (level, kind): (i32, i32)) -> Option<Self> {
+    fn for_send(ecn: u8, (level, kind): (i32, i32)) -> Option<Self> {
         (ecn <= 2).then_some(Self {
             len: Self::LEN,
             level,
@@ -41,13 +41,18 @@ impl Control {
 }
 
 #[cfg(target_os = "windows")]
-pub(in crate::sender) use native::{ProbeEcn, ReplyEcn};
+pub(crate) use native::{EcnMark, ReplyEcn};
 
 #[cfg(target_os = "windows")]
 mod native {
     use super::*;
-    use std::{io, mem::size_of_val, net::IpAddr, os::windows::io::AsRawSocket, ptr};
-    use tokio::net::UdpSocket;
+    use std::{
+        io,
+        mem::size_of_val,
+        net::{IpAddr, SocketAddr},
+        os::windows::io::AsRawSocket,
+        ptr,
+    };
     use windows_sys::Win32::Networking::WinSock::{
         setsockopt, WSAGetLastError, WSAIoctl, WSASendMsg, CMSGHDR, IPPROTO_IP, IPPROTO_IPV6,
         IPV6_ECN, IPV6_RECVECN, IP_ECN, IP_RECVECN, LPFN_WSARECVMSG, MSG_CTRUNC, MSG_TRUNC,
@@ -95,33 +100,59 @@ mod native {
 
     /// Per-datagram marking avoids changing socket options shared by micro-sessions.
     #[derive(Clone, Copy)]
-    pub(in crate::sender) struct ProbeEcn(Control);
+    pub(crate) struct EcnMark(Control);
 
-    impl ProbeEcn {
-        pub(in crate::sender) fn new(peer: IpAddr, ecn: u8) -> Option<Self> {
-            Control::for_probe(ecn, message_type(peer)).map(Self)
+    impl EcnMark {
+        pub(crate) fn new(peer: IpAddr, ecn: u8) -> Option<Self> {
+            Control::for_send(ecn, message_type(peer)).map(Self)
         }
 
-        pub(in crate::sender) fn unsupported(error: &io::Error) -> bool {
+        pub(crate) fn unsupported(error: &io::Error) -> bool {
             matches!(error.raw_os_error(), Some(WSAENOPROTOOPT | WSAEOPNOTSUPP))
         }
 
-        pub(in crate::sender) fn send(
+        pub(crate) fn send(self, socket: &impl AsRawSocket, buf: &[u8]) -> io::Result<usize> {
+            self.send_message(socket, buf, None)
+        }
+
+        pub(crate) fn send_to(
             self,
-            socket: &UdpSocket,
-            buf: &mut [u8],
+            socket: &impl AsRawSocket,
+            buf: &[u8],
+            target: SocketAddr,
         ) -> io::Result<usize> {
-            let mut data = payload(buf)?;
+            self.send_message(socket, buf, Some(&target.into()))
+        }
+
+        fn send_message(
+            self,
+            socket: &impl AsRawSocket,
+            buf: &[u8],
+            target: Option<&socket2::SockAddr>,
+        ) -> io::Result<usize> {
+            // Winsock uses mutable WSABUF pointers even for send-only input.
+            let mut data = WSABUF {
+                len: buf
+                    .len()
+                    .try_into()
+                    .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?,
+                buf: buf.as_ptr().cast_mut(),
+            };
             let mut control = self.0;
-            let msg = WSAMSG {
+            let mut msg = WSAMSG {
                 lpBuffers: &mut data,
                 dwBufferCount: 1,
                 Control: control.buffer(),
                 ..Default::default()
             };
+            if let Some(addr) = target {
+                msg.name = addr.as_ptr().cast_mut().cast();
+                msg.namelen = addr.len();
+            }
             let mut sent = 0;
-            // SAFETY: this connected UDP socket, payload and aligned control
-            // record outlive the synchronous send. No pointers are retained.
+            // SAFETY: WSASendMsg only reads the address, payload and aligned
+            // control record. All remain live through the synchronous send.
+            // No pointers are retained. The socket is connected if name is null.
             let result = unsafe {
                 WSASendMsg(
                     socket.as_raw_socket() as _,
@@ -141,13 +172,13 @@ mod native {
 
     /// The extension function belongs to the provider of this transport's socket.
     #[derive(Clone, Copy)]
-    pub(in crate::sender) struct ReplyEcn {
+    pub(crate) struct ReplyEcn {
         recv_msg: LPFN_WSARECVMSG,
         expected: (i32, i32),
     }
 
     impl ReplyEcn {
-        pub(in crate::sender) fn enable(socket: &UdpSocket, peer: IpAddr) -> io::Result<Self> {
+        pub(crate) fn enable(socket: &impl AsRawSocket, peer: IpAddr) -> io::Result<Self> {
             let handle = socket.as_raw_socket() as _;
             let mut recv_msg: LPFN_WSARECVMSG = None;
             let mut bytes = 0;
@@ -204,9 +235,9 @@ mod native {
             })
         }
 
-        pub(in crate::sender) fn recv(
+        pub(crate) fn recv(
             self,
-            socket: &UdpSocket,
+            socket: &impl AsRawSocket,
             buf: &mut [u8],
         ) -> io::Result<(usize, Option<u8>)> {
             let recv = self.recv_msg.expect("provider verified at socket setup");
@@ -254,7 +285,7 @@ mod tests {
     fn winsock_probe_ecn_encodes_only_originatable_codepoints() {
         for level in [0, 41] {
             for ecn in 0..=2 {
-                let mark = Control::for_probe(ecn, (level, 50)).unwrap();
+                let mark = Control::for_send(ecn, (level, 50)).unwrap();
                 assert_eq!(mark.len, size_of::<usize>() + 3 * size_of::<i32>());
                 assert_eq!(
                     (mark.level, mark.kind, mark.value),
@@ -262,7 +293,7 @@ mod tests {
                 );
             }
             for ecn in 3..=u8::MAX {
-                assert!(Control::for_probe(ecn, (level, 50)).is_none());
+                assert!(Control::for_send(ecn, (level, 50)).is_none());
             }
         }
     }

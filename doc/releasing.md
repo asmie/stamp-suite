@@ -281,8 +281,9 @@ size-controlled burst is dropped and an ordinary reply still goes out.
 The library tests also exercise ECN in both directions on Windows IPv4 and
 IPv6 loopback. A peer checks the marks on probes and uses `WSASendMsg` to
 change the marking between replies. The tests require `WSARecvMsg` metadata
-and check the ordinary UDP fallback separately. CE decoding uses a constructed control
-record because [Winsock rejects application-sent CE](https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn).
+and check the ordinary UDP fallback separately. The reflector tests check
+ECN on every signed burst copy and suppression under restricted DSCP
+policy. CE decoding uses a constructed control record because [Winsock rejects application-sent CE](https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn).
 
 The job builds with `ttl-pnet,metrics,control` and runs Clippy on that
 profile first, since the Linux Clippy jobs do not compile Windows-only code.

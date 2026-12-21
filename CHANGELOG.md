@@ -25,6 +25,10 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Added
 
+- Windows reflectors now mark reply ECN when the destination permits
+  unrestricted DSCP. CE requests use Not-ECT. Restricted DSCP policies
+  continue to suppress CoS replies.
+
 - Windows senders now mark IPv4 and IPv6 probes with Not-ECT, ECT(1) or
   ECT(0) and read reply ECN when Winsock supplies it. System policy still
   controls probe DSCP and probe ECN when requesting CE.

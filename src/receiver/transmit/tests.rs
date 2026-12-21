@@ -1055,6 +1055,7 @@ fn unsent_replies_report_specific_drop_reasons() {
     let mut t = sized_sample(false, 1500);
     assert_eq!(
         t.try_send_next_with_mtu(
+            MarkingSupport::TrafficClass,
             &counters,
             &limiter,
             |_, _, _| Ok(20),
@@ -1067,6 +1068,7 @@ fn unsent_replies_report_specific_drop_reasons() {
     let mut attempts = 0;
     assert_eq!(
         t.try_send_next_with_mtu(
+            MarkingSupport::TrafficClass,
             &counters,
             &limiter,
             |_, _, _| Ok(2000),
@@ -1082,6 +1084,7 @@ fn unsent_replies_report_specific_drop_reasons() {
     let mut t = sample(false, ReturnPathAction::Normal);
     assert_eq!(
         t.try_send_next_with_mtu(
+            MarkingSupport::TrafficClass,
             &counters,
             &limiter,
             |_, _, _| Ok(2000),
@@ -1745,7 +1748,7 @@ fn cos_unavailable_preserves_opaque_echoes_and_received_fields() {
 
 #[cfg(windows)]
 #[test]
-fn windows_sender_sends_cos_unavailable_and_ordinary_replies() {
+fn windows_sender_sends_ordinary_replies_without_marking() {
     use std::net::UdpSocket;
     for ip in ["127.0.0.1", "::1"] {
         let receive = UdpSocket::bind((ip, 0)).unwrap();
@@ -1755,36 +1758,21 @@ fn windows_sender_sends_cos_unavailable_and_ordinary_replies() {
         let socket = UdpSocket::bind((ip, 0)).unwrap();
         let mut sender = DatagramSender::new(&socket);
         let destination = receive.local_addr().unwrap();
-        for auth in [false, true] {
-            let mut transmission = sample(auth, ReturnPathAction::Normal);
-            transmission.source = destination;
-            transmission.response.reply_source = None;
-            assert!(transmission
-                .send_next(
-                    &ReflectorCounters::new(),
-                    &RateLimiter::new(0),
-                    |data, dst, options| sender.send(data, dst, options)
-                )
-                .is_some());
-            let mut data = [0; 512];
-            let (size, _) = receive.recv_from(&mut data).unwrap();
-            let base = if auth { 112 } else { 44 };
-            assert_eq!(data[base] & TlvFlags::C, 0);
-            assert_eq!((data[base + 6] >> 4) & 3, 1);
-            if auth {
-                verify_signatures(&data[..size]);
-            }
-        }
         let mut transmission = sample(false, ReturnPathAction::Normal);
         transmission.source = destination;
         transmission.response.reply_source = None;
         transmission.response.cos_request = None;
         transmission.response.data.truncate(44);
         assert!(transmission
-            .send_next(
+            .send_next_with_marking(
+                DatagramSender::MARKING,
                 &ReflectorCounters::new(),
                 &RateLimiter::new(0),
-                |data, dst, options| sender.send(data, dst, options)
+                |_, _, _| Ok(1500),
+                |data, dst, options| {
+                    assert!(!options.apply_tos);
+                    sender.send(data, dst, options)
+                }
             )
             .is_some());
         assert_eq!(receive.recv_from(&mut [0; 512]).unwrap().0, 44);

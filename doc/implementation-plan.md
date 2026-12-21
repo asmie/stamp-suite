@@ -239,9 +239,12 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     feedback without a capture driver.
 
     **24c implemented.** Windows senders use per-datagram ECN for Not-ECT,
-    ECT(1) and ECT(0). Winsock prohibits originating CE. Windows DSCP
-    policy, reflector marking, native in-path CE evidence and separate
-    RFC/draft configuration remain open.
+    ECT(1) and ECT(0). Winsock prohibits originating CE.
+
+    **24d implemented.** The Windows reflector marks reply ECN independently
+    of DSCP. It suppresses CoS replies when it cannot enforce the destination
+    DSCP policy. Windows DSCP marking, native in-path CE evidence and
+    separate RFC/draft configuration remain open.
 
 25. **Verify Classic ECN behavior.** Map congestion requirements to the
     [sender controller](../src/sender/congestion.rs). Test feedback windows,

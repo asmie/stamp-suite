@@ -20,6 +20,12 @@ pub(in crate::receiver) struct DatagramSender<'a> {
 }
 
 impl<'a> DatagramSender<'a> {
+    pub(in crate::receiver) const MARKING: MarkingSupport = if cfg!(windows) {
+        MarkingSupport::EcnOnly
+    } else {
+        MarkingSupport::TrafficClass
+    };
+
     #[cfg(unix)]
     pub fn new(socket: &'a impl std::os::fd::AsFd) -> Self {
         Self {
@@ -79,15 +85,6 @@ impl<'a> DatagramSender<'a> {
         }
         #[cfg(windows)]
         {
-            if options.apply_tos {
-                // Winsock IP_TOS is documented as unsupported for setting
-                // ToS. A successful legacy call cannot prove wire marking;
-                // a QoS-capable backend is needed before reporting RPE=11.
-                return Err(cos_apply_error(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "Windows CoS marking requires a QoS-capable backend",
-                )));
-            }
             windows::apply_fragmentation_policy(
                 self.socket,
                 dst,
@@ -95,6 +92,20 @@ impl<'a> DatagramSender<'a> {
                 &mut self.settings,
             )
             .map_err(local_send_error)?;
+            if options.apply_tos {
+                use crate::net_policy::winsock_ecn::EcnMark;
+                // The policy layer has already declined DSCP and resolved
+                // CE to Not-ECT. Reject any other value before transmission.
+                let mark = EcnMark::new(dst.ip(), options.tos)
+                    .ok_or_else(|| local_send_error(io::ErrorKind::InvalidInput.into()))?;
+                return mark.send_to(self.socket, payload, dst).map_err(|error| {
+                    if EcnMark::unsupported(&error) {
+                        cos_apply_error(error)
+                    } else {
+                        error
+                    }
+                });
+            }
             self.socket.send_to(payload, dst)
         }
     }

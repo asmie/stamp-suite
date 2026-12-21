@@ -4,6 +4,13 @@ use crate::{
     tlv::{TlvFlags, TlvSpan, TlvType, COS_TLV_VALUE_SIZE},
 };
 
+/// Marking that the send backend can enforce before a reply is signed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MarkingSupport {
+    TrafficClass,
+    EcnOnly,
+}
+
 /// Immutable CoS policy snapshot for this request's two possible destinations.
 #[derive(Debug)]
 pub struct CosReplyPolicy {
@@ -41,10 +48,20 @@ impl CosReplyPolicy {
 
     pub(super) fn select(
         &self,
+        support: MarkingSupport,
         to_source: bool,
         received: u8,
         marking_failed: bool,
     ) -> DscpSelection {
+        if support == MarkingSupport::EcnOnly {
+            // DSCP is left to system policy. Only the two ECN bits reach
+            // Winsock, and RPD reports that DSCP1 was not applied.
+            return DscpSelection {
+                value: 0,
+                rejected: true,
+                third_value: false,
+            };
+        }
         let allowed = self.allowed(to_source);
         // Prefer the received marking on a capability retry only if admitted.
         // Otherwise retain an admitted DSCP1, or the policy's third value.
@@ -56,10 +73,18 @@ impl CosReplyPolicy {
         allowed.select(requested, received)
     }
 
-    pub(super) fn ecn(&self, marking_failed: bool, unavailable: bool) -> (u8, u8) {
+    pub(super) fn ecn(
+        &self,
+        support: MarkingSupport,
+        marking_failed: bool,
+        unavailable: bool,
+    ) -> (u8, u8) {
+        // Winsock rejects an application-sent CE. Select Not-ECT before
+        // timestamping and signing, without a failed send on each copy.
+        let cannot_originate = support == MarkingSupport::EcnOnly && self.ecn == 3;
         if unavailable {
             (0, 1)
-        } else if marking_failed || !self.ecn_permitted {
+        } else if marking_failed || !self.ecn_permitted || cannot_originate {
             (0, 2)
         } else {
             (self.ecn, 3)

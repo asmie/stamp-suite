@@ -932,7 +932,8 @@ fn run_transmit_loop_with_mtu(
         }
         if let Some(mut queued) = replies.pop_due() {
             let transmission = &mut queued.transmission;
-            transmission.send_next_with_mtu(
+            transmission.send_next_with_marking(
+                DatagramSender::MARKING,
                 counters,
                 limiter,
                 |target, options, refresh| {

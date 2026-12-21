@@ -3,6 +3,8 @@
 pub(crate) mod macos_mtu;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_mtu;
+#[cfg(any(test, target_os = "windows"))]
+pub(crate) mod winsock_ecn;
 
 use std::{
     io,

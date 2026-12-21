@@ -9,12 +9,10 @@ mod tests;
 
 #[cfg(target_os = "windows")]
 mod windows;
-#[cfg(any(test, target_os = "windows"))]
-mod winsock_ecn;
+#[cfg(target_os = "windows")]
+pub(super) use crate::net_policy::winsock_ecn::{EcnMark as ProbeEcn, ReplyEcn};
 #[cfg(target_os = "windows")]
 pub(super) use windows::{egress_mtu, enable_mtu_discovery};
-#[cfg(target_os = "windows")]
-pub(super) use winsock_ecn::{ProbeEcn, ReplyEcn};
 
 #[cfg(target_os = "macos")]
 pub(super) use crate::net_policy::macos_mtu::{egress_mtu, enable_mtu_discovery};

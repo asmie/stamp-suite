@@ -22,8 +22,8 @@ pub(super) use queue::{QueuedTransmission, ReplyBudget, ReplyQueue, ShutdownDrai
 use shape::*;
 
 use super::{
-    RateLimiter, ReflectorCounters, StampResponse, AUTH_BASE_SIZE, AUTH_HMAC_OFFSET,
-    UNAUTH_BASE_SIZE,
+    cos::MarkingSupport, RateLimiter, ReflectorCounters, StampResponse, AUTH_BASE_SIZE,
+    AUTH_HMAC_OFFSET, UNAUTH_BASE_SIZE,
 };
 use crate::{
     clock_format::ClockFormat,
@@ -276,17 +276,35 @@ impl Transmission {
         self.send_next_with_mtu(counters, limiter, |_, _, _| Ok(usize::MAX), send)
     }
 
-    /// Check the destination budget for every copy and routing fallback, then
-    /// shape, timestamp and sign immediately before its actual send attempt.
-    /// A reply that is not sent ends the burst and counts as a drop.
-    pub fn send_next_with_mtu(
+    /// Tests with a simulated full traffic-class backend.
+    #[cfg(test)]
+    fn send_next_with_mtu(
         &mut self,
         counters: &ReflectorCounters,
         limiter: &RateLimiter,
         payload_cap: impl FnMut(SocketAddr, &SendOptions, bool) -> io::Result<usize>,
         send: impl FnMut(&[u8], SocketAddr, &SendOptions) -> io::Result<usize>,
     ) -> Option<u32> {
-        match self.try_send_next_with_mtu(counters, limiter, payload_cap, send) {
+        self.send_next_with_marking(
+            MarkingSupport::TrafficClass,
+            counters,
+            limiter,
+            payload_cap,
+            send,
+        )
+    }
+
+    /// Check policy and the destination budget for every copy and routing
+    /// fallback, then shape, timestamp and sign before the actual send.
+    pub fn send_next_with_marking(
+        &mut self,
+        support: MarkingSupport,
+        counters: &ReflectorCounters,
+        limiter: &RateLimiter,
+        payload_cap: impl FnMut(SocketAddr, &SendOptions, bool) -> io::Result<usize>,
+        send: impl FnMut(&[u8], SocketAddr, &SendOptions) -> io::Result<usize>,
+    ) -> Option<u32> {
+        match self.try_send_next_with_mtu(support, counters, limiter, payload_cap, send) {
             Ok(sequence) => Some(sequence),
             Err(reason) => {
                 counters.record_drop(reason);
@@ -302,6 +320,7 @@ impl Transmission {
     /// or `send_failed`.
     fn try_send_next_with_mtu(
         &mut self,
+        support: MarkingSupport,
         counters: &ReflectorCounters,
         limiter: &RateLimiter,
         mut payload_cap: impl FnMut(SocketAddr, &SendOptions, bool) -> io::Result<usize>,
@@ -368,10 +387,10 @@ impl Transmission {
             if let Some(policy) = &self.response.cos_reply_policy {
                 let to_source = attempt.target == self.source;
                 let fallback = attempt.marking != Marking::Requested;
-                let selection = policy.select(to_source, self.received_dscp, fallback);
-                // Without a working marking operation, an OS-selected DSCP
-                // cannot be assumed to satisfy a restricted destination set.
-                if !attempt.options.apply_tos
+                let ecn_only = support == MarkingSupport::EcnOnly;
+                // The OS-selected DSCP cannot be assumed to satisfy a
+                // restricted destination set even when ECN is available.
+                if (ecn_only || !attempt.options.apply_tos)
                     && policy.allowed(to_source) != crate::cos_policy::DscpSet::all()
                 {
                     log::debug!(
@@ -380,10 +399,15 @@ impl Transmission {
                     );
                     break "cos_policy";
                 }
-                let (ecn, rpe) = policy.ecn(fallback, attempt.marking_reported);
+                let selection = policy.select(support, to_source, self.received_dscp, fallback);
+                let (ecn, rpe) = policy.ecn(support, fallback, attempt.marking_reported);
                 attempt.options.tos = crate::tos::Tos::new(selection.value, ecn).0;
                 policy.apply(&mut data, base, selection, rpe);
                 third_dscp = selection.third_value;
+            } else if support == MarkingSupport::EcnOnly && self.response.cos_request.is_some() {
+                // A CoS request without its saved destination policy cannot
+                // authorize an OS-selected DSCP.
+                break "cos_policy";
             }
             let mut clamped = false;
             let mut ber_conformance = self.response.ber_conformance;
@@ -567,11 +591,13 @@ impl Transmission {
                     attempt.mtu_refreshed = true;
                 }
                 Err(e) if is_cos_apply_error(&e) && attempt.options.apply_tos => {
-                    // Only an option-setting failure establishes inability to
-                    // mark. A datagram/routing failure says nothing about CoS.
+                    // Only a marking capability error justifies a downgrade.
+                    // Ordinary datagram and routing errors take separate paths.
                     let fallback_dscp = if let Some(policy) = &self.response.cos_reply_policy {
                         let to_source = attempt.target == self.source;
-                        policy.select(to_source, self.received_dscp, true).value
+                        policy
+                            .select(support, to_source, self.received_dscp, true)
+                            .value
                     } else {
                         self.received_dscp
                     };
