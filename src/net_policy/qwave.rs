@@ -1,28 +1,112 @@
-//! One non-adaptive Windows QoS flow per connected sender socket.
-//! ECN remains a separate Winsock control message on each probe.
+//! Verified non-adaptive Windows QoS flows. Probes share one connected
+//! flow. Each reflector socket retains at most one addressed flow.
+//! ECN remains a separate Winsock control message on each datagram.
 
-use std::{io, sync::Arc};
+use std::{io, net::SocketAddr, sync::Arc};
 
 #[cfg(windows)]
-pub(crate) use native::{probe_flow, ProbeDscp};
+pub(crate) use native::{probe_flow, DscpFlow, ReplyDscp};
 
 trait Flow {
     fn set_dscp(&mut self, value: u32) -> io::Result<()>;
     fn priority(&self) -> io::Result<u32>;
+
+    fn verify(&self, requested: u8) -> io::Result<()> {
+        let observed = self.priority()?;
+        if observed != u32::from(requested) {
+            return Err(io::Error::other(format!(
+                "qWAVE reported DSCP {observed}, expected {requested}"
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Publish a flow to the schedules only after an exact readback. On any
 /// error the owned handle removes the candidate flow before sending starts.
 fn verified_flow<F: Flow>(mut flow: F, requested: u8) -> io::Result<Arc<F>> {
-    let dscp = u32::from(requested);
-    flow.set_dscp(dscp)?;
-    let observed = flow.priority()?;
-    if observed != dscp {
-        return Err(io::Error::other(format!(
-            "qWAVE reported DSCP {observed}, expected {dscp}"
-        )));
-    }
+    flow.set_dscp(u32::from(requested))?;
+    flow.verify(requested)?;
     Ok(Arc::new(flow))
+}
+
+trait AddressedFlow: Flow {
+    fn close(&mut self) -> io::Result<()>;
+}
+
+/// None for the marking means that setup or teardown failed. A subsequent
+/// send must retry teardown before it can rely on any marking, even the OS
+/// default. Never send on a socket with an uncertain leftover flow.
+struct Active<F> {
+    target: SocketAddr,
+    dscp: Option<u8>,
+    flow: F,
+}
+
+struct ReplySlot<F>(Option<Active<F>>);
+
+impl<F: AddressedFlow> ReplySlot<F> {
+    fn clear(&mut self) -> io::Result<()> {
+        if let Some(active) = &mut self.0 {
+            active.dscp = None;
+            active.flow.close()?;
+            self.0 = None;
+        }
+        Ok(())
+    }
+
+    /// True means the requested value was verified. False permits a policy
+    /// fallback. A cleanup error forbids sending even an ordinary datagram.
+    fn prepare(
+        &mut self,
+        target: SocketAddr,
+        requested: Option<u8>,
+        open: impl FnOnce() -> io::Result<F>,
+    ) -> io::Result<bool> {
+        let Some(dscp) = requested else {
+            self.clear()?;
+            return Ok(false);
+        };
+        if self
+            .0
+            .as_ref()
+            .is_some_and(|active| active.target != target || active.dscp.is_none())
+        {
+            self.clear()?;
+        }
+        let active = match &mut self.0 {
+            Some(active) => active,
+            None => {
+                let flow = match open() {
+                    Ok(flow) => flow,
+                    Err(error) => {
+                        log::debug!("Cannot open qWAVE reply flow to {target}: {error}");
+                        return Ok(false);
+                    }
+                };
+                self.0.insert(Active {
+                    target,
+                    dscp: None,
+                    flow,
+                })
+            }
+        };
+        // Reuse the flow and skip a redundant setter on bursts, but check
+        // live priority before each copy in case Windows revoked the flow.
+        let result = if active.dscp == Some(dscp) {
+            Ok(())
+        } else {
+            active.flow.set_dscp(u32::from(dscp))
+        }
+        .and_then(|()| active.flow.verify(dscp));
+        if let Err(error) = result {
+            log::debug!("Cannot confirm reply DSCP {dscp} to {target}: {error}");
+            self.clear()?;
+            return Ok(false);
+        }
+        active.dscp = Some(dscp);
+        Ok(true)
+    }
 }
 
 #[cfg(windows)]
@@ -96,7 +180,7 @@ mod native {
         }};
     }
 
-    pub(crate) struct ProbeDscp {
+    pub(crate) struct DscpFlow {
         handle: HANDLE,
         id: u32,
         close: Close,
@@ -106,23 +190,35 @@ mod native {
     }
 
     // SAFETY: these opaque process-wide handles have no thread affinity.
-    // Setup is synchronous and exclusive. Once shared, the guard only keeps
-    // the flow alive. The final owner closes it before unloading the module.
-    unsafe impl Send for ProbeDscp {}
-    unsafe impl Sync for ProbeDscp {}
+    // Setup and updates require exclusive access. Only immutable sender
+    // guards are shared. The final owner closes before unloading the module.
+    unsafe impl Send for DscpFlow {}
+    unsafe impl Sync for DscpFlow {}
 
-    impl Drop for ProbeDscp {
+    impl AddressedFlow for DscpFlow {
+        fn close(&mut self) -> io::Result<()> {
+            if !self.handle.is_null() {
+                // SAFETY: no pending operations. QOSCloseHandle removes every
+                // flow for this handle, including one whose setup failed.
+                if unsafe { (self.close)(self.handle) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                self.handle = ptr::null_mut();
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for DscpFlow {
         fn drop(&mut self) {
-            // SAFETY: no pending operations. QOSCloseHandle removes every
-            // flow for this handle, including one whose setup failed.
-            if unsafe { (self.close)(self.handle) } == 0 {
-                log::warn!("QOSCloseHandle failed: {}", io::Error::last_os_error());
+            if let Err(error) = self.close() {
+                log::warn!("QOSCloseHandle failed: {error}");
             }
         }
     }
 
-    impl ProbeDscp {
-        fn open(socket: &UdpSocket) -> io::Result<Self> {
+    impl DscpFlow {
+        fn open(socket: &impl AsRawSocket, target: Option<SocketAddr>) -> io::Result<Self> {
             // SAFETY: static UTF-16 name, no file handle, System32 only.
             let module = unsafe {
                 LoadLibraryExW(
@@ -157,13 +253,15 @@ mod native {
                 query,
                 _module: module,
             };
-            // SAFETY: the connected socket supplies the destination. A zero
-            // flow ID requests a new flow, with no network path experiments.
+            let addr = target.map(socket2::SockAddr::from);
+            // SAFETY: an unconnected socket supplies a live sockaddr for
+            // the synchronous call. Connected probes use the socket peer.
+            // Zero requests a new flow without network path experiments.
             let ok = unsafe {
                 add(
                     handle,
                     socket.as_raw_socket() as _,
-                    ptr::null(),
+                    addr.as_ref().map_or(ptr::null(), |a| a.as_ptr().cast()),
                     QOSTrafficTypeBestEffort,
                     QOS_NON_ADAPTIVE_FLOW,
                     &mut flow.id,
@@ -176,7 +274,7 @@ mod native {
         }
     }
 
-    impl Flow for ProbeDscp {
+    impl Flow for DscpFlow {
         fn set_dscp(&mut self, value: u32) -> io::Result<()> {
             // SAFETY: the operation takes one unshifted DWORD. Null OVERLAPPED
             // selects synchronous completion while the input is live.
@@ -226,14 +324,35 @@ mod native {
         }
     }
 
-    pub(crate) async fn probe_flow(socket: Arc<UdpSocket>, dscp: u8) -> Option<Arc<ProbeDscp>> {
+    /// Owned by the socket's single blocking transmit worker.
+    pub(crate) struct ReplyDscp<'a> {
+        socket: &'a std::net::UdpSocket,
+        slot: ReplySlot<DscpFlow>,
+    }
+
+    impl<'a> ReplyDscp<'a> {
+        pub(crate) fn new(socket: &'a std::net::UdpSocket) -> Self {
+            Self {
+                socket,
+                slot: ReplySlot(None),
+            }
+        }
+
+        pub(crate) fn prepare(&mut self, target: SocketAddr, dscp: Option<u8>) -> io::Result<bool> {
+            self.slot
+                .prepare(target, dscp, || DscpFlow::open(self.socket, Some(target)))
+        }
+    }
+
+    pub(crate) async fn probe_flow(socket: Arc<UdpSocket>, dscp: u8) -> Option<Arc<DscpFlow>> {
         // Service startup and synchronous QoS calls can block. Retain the
         // socket in the worker even if the opening future is cancelled.
-        let result =
-            tokio::task::spawn_blocking(move || verified_flow(ProbeDscp::open(&socket)?, dscp))
-                .await
-                .map_err(io::Error::other)
-                .and_then(|result| result);
+        let result = tokio::task::spawn_blocking(move || {
+            verified_flow(DscpFlow::open(socket.as_ref(), None)?, dscp)
+        })
+        .await
+        .map_err(io::Error::other)
+        .and_then(|result| result);
         match result {
             Ok(flow) => {
                 log::info!("qWAVE confirmed probe DSCP {dscp}");
@@ -323,5 +442,105 @@ mod tests {
                 assert_eq!(*events.lock().unwrap(), ["set", "query", "close"]);
             }
         }
+    }
+
+    #[derive(Default)]
+    struct MockFlow {
+        priority: u32,
+        sets: usize,
+        refuse_close: bool,
+    }
+
+    impl Flow for MockFlow {
+        fn set_dscp(&mut self, value: u32) -> io::Result<()> {
+            self.sets += 1;
+            self.priority = value;
+            Ok(())
+        }
+
+        fn priority(&self) -> io::Result<u32> {
+            Ok(self.priority)
+        }
+    }
+
+    impl AddressedFlow for MockFlow {
+        fn close(&mut self) -> io::Result<()> {
+            if self.refuse_close {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn qwave_reply_reuses_only_verified_flows_for_the_same_peer() {
+        let mut slot = ReplySlot(None);
+        let mut peer: SocketAddr = "[2001:db8::1]:4000".parse().unwrap();
+        let open = || Ok(MockFlow::default());
+        assert!(slot.prepare(peer, Some(46), open).unwrap());
+        for dscp in [46, 46, 0] {
+            assert!(slot
+                .prepare(peer, Some(dscp), || panic!("reopened flow"))
+                .unwrap());
+        }
+        let flow = &mut slot.0.as_mut().unwrap().flow;
+        assert_eq!((flow.sets, flow.priority), (2, 0));
+        flow.priority = 12;
+        assert!(!slot.prepare(peer, Some(0), open).unwrap());
+        assert!(slot.0.is_none(), "readback mismatch must detach the flow");
+
+        assert!(slot.prepare(peer, Some(10), open).unwrap());
+        peer.set_port(4001);
+        assert!(!slot
+            .prepare(peer, Some(10), || Err(io::ErrorKind::Unsupported.into()))
+            .unwrap());
+        assert!(slot.0.is_none());
+        assert!(slot.prepare(peer, Some(10), open).unwrap());
+        assert!(!slot
+            .prepare(peer, None, || panic!("ordinary traffic"))
+            .unwrap());
+        assert!(slot.0.is_none());
+    }
+
+    #[test]
+    fn qwave_reply_blocks_all_sends_until_uncertain_flow_is_removed() {
+        let peer = "192.0.2.1:4000".parse().unwrap();
+        let mut slot = ReplySlot(None);
+        assert!(slot
+            .prepare(peer, Some(46), || Ok(MockFlow::default()))
+            .unwrap());
+        let flow = &mut slot.0.as_mut().unwrap().flow;
+        flow.refuse_close = true;
+        flow.priority = 0;
+        for request in [Some(46), None, Some(0), Some(46)] {
+            assert!(slot
+                .prepare(peer, request, || panic!("stale flow"))
+                .is_err());
+        }
+        slot.0.as_mut().unwrap().flow.refuse_close = false;
+        assert!(slot
+            .prepare(peer, Some(46), || Ok(MockFlow::default()))
+            .unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a Windows QoS-capable route and permission to set DSCP"]
+    fn qwave_confirms_addressed_reply_flows_on_an_unconnected_socket() {
+        let ip: std::net::IpAddr = std::env::var("STAMP_QWAVE_PEER")
+            .expect("set STAMP_QWAVE_PEER to a lab IP")
+            .parse()
+            .unwrap();
+        assert!(!ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast());
+        let socket =
+            std::net::UdpSocket::bind(if ip.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" }).unwrap();
+        let mut flow = ReplyDscp::new(&socket);
+        for port in [4000, 4001] {
+            let peer = SocketAddr::new(ip, port);
+            for mark in [46, 46, 10, 0] {
+                assert!(flow.prepare(peer, Some(mark)).unwrap());
+            }
+        }
+        assert!(!flow.prepare(SocketAddr::new(ip, 4001), None).unwrap());
     }
 }

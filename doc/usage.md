@@ -673,9 +673,8 @@ reply with DSCP 46. Keep `draft` if your network restricts fallback DSCP.
 
 The RFC reflector suppresses processed CoS replies if the ingress traffic
 class is missing or it cannot apply either the requested or fallback DSCP.
-Windows reflectors currently lack per-reply DSCP marking. Use a DSCP-capable
-reflector for this profile. Unrelated requests and opaque echoes keep their
-usual handling.
+On Windows, the reflector requires qWAVE to confirm the selected DSCP.
+Unrelated requests and opaque echoes keep their usual handling.
 
 **ECN response.** `--cos` with `--ecn 1` or `--ecn 2` turns on AIMD pacing. A
 CE-marked reply multiplies the send interval by `--ecn-backoff-factor`, up to
@@ -728,6 +727,15 @@ DSCP1 and per-probe ECN remain independent. Check
 [`configured_egress_dscp`](measurements.md#ecn-observations) and capture
 traffic at the peer to verify the marking on the wire.
 
+**Windows reply DSCP.** The reflector needs the same qWAVE permissions.
+It checks each reply destination and verifies the selected DSCP, including
+DSCP 0, before signing. If that fails, it tries the ingress DSCP when the
+profile and policy allow it. Only unrestricted draft replies can proceed
+with system DSCP and RPD=01. Other unverified CoS replies count as
+`cos_policy` drops. If Windows cannot remove a previous flow, the reflector
+drops the affected datagram as `send_failed`, even for ordinary traffic.
+See the [Windows lab checks](releasing.md#windows-runtime-gate).
+
 **Burst pacing.** `--ecn-backoff-factor` also scales the Type-12 interval
 of later requests, including Access Report retries. The number of reply copies requested stays the same.
 While the sender is backed off, a zero burst interval is raised to 1 ms and
@@ -757,12 +765,10 @@ family and codepoint. Check DSCP, ECN and the RPE bits on the wire.
 - RPE=01: neither EC1 nor Not-ECT could be applied.
 - RPE=00: possibly a legacy peer.
 
-In draft mode Windows reflectors leave DSCP to the system and report RPD=01. With
-unrestricted DSCP, they mark each reply with the permitted EC1 value.
+In draft mode Windows reflectors apply ECN independently of DSCP.
 A CE request or a value refused by `--allowed-ecn` gets Not-ECT and
 RPE=10. If Winsock cannot apply even Not-ECT, the reflector uses the
-system default and RPE=01. Any restricted DSCP set for the destination,
-including `none`, suppresses the CoS reply and counts a `cos_policy` drop.
+system ECN default and RPE=01. It still verifies the DSCP separately.
 
 The C flag is separate from this capability report. On macOS the marking
 read back from the socket option still has to be checked on the wire.
@@ -1254,13 +1260,13 @@ is checked again for the actual reply destination.
 
 A refused ECN value is replaced by Not-ECT, with RPE=0b10. If the backend
 fails to set the marking, it retries with Not-ECT and an admitted DSCP. If that
-also fails, a restricted DSCP policy, including `none`, suppresses the reply.
-An unrestricted policy can still send it with RPE=0b01, and you then need to
-check the actual IP marking yourself. `--allowed-ecn none` refuses every EC1,
-so CoS replies carry Not-ECT and RPE=0b10. Windows cannot enforce restricted
-DSCP policies, so it suppresses those CoS replies. Replies dropped at send
-time because a restricted DSCP policy cannot be enforced, including on a
-return-path retry, are counted with the `cos_policy` drop reason.
+also fails, RPE=0b01 reports unavailable ECN marking on any reply sent.
+Check the actual IP marking at the peer. `--allowed-ecn none` refuses every EC1,
+so CoS replies normally carry Not-ECT and RPE=0b10. A restricted DSCP policy,
+including `none`, requires a known reply DSCP. Windows can still verify that
+DSCP through qWAVE if Winsock ECN marking fails. Replies dropped because
+the DSCP policy cannot be enforced, including on a return-path retry, are
+counted with the `cos_policy` drop reason.
 
 `--location-disclose` controls which Location TLV fields the reflector reports:
 `all` (default), `none`, or a comma-separated list of `src-port`, `dst-port`,

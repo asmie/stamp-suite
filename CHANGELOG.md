@@ -34,13 +34,14 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
   DSCP1 and always copies ingress DSCP on refusal, even outside the list.
   The default `draft` profile keeps the existing CoS/ECN behavior.
 
-- Windows reflectors now mark reply ECN when the destination permits
-  unrestricted DSCP. CE requests use Not-ECT. Restricted DSCP policies
-  continue to suppress CoS replies.
+- Windows reflectors verify [reply DSCP](doc/usage.md#cos-profiles)
+  through qWAVE for each destination. Restricted and RFC 8972 CoS replies
+  require a verified DSCP. Winsock marks ECN independently and uses Not-ECT
+  for CE requests.
 
 - Windows senders now mark IPv4 and IPv6 probes with Not-ECT, ECT(1) or
   ECT(0) and read reply ECN when Winsock supplies it. System policy still
-  controls probe DSCP and probe ECN when requesting CE.
+  controls probe ECN when requesting CE.
 
 - The FreeBSD sender now marks CoS probes and reads reverse ECN on both
   IPv4 and IPv6 with `--features ttl-nix`.
@@ -186,8 +187,7 @@ Upgrade both peers together when they use BER or reflected headers.
   256 entries when full.
 - Replies that fit the payload budget are sent without copying.
 - Once a reply copy finds that the target cannot be marked, the remaining
-  copies of that burst skip the two failing marking attempts. This matters
-  most on Windows, where every CoS reply ends unmarked. Windows and macOS
+  copies of that burst skip the two failing ECN marking attempts. Windows and macOS
   route-MTU lookups no longer pass through the Linux-only cache.
 - The standards monitor detects replaced drafts and follows successor chains.
 

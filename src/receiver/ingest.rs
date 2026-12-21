@@ -93,9 +93,6 @@ impl ReflectorSettings {
             .cos_admission_policy()
             .map_err(crate::StartupError::config)?;
         if conf.cos_profile == crate::cos_policy::CosProfile::Rfc8972 {
-            #[cfg(windows)]
-            log::warn!("Windows cannot enforce RFC 8972 reply DSCP. Processed CoS requests will be suppressed.");
-            #[cfg(not(windows))]
             log::info!("RFC 8972 CoS active. DSCP rules apply only to DSCP1. Refused requests copy ingress DSCP even outside the configured sets.");
         } else if !cos_policy.is_permissive() {
             log::info!(

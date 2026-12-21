@@ -20,6 +20,7 @@ pub(in crate::receiver) struct DatagramSender<'a> {
 }
 
 impl<'a> DatagramSender<'a> {
+    #[cfg(any(not(windows), test))]
     pub(in crate::receiver) const MARKING: MarkingSupport = if cfg!(windows) {
         MarkingSupport::EcnOnly
     } else {
@@ -94,9 +95,8 @@ impl<'a> DatagramSender<'a> {
             .map_err(local_send_error)?;
             if options.apply_tos {
                 use crate::net_policy::winsock_ecn::EcnMark;
-                // The policy layer has already declined DSCP and resolved
-                // CE to Not-ECT. Reject any other value before transmission.
-                let mark = EcnMark::new(dst.ip(), options.tos)
+                // qWAVE handles DSCP before signing. Winsock takes just ECN.
+                let mark = EcnMark::new(dst.ip(), crate::tos::Tos(options.tos).ecn())
                     .ok_or_else(|| local_send_error(io::ErrorKind::InvalidInput.into()))?;
                 return mark.send_to(self.socket, payload, dst).map_err(|error| {
                     if EcnMark::unsupported(&error) {

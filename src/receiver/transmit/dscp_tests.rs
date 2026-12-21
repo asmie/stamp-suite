@@ -558,3 +558,160 @@ fn rfc8972_never_substitutes_an_unknown_system_dscp() {
         assert_eq!(attempts, expected);
     }
 }
+
+#[test]
+fn qwave_reply_signs_only_verified_selections_and_rechecks_route_policy() {
+    for ipv6 in [false, true] {
+        let mut tx = reflect(policy("46"), true, ipv6, false);
+        let alternate = if ipv6 { "[::2]:4000" } else { "127.0.0.2:4000" }
+            .parse()
+            .unwrap();
+        let source = tx.source;
+        tx.response.return_path_action = ReturnPathAction::AlternateAddress(alternate);
+        tx.response.cos_reply_policy = Some(super::super::CosReplyPolicy::new(
+            CosProfile::Draft,
+            46,
+            DscpSet::parse("34").unwrap(),
+            DscpSet::all(),
+            2,
+            true,
+        ));
+        let mut prepared = Vec::new();
+        let sent = tx.send_next_with_marking(
+            |target, dscp| {
+                prepared.push((target, dscp));
+                Ok(dscp != Some(46))
+            },
+            &ReflectorCounters::new(),
+            &RateLimiter::new(0),
+            |_, _, _| Ok(1500),
+            |bytes, target, options| {
+                check(bytes, true, 1, 3, target == alternate);
+                if target == alternate {
+                    assert_eq!(options.tos, (34 << 2) | 2);
+                    return Err(io::ErrorKind::NetworkUnreachable.into());
+                }
+                assert_eq!(target, source);
+                assert_eq!(options.tos, (10 << 2) | 2);
+                Ok(bytes.len())
+            },
+        );
+        assert!(sent.is_some());
+        assert_eq!(
+            prepared,
+            [
+                (alternate, Some(34)),
+                (source, Some(46)),
+                (source, Some(10))
+            ]
+        );
+    }
+}
+
+#[test]
+fn qwave_reply_keeps_verified_dscp_through_winsock_ecn_failures() {
+    for profile in [CosProfile::Draft, CosProfile::Rfc8972] {
+        let draft = profile == CosProfile::Draft;
+        let mut tx = reflect(policy("46").with_profile(profile), true, false, false);
+        let counters = ReflectorCounters::new();
+        let mut sends = 0;
+        let mut checks = 0;
+        for _ in 0..3 {
+            let sent = tx.send_next_with_marking(
+                |_, dscp| {
+                    checks += 1;
+                    assert_eq!(dscp, Some(46));
+                    Ok(true)
+                },
+                &counters,
+                &RateLimiter::new(0),
+                |_, _, _| Ok(1500),
+                |bytes, _, options| {
+                    let ect = draft && sends == 0;
+                    sends += 1;
+                    assert_eq!(options.tos, (46 << 2) | if ect { 2 } else { 0 });
+                    if draft {
+                        let rpe = if ect {
+                            3
+                        } else if options.apply_tos {
+                            2
+                        } else {
+                            1
+                        };
+                        check(bytes, true, 0, rpe, false);
+                    } else {
+                        check_ecn(bytes, true, 0, 0, false, 0);
+                    }
+                    if options.apply_tos {
+                        return Err(cos_apply_error(io::ErrorKind::Unsupported.into()));
+                    }
+                    Ok(bytes.len())
+                },
+            );
+            assert!(sent.is_some());
+        }
+        assert_eq!(checks, sends);
+        assert_eq!(sends, if draft { 5 } else { 4 });
+        assert_eq!(
+            counters.tlv_conformance_count(Reason::CosMarkingUnavailable),
+            if draft { 3 } else { 0 }
+        );
+    }
+}
+
+#[test]
+fn qwave_reply_requires_verified_rfc8972_ingress_copy() {
+    for verified in [false, true] {
+        let mut tx = reflect(
+            policy("46").with_profile(CosProfile::Rfc8972),
+            true,
+            true,
+            false,
+        );
+        let mut attempts = vec![];
+        let sent = tx.try_send_next_with_mtu(
+            |_, dscp| {
+                attempts.push(dscp);
+                Ok(verified && dscp == Some(10))
+            },
+            &ReflectorCounters::new(),
+            &RateLimiter::new(0),
+            |_, _, _| Ok(1500),
+            |bytes, _, options| {
+                assert!(verified);
+                assert_eq!(options.tos, 10 << 2);
+                check_ecn(bytes, true, 1, 0, false, 0);
+                Ok(bytes.len())
+            },
+        );
+        assert_eq!(attempts, [Some(46), Some(10)]);
+        assert_eq!(
+            sent.map(|_| ()),
+            if verified { Ok(()) } else { Err("cos_policy") }
+        );
+    }
+}
+
+#[test]
+fn qwave_cleanup_failure_blocks_ordinary_and_unrestricted_replies() {
+    for ordinary in [true, false] {
+        let mut tx = if ordinary {
+            reflect_configured(&[], false, false, false, false, |_| {}).unwrap()
+        } else {
+            reflect(policy("all"), false, false, false)
+        };
+        let source = tx.source;
+        let sent = tx.try_send_next_with_mtu(
+            |target, dscp| {
+                assert_eq!(target, source);
+                assert_eq!(dscp, if ordinary { None } else { Some(46) });
+                Err(io::ErrorKind::PermissionDenied.into())
+            },
+            &ReflectorCounters::new(),
+            &RateLimiter::new(0),
+            |_, _, _| Ok(1500),
+            |_, _, _| panic!("uncertain previous flow"),
+        );
+        assert_eq!(sent, Err("send_failed"));
+    }
+}

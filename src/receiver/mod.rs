@@ -1011,7 +1011,7 @@ fn apply_semantic_tlv_processing(
         // Prepare the nominal reply once. The send path uses the same
         // selection rules for actual backend capability and routing retries.
         let support = cos::MarkingSupport::TrafficClass;
-        let selection = policy.select(support, false, ctx.received_dscp, false);
+        let selection = policy.select(false, ctx.received_dscp, false);
         let (ecn, rpe) = policy.ecn(support, false, false);
         tlvs.update_cos_tlvs_with_rpe(ctx.received_dscp, ctx.received_ecn, selection.rejected, rpe);
         if selection.third_value {

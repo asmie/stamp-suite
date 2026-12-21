@@ -283,7 +283,7 @@ IPv6 loopback. A peer checks the marks on probes and uses `WSASendMsg` to
 change the marking between replies. The tests require `WSARecvMsg` metadata
 and check the ordinary UDP fallback separately. The reflector tests check
 ECN on every signed burst copy and suppression under restricted DSCP
-policy. CE decoding uses a constructed control record because [Winsock rejects application-sent CE](https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn).
+policy when qWAVE is unavailable. CE decoding uses a constructed control record because [Winsock rejects application-sent CE](https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn).
 
 The job builds with `ttl-pnet,metrics,control` and runs Clippy on that
 profile first, since the Linux Clippy jobs do not compile Windows-only code.
@@ -307,19 +307,26 @@ cargo test --locked --no-fail-fast --no-default-features --features ttl-pnet,met
 ```
 
 The required Windows tests allow qWAVE to decline loopback DSCP. To test
-nonzero [Windows sender DSCP](usage.md#cos-profiles), use a routable lab
+[Windows DSCP](usage.md#cos-profiles) in both roles, use a routable lab
 peer and an account authorized for DSCP marking. Run the following in
 PowerShell with the lab IP substituted for the example. Repeat with IPv6.
 
 ```powershell
 $env:STAMP_QWAVE_PEER = "192.0.2.2"
 cargo test --locked --features ttl-pnet --lib qwave_confirms_nonzero_dscp_on_a_shared_sender_socket -- --ignored --nocapture
+cargo test --locked --features ttl-pnet --lib qwave_confirms_addressed_reply_flows_on_an_unconnected_socket -- --ignored --nocapture
 ```
 
-This checks admission and readback for DSCP 46 without sending probes.
-For wire evidence, run a separate `--cos --dscp 46 --ecn 2` session and
-capture the arriving traffic class at the peer. Keep the sender report and
-capture together. The expected traffic class is 0xba.
+The sender test checks DSCP 46. The reflector test switches ports, verifies
+DSCP 46, 10 and 0, and releases the flow. Neither test sends STAMP traffic.
+
+For wire evidence, run a separate draft session with `--cos --dscp 46 --ecn 2`
+and a Windows reflector with `--allowed-dscp 10,46`. Capture both directions.
+Expect traffic class 0xba and a reply with RPD=00 and RPE=11. Keep the
+reflector running and repeat from a different sender port with `--dscp 10`
+and `--ecn 2`. Expect traffic class 0x2a. Follow with an ordinary request
+from that port and check the reply against an unmarked baseline. Keep the
+captures and sender reports together.
 
 When the sender picks its own source port, it retries on Windows `WSAEACCES`
 (10013), trying up to 128 candidate ports. An explicitly configured port, or

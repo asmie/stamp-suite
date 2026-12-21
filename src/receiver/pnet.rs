@@ -905,6 +905,16 @@ fn run_transmit_loop_with_mtu(
         .and_then(|s| s.local_addr().ok());
     let mut sender_v4 = sockets.send_socket_v4.as_ref().map(DatagramSender::new);
     let mut sender_v6 = sockets.send_socket_v6.as_ref().map(DatagramSender::new);
+    #[cfg(windows)]
+    let mut dscp_v4 = sockets
+        .send_socket_v4
+        .as_ref()
+        .map(crate::net_policy::qwave::ReplyDscp::new);
+    #[cfg(windows)]
+    let mut dscp_v6 = sockets
+        .send_socket_v6
+        .as_ref()
+        .map(crate::net_policy::qwave::ReplyDscp::new);
     let mut replies = ReplyQueue::default();
     let mut drain = ShutdownDrain::default();
     let mut disconnected = false;
@@ -930,7 +940,19 @@ fn run_transmit_loop_with_mtu(
         if let Some(mut queued) = replies.pop_due() {
             let transmission = &mut queued.transmission;
             transmission.send_next_with_marking(
+                #[cfg(not(windows))]
                 DatagramSender::MARKING,
+                #[cfg(windows)]
+                |target: SocketAddr, dscp| {
+                    let owner = if target.is_ipv4() {
+                        &mut dscp_v4
+                    } else {
+                        &mut dscp_v6
+                    };
+                    owner
+                        .as_mut()
+                        .map_or(Ok(false), |flow| flow.prepare(target, dscp))
+                },
                 counters,
                 limiter,
                 |target, options, refresh| {

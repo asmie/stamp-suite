@@ -26,11 +26,11 @@ AIMD rate response to CE marks. The sender reads reverse-path ECN from IP
 metadata on Linux, macOS, FreeBSD and Windows. When reverse metadata is
 unavailable the sender can still use EC2 feedback in the reflected CoS TLV.
 Windows senders request [nonzero probe DSCP](../usage.md#cos-profiles)
-through qWAVE. Windows reflectors leave DSCP to the system because the legacy Winsock
-[IP_TOS option](https://learn.microsoft.com/en-us/windows/win32/winsock/ipproto-ip-socket-options)
-cannot reliably set it. The reflector reports RPD=01 and uses separate
-[Winsock ECN control messages](https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn)
-on unrestricted CoS replies. macOS sets a sticky socket option and reads
+through qWAVE. Reflectors verify the selected DSCP for each destination
+through qWAVE and apply ECN using separate
+[Winsock ECN control messages](https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ecn).
+Only unrestricted draft replies can proceed under system DSCP policy
+with RPD=01. macOS sets a sticky socket option and reads
 it back. Linux marks each message with ancillary data. Readback does not prove delivery or detect downstream
 remarking, so deployments still need packet captures.
 
@@ -131,10 +131,10 @@ and IPv6 peer metadata, and `winsock_probe_fallback_is_bounded_and_keeps_the_bas
 checks injected failures before the first send. Loopback cannot establish
 in-path CE behavior.
 
-`src/sender/socket/qwave.rs::qwave_keeps_one_verified_flow_until_the_last_schedule_exits`
-and `src/sender/socket/qwave.rs::qwave_discards_denied_unreadable_or_remarked_flows_before_fallback`
+`src/net_policy/qwave.rs::qwave_keeps_one_verified_flow_until_the_last_schedule_exits`
+and `src/net_policy/qwave.rs::qwave_discards_denied_unreadable_or_remarked_flows_before_fallback`
 use injected results to verify the unshifted DSCP, readback and cleanup.
-The [optional native check](../releasing.md#windows-runtime-gate) requires
+The [optional native checks](../releasing.md#windows-runtime-gate) require
 a real route and permission to set DSCP. Native readback and external wire
 capture remain unverified.
 `missing_reply_metadata_keeps_forward_ce` checks the independent forward
@@ -206,7 +206,7 @@ cache. Linux carries ToS in ancillary data for each datagram; a failed
 `sendmsg` cannot identify which ancillary option failed, so it is handled as
 a datagram failure, without inventing CoS evidence.
 
-After a marking error the reflector retries with Not-ECT. It uses the
+On Unix, after a marking error the reflector retries with Not-ECT. It uses the
 received DSCP only if admitted, and otherwise keeps an admitted DSCP1 or the
 selected third value. If the first attempt already used the fallback byte, it
 is not repeated. If marking still fails, a reply under an unrestricted DSCP
@@ -217,13 +217,22 @@ counters. Routing, source pinning and MTU policy are unaffected. A fallback to
 the original sender applies that sender's policy again; it removes only the C
 that a failed third-value attempt set.
 
-Windows suppresses CoS replies whenever a restricted destination DSCP
-policy applies, including after a route change. With unrestricted DSCP,
-RPD=01 is independent of ECN. The reflector selects RPE=11 for admitted
-Not-ECT or ECT and RPE=10 with Not-ECT for CE or a policy refusal. Only
-`WSAENOPROTOOPT` and `WSAEOPNOTSUPP` trigger marking retries. Failure
-to apply Not-ECT leads to RPE=01. Remaining copies to the same target
-reuse that result. Ordinary replies use the normal UDP send path.
+Windows rechecks the selected DSCP on every send attempt. If qWAVE cannot
+confirm DSCP1, the reflector can try an admitted ingress DSCP. A restricted
+policy suppresses the reply if the selected DSCP cannot be confirmed.
+Only an unrestricted draft policy allows system DSCP with RPD=01.
+The reflector selects RPE=11 for admitted Not-ECT or ECT and RPE=10 with
+Not-ECT for CE or a policy refusal. Only `WSAENOPROTOOPT` and
+`WSAEOPNOTSUPP` trigger ECN retries. Failure to apply Not-ECT leads to
+RPE=01. Remaining copies to the same target reuse that ECN result. An
+ordinary reply first clears any flow on its socket.
+
+Injected flow tests in `src/net_policy/qwave.rs` check reuse and cleanup.
+`src/receiver/transmit/dscp_tests.rs::qwave_reply_signs_only_verified_selections_and_rechecks_route_policy`
+checks alternate destinations and ingress fallback.
+`qwave_reply_keeps_verified_dscp_through_winsock_ecn_failures` verifies
+signed copies in both profiles. `qwave_cleanup_failure_blocks_ordinary_and_unrestricted_replies`
+checks that an uncertain flow cannot affect the next datagram.
 
 Tests in `src/receiver/transmit/tests.rs` cover setter and readback failures,
 values the OS ignores, cache invalidation, datagram versus option failures,
@@ -232,7 +241,8 @@ opaque echoes, every burst copy, IPv4 and IPv6, and both authentication modes.
 `unavailable_ecn_sets_rpe01_on_every_copy_and_preserves_routing_and_signatures`
 checks final RPE=01 and both HMACs. These are injected capability failures.
 `windows_reflector_marks_permitted_ecn_and_suppresses_restricted_dscp`
-checks native IPv4 and IPv6 reply metadata and signed CoS fields on Windows.
+checks native IPv4 and IPv6 reply metadata and signed CoS fields on Windows
+with qWAVE deliberately bypassed.
 `windows_sender_sends_ordinary_replies_without_marking` covers ordinary UDP.
 `tests/burst_transmission_test.rs` supplies Linux wire marking evidence.
 These tests do not establish another implementation's interpretation of RPE=01.

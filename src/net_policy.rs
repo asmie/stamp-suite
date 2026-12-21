@@ -1,6 +1,8 @@
 //! Draft ext-hdr-26 §3.1 endpoint and outgoing-hop policy.
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_mtu;
+#[cfg(any(windows, test))]
+pub(crate) mod qwave;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows_mtu;
 #[cfg(any(test, target_os = "windows"))]

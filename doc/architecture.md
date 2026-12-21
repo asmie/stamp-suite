@@ -108,6 +108,7 @@ or the wire format.
 | `session/inventory.rs` | Optional ordered index and size-limited session pages for the control plane. |
 | `session_identity.rs` | Session identity and static reflector admission (RFC 8972 §3). |
 | `net_policy.rs` | Outgoing TTL/Hop Limit 255, interface binding (`--interface`) and sender port selection (draft-ietf-ippm-stamp-ext-hdr-26 §3.1); `macos_mtu.rs` and `windows_mtu.rs` hold the platform MTU code that both roles share. |
+| `net_policy/qwave.rs` | Windows DSCP flow setup, verification and teardown for both roles. |
 | `net_policy/winsock_ecn.rs` | Windows per-datagram ECN for connected probes and addressed replies, plus reply ECN reception. |
 | `net_scope.rs` | Interface zones for IPv6 link-local endpoints. |
 | `hwtstamp.rs` | Kernel and NIC timestamping with per-packet provenance. |
@@ -651,14 +652,22 @@ uses the default DSCP 0. DSCP2 always reports what arrived. A restricted policy
 that cannot be enforced suppresses processed CoS replies.
 
 The Windows sender loads qWAVE from System32 only for a nonzero probe DSCP
-with CoS enabled. `src/sender/socket/qwave.rs` sets up one non-adaptive flow
+with CoS enabled. `src/net_policy/qwave.rs` sets up one non-adaptive flow
 per connected socket on a blocking worker. The sender shares the guard only
 after [querying the flow priority](https://learn.microsoft.com/en-us/windows/win32/api/qos2/nf-qos2-qosqueryflow).
 The last owner [closes the handle](https://learn.microsoft.com/en-us/windows/win32/api/qos2/nf-qos2-qosclosehandle),
 which removes its flow. Probe sends need no additional QoS calls.
 
-Windows reflectors leave DSCP to the system and report RPD=01 on unrestricted
-draft replies. They apply ECN independently on each datagram. A CE request
+The Windows reflector's blocking transmit worker owns at most one
+[addressed qWAVE flow](https://learn.microsoft.com/en-us/windows/win32/api/qos2/nf-qos2-qosaddsockettoflow)
+per reply socket. It rechecks priority before timestamping and signing
+each CoS copy, skipping the setter for an unchanged destination and DSCP.
+Changing peers, sending an ordinary reply or failing verification requires
+closing the old flow. A failed close blocks sends on that socket until
+cleanup succeeds. Only unrestricted draft replies may use system DSCP
+with RPD=01 if verification fails.
+
+Winsock applies ECN independently on each datagram. A CE request
 goes directly to the Not-ECT fallback. The reflector reports RPE=10
 for Not-ECT fallback or RPE=01 when even Not-ECT cannot be applied.
 Destination rules are checked again for the address the reply actually goes

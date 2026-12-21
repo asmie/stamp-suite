@@ -72,7 +72,7 @@ enum Wait<'a> {
 struct Transport {
     // Drop the last flow reference before its socket on normal shutdown.
     #[cfg(windows)]
-    dscp_flow: Option<Arc<qwave::ProbeDscp>>,
+    dscp_flow: Option<Arc<qwave::DscpFlow>>,
     socket: Arc<UdpSocket>,
     configured_egress_ecn: Option<u8>,
     receive: ReceiveOptions,
@@ -181,7 +181,7 @@ pub(super) struct SenderRun {
     label: Option<String>,
     /// Retain the shared QoS flow through the last probe and retransmission.
     #[cfg(windows)]
-    _dscp_flow: Option<Arc<qwave::ProbeDscp>>,
+    _dscp_flow: Option<Arc<qwave::DscpFlow>>,
     socket: Arc<UdpSocket>,
     #[cfg(target_os = "linux")]
     egress: Option<crate::lag::Egress>,

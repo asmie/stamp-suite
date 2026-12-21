@@ -7,8 +7,8 @@ use super::*;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 
-#[cfg(any(windows, test))]
-pub(super) mod qwave;
+#[cfg(windows)]
+pub(super) use crate::net_policy::qwave;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]

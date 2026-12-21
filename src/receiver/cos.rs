@@ -4,11 +4,42 @@ use crate::{
     tlv::{TlvFlags, TlvSpan, TlvType, COS_TLV_VALUE_SIZE},
 };
 
-/// Marking that the send backend can enforce before a reply is signed.
+use std::{io, net::SocketAddr};
+
+/// Bits controlled by the datagram send itself. On Windows, DSCP is
+/// established separately on a destination-specific flow before signing.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MarkingSupport {
     TrafficClass,
     EcnOnly,
+}
+
+pub(super) trait ReplyMarking {
+    fn support(&self) -> MarkingSupport;
+
+    /// A verified DSCP returns true. False leaves system policy in force.
+    /// An error means the previous flow could not be safely detached.
+    fn prepare_dscp(&mut self, target: SocketAddr, dscp: Option<u8>) -> io::Result<bool>;
+}
+
+impl ReplyMarking for MarkingSupport {
+    fn support(&self) -> MarkingSupport {
+        *self
+    }
+
+    fn prepare_dscp(&mut self, _: SocketAddr, _: Option<u8>) -> io::Result<bool> {
+        Ok(false)
+    }
+}
+
+impl<F: FnMut(SocketAddr, Option<u8>) -> io::Result<bool>> ReplyMarking for F {
+    fn support(&self) -> MarkingSupport {
+        MarkingSupport::EcnOnly
+    }
+
+    fn prepare_dscp(&mut self, target: SocketAddr, dscp: Option<u8>) -> io::Result<bool> {
+        self(target, dscp)
+    }
 }
 
 /// Immutable CoS policy snapshot for this request's two possible destinations.
@@ -42,7 +73,7 @@ impl CosReplyPolicy {
     }
 
     /// RFC 8972 requires a known reply DSCP even with no admission restrictions.
-    pub(super) fn allows_system_dscp(&self, to_source: bool) -> bool {
+    fn allows_system_dscp(&self, to_source: bool) -> bool {
         self.profile == CosProfile::Draft && self.allowed(to_source) == DscpSet::all()
     }
 
@@ -54,22 +85,55 @@ impl CosReplyPolicy {
         }
     }
 
+    pub(super) fn prepare(
+        &self,
+        backend: &mut impl ReplyMarking,
+        target: SocketAddr,
+        to_source: bool,
+        received: u8,
+        marking_failed: bool,
+        apply_tos: bool,
+    ) -> Result<DscpSelection, &'static str> {
+        if backend.support() == MarkingSupport::TrafficClass {
+            if !apply_tos && !self.allows_system_dscp(to_source) {
+                return Err("cos_policy");
+            }
+            return Ok(self.select(to_source, received, marking_failed));
+        }
+
+        // A Winsock ECN retry is independent of the qWAVE DSCP decision.
+        // Reconfirm the flow even when sending without an ECN control message.
+        let mut verify = |value| {
+            backend.prepare_dscp(target, Some(value)).map_err(|error| {
+                log::debug!("Cannot detach reply flow for {target}: {error}");
+                "send_failed"
+            })
+        };
+        let primary = self.select(to_source, received, false);
+        if verify(primary.value)? {
+            return Ok(primary);
+        }
+        let fallback = self.select(to_source, received, true);
+        if fallback.value != primary.value && verify(fallback.value)? {
+            return Ok(fallback);
+        }
+        if !self.allows_system_dscp(to_source) {
+            return Err("cos_policy");
+        }
+        // Only unrestricted draft replies may report an unknown DSCP.
+        Ok(DscpSelection {
+            value: 0,
+            rejected: true,
+            third_value: false,
+        })
+    }
+
     pub(super) fn select(
         &self,
-        support: MarkingSupport,
         to_source: bool,
         received: u8,
         marking_failed: bool,
     ) -> DscpSelection {
-        if support == MarkingSupport::EcnOnly {
-            // DSCP is left to system policy. Only the two ECN bits reach
-            // Winsock, and RPD reports that DSCP1 was not applied.
-            return DscpSelection {
-                value: 0,
-                rejected: true,
-                third_value: false,
-            };
-        }
         let allowed = self.allowed(to_source);
         if self.profile == CosProfile::Rfc8972 {
             // RFC 8972 §4.4 checks only DSCP1. RP=1 authorizes an exact

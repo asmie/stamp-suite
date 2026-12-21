@@ -252,9 +252,13 @@ and BER. Run hardware checks as soon as the relevant code is ready.
 
     **24f implemented.** [Windows senders](usage.md#cos-profiles) request
     nonzero probe DSCP through qWAVE once per connected socket. Reports
-    separate the requested value from local readback. Native Windows
-    [DSCP qualification](releasing.md#windows-runtime-gate), per-reply
-    reflector DSCP marking and native in-path CE evidence remain open.
+    separate the requested value from local readback.
+
+    **24g implemented.** The Windows reflector verifies destination-specific
+    reply DSCP through qWAVE before signing each copy. ECN retries preserve
+    the independent DSCP decision. Native Windows
+    [DSCP qualification](releasing.md#windows-runtime-gate) and native
+    in-path CE evidence remain open.
 
 25. **Verify Classic ECN behavior.** Map congestion requirements to the
     [sender controller](../src/sender/congestion.rs). Test feedback windows,
