@@ -1294,7 +1294,12 @@ pub(super) fn apply_tx_corrections(
 /// Test adapter for the timestamp and ECN readiness probes.
 #[cfg(all(
     test,
-    any(target_os = "linux", target_os = "macos", target_os = "windows")
+    any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "windows"
+    )
 ))]
 pub(super) async fn recv_packet(
     socket: &UdpSocket,
@@ -1347,7 +1352,7 @@ async fn recv_datagram(
         want_mark,
         headers,
     } = options;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
     if kernel_rx || want_reply_ecn || want_mark || headers {
         use std::os::fd::AsRawFd;
         socket.readable().await?;
@@ -1388,7 +1393,10 @@ async fn recv_datagram(
                     if want_mark {
                         packet.mark.observe(&cmsg);
                     }
-                    #[cfg(feature = "hwtstamp")]
+                    #[cfg(all(
+                        feature = "hwtstamp",
+                        any(target_os = "linux", target_os = "macos")
+                    ))]
                     if kernel_rx && packet.t4.is_none() {
                         packet.t4 =
                             crate::hwtstamp::extract_kernel_rx_timestamp(std::iter::once(cmsg))

@@ -25,6 +25,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Added
 
+- The FreeBSD sender now marks CoS probes and reads reverse ECN on both
+  IPv4 and IPv6 with `--features ttl-nix`.
+
 - [Check deployment capacity](doc/usage.md#check-deployment-capacity) with
   `--check-capacity PATH`. The offline JSON report compares concurrent
   probes and replies with packet, byte, burst and per-source limits.
@@ -62,6 +65,10 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
   retain their counts and report unavailable ratios.
 
 ### Fixed
+
+- Linux senders now mark IPv4-mapped destinations and read their reply
+  ECN using IPv4 socket options. The sender records the configured ECN
+  baseline only after verifying the socket's traffic class.
 
 - The sender keeps usable reverse BER padding on symmetric replies even
   when the reported forward error count or burst is impossible.

@@ -686,9 +686,10 @@ increases is not lost to rounding. Clean feedback does not shorten a wait that
 is already running; recovery takes effect when the next gap is drawn.
 `--duration` still caps the wait.
 
-Forward feedback comes from the EC2 field of the CoS TLV. Reverse feedback
-comes from the IP ECN bits of the reply, which the sender can read only on
-Linux and macOS. Other platforms log a warning and use forward feedback alone.
+Forward feedback comes from the EC2 field of the CoS TLV. On Linux, macOS
+and FreeBSD the sender also reads the IP ECN bits of the reply. Linux uses
+IPv4 marking and receive options for IPv4-mapped IPv6 destinations. If
+reverse metadata is unavailable, the sender can still use forward feedback.
 
 The same factor scales the Type-12 interval of later requests, including
 Access Report retries. The number of reply copies requested stays the same.
@@ -722,9 +723,9 @@ wire, confirm DSCP, ECN and RPE:
 The C flag is separate from this capability report. Windows reflectors report
 RPE=01 because the backend cannot verify the marking. On macOS the marking read
 back from the socket option still has to be checked on the wire. Receiving
-reverse ECN needs Linux or macOS. Draw conclusions only about the capabilities
-you observed on the wire. The reports count RPE=00 as legacy or unconfirmed,
-not as a proven legacy peer, and a bleaching count does not say where the
+reverse ECN needs Linux, macOS or FreeBSD. Draw conclusions only about
+the capabilities you observed on the wire. RPE=00 can indicate a legacy
+peer, but it does not prove one. A bleaching count does not say where the
 marking was lost.
 
 Write down your `--allowed-dscp`, destination override and `--allowed-ecn`

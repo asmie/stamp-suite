@@ -82,7 +82,7 @@ in [release procedures](../doc/releasing.md#procedures).
 | `route_mtu_test.rs` | Reply route MTU in a second namespace: MTU changes, route metrics, alternate destinations, C-flagged clamps and final HMACs. | Linux, nix; ignored, see [User-namespace tests](#user-namespace-tests) |
 | `same_link_reply_test.rs` | Return Path control code 0x1 (RFC 9503 §4.1.1): the reply leaves on the arrival link, or U is set where that cannot be done. | Unix, nix |
 | `scoped_ipv6_test.rs` | Link-local IPv6 over a veth pair: replies, delayed bursts, alternate return address and CLI zones, on both backends. | Linux; ignored, see [User-namespace tests](#user-namespace-tests) |
-| `sender_measurement_test.rs` | Independent peer checks sender summaries, IPv6 control feedback, burst collection, duplicates, counter gaps and Follow-Up summaries. | always |
+| `sender_measurement_test.rs` | Independent peer checks sender summaries, DSCP and directional ECN on Linux/macOS/FreeBSD, IPv6 control feedback, burst collection, duplicates, counter gaps and Follow-Up summaries. | always |
 | `sender_default_local_test.rs` | A sender without `--local-addr` gets replies from an IPv6 target and from mixed IPv4/IPv6 targets. | Linux, nix |
 | `base_protocol_wire_test.rs` | Raw base-packet layout, sequence progression, NTP/PTP timestamps, zeroed transmitted and ignored received MBZ, authenticated signatures, stateless echo, stateful controls and symmetric trailers. Uses SSID zero for the base profile. | Sender: always; reflector: Unix, nix |
 | `return_path_wire_test.rs` | One originated Return Path, unique children, SR-MPLS/SRv6 network bytes and signatures; first-owner routing, child flag derivation, complete framing and selected lengths, Control Code precedence and failed-integrity copies. Copy exceptions keep the inherited flag requirement Partial. | Sender: always; reflector: Unix, nix |
@@ -112,6 +112,7 @@ Shared helpers and data:
 | --- | --- |
 | `common/wire_hmac.rs` | HMAC-SHA-256 computed directly with `hmac` and `sha2`, so wire tests do not use the production HMAC or coverage code. |
 | `common/wire_mode.rs` | Open, keyed-open and authenticated request layouts, with offsets taken from RFC 8762 and RFC 8972 rather than from the crate. |
+| `common/wire_tos.rs` | Read IPv4 TOS or IPv6 Traffic Class and source address from the same datagram in independent wire tests. |
 | `common/case.rs` | Guard that prints the current matrix combination when an assertion inside a loop fails. |
 | `common/ipv6_headers.rs` | Linux ancillary-data capture of IPv6 headers for independent UDP peers. |
 | `common/reflector.rs` | Child reflector lifecycle: port 0, JSON readiness, bounded stderr draining and kill/wait cleanup. |

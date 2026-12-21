@@ -5,6 +5,9 @@ mod child;
 mod wire_hmac;
 #[path = "common/wire_mode.rs"]
 mod wire_mode;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+#[path = "common/wire_tos.rs"]
+mod wire_tos;
 use child::ChildProcess;
 use std::{
     net::UdpSocket,
@@ -26,14 +29,32 @@ impl Sender {
         extensions: bool,
         extra: &[&str],
     ) -> Self {
-        let ip = peer.local_addr().unwrap().ip().to_string();
+        Self::start_endpoint(
+            peer.local_addr().unwrap(),
+            auth,
+            count,
+            copies,
+            extensions,
+            extra,
+        )
+    }
+
+    fn start_endpoint(
+        target: std::net::SocketAddr,
+        auth: bool,
+        count: u32,
+        copies: u16,
+        extensions: bool,
+        extra: &[&str],
+    ) -> Self {
+        let ip = target.ip().to_string();
         let mut command = Command::new(env!("CARGO_BIN_EXE_stamp-suite"));
         command
             .args([
                 "--remote-addr",
                 &ip,
                 "--remote-port",
-                &peer.local_addr().unwrap().port().to_string(),
+                &target.port().to_string(),
                 "--local-addr",
                 &ip,
                 "--local-port",
@@ -494,6 +515,66 @@ fn sender_direct_measurement_counts_actual_probes_and_zeroes_peer_fields() {
         }
     }
 }
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+#[test]
+fn sender_cos_marks_probes_and_observes_reverse_ecn_on_the_wire() {
+    for ip in [
+        "127.0.0.1",
+        "::1",
+        #[cfg(target_os = "linux")]
+        "::ffff:127.0.0.1",
+    ] {
+        let target = ip.parse::<std::net::IpAddr>().unwrap();
+        // Keep the peer native even when the sender uses a dual-stack socket.
+        let wire = target.to_canonical();
+        let peer = UdpSocket::bind((wire, 0)).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let socket = socket2::SockRef::from(&peer);
+        if wire.is_ipv6() {
+            socket.set_recv_tclass_v6(true).unwrap();
+        } else {
+            socket.set_recv_tos_v4(true).unwrap();
+        }
+        let endpoint = std::net::SocketAddr::new(target, peer.local_addr().unwrap().port());
+        for auth in [false, true] {
+            for (forward, reverse) in [(2u8, 3u8), (3, 2), (2, 0), (0, 2)] {
+                let reply_tos = u32::from((46 << 2) | reverse);
+                if wire.is_ipv6() {
+                    socket.set_tclass_v6(reply_tos).unwrap();
+                } else {
+                    socket.set_tos_v4(reply_tos).unwrap();
+                }
+                let sender = Sender::start_endpoint(
+                    endpoint,
+                    auth,
+                    1,
+                    1,
+                    false,
+                    &["--cos", "--dscp", "46", "--ecn", "2"],
+                );
+                let (request, tos, source) = wire_tos::receive_from(&peer);
+                assert_eq!(tos, (46 << 2) | 2, "outgoing probe for {ip}");
+                // DSCP1 = DSCP2 = 46, EC1 = ECT(0), RPE = 3. Simulate forward
+                // remarking via EC2 independently of the reply's IP header.
+                let tail = [0, 4, 0, 4, 0xba, 0xe0 | (forward << 2), 0xb0, 0];
+                peer.send_to(&reply_with_extensions(&request, auth, &tail), source)
+                    .unwrap();
+                let stats = sender.finish();
+                let ecn = &stats["measurements"]["ecn"];
+                assert_eq!(ecn["configured_egress_ecn"], 2, "{ip}: {ecn}");
+                assert_eq!(ecn["reply_ip_ecn"][usize::from(reverse)], 1, "{ip}: {ecn}");
+                assert_eq!(ecn["forward"]["transitions"][2][usize::from(forward)], 1);
+                assert_eq!(ecn["reverse"]["transitions"][2][usize::from(reverse)], 1);
+                assert_eq!(ecn["forward"]["bleaching"], u64::from(forward == 0));
+                assert_eq!(ecn["reverse"]["bleaching"], u64::from(reverse == 0));
+                let ce = u64::from(forward == 3 || reverse == 3);
+                assert_eq!(stats["congestion"]["ce_replies"], ce);
+                assert_eq!(stats["congestion"]["backoffs_applied"], ce);
+            }
+        }
+    }
+}
+
 #[test]
 fn sender_cos_fields_and_automatic_ect_response_reach_the_wire() {
     for ip in ["127.0.0.1", "::1"] {

@@ -484,10 +484,9 @@ async fn ecn_reporting_counts_only_admitted_distinct_copies() {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 #[tokio::test]
 async fn ecn_reporting_receives_ip_metadata_for_all_requested_codepoints() {
-    use std::os::fd::AsRawFd;
     for ip in ["127.0.0.1", "::1"] {
         for auth in [false, true] {
             for ecn in 0..4 {
@@ -504,7 +503,7 @@ async fn ecn_reporting_receives_ip_metadata_for_all_requested_codepoints() {
                     Some(ecn)
                 );
                 let request = probe(&mut sender, &peer).await;
-                apply_egress_ip_options(peer.as_raw_fd(), ip == "::1", Some(ecn), None).unwrap();
+                set_egress_tos(&peer, ip == "::1", ecn).unwrap();
                 peer.send_to(
                     &reflected(&request, auth, 1),
                     sender.socket.local_addr().unwrap(),
@@ -541,10 +540,9 @@ async fn ecn_reporting_receives_ip_metadata_for_all_requested_codepoints() {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 #[tokio::test]
 async fn ecn_directional_reports_pair_signed_cos_with_received_ip_markings() {
-    use std::os::fd::AsRawFd;
     for ip in ["127.0.0.1", "::1"] {
         for auth in [false, true] {
             for requested in 0..4u8 {
@@ -562,13 +560,7 @@ async fn ecn_directional_reports_pair_signed_cos_with_received_ip_markings() {
                     let mut covered = bytes[..4].to_vec();
                     covered.extend_from_slice(&bytes[base..end]);
                     bytes[end + 4..].copy_from_slice(&sign(&covered));
-                    apply_egress_ip_options(
-                        peer.as_raw_fd(),
-                        ip == "::1",
-                        Some(3 - observed),
-                        None,
-                    )
-                    .unwrap();
+                    set_egress_tos(&peer, ip == "::1", 3 - observed).unwrap();
                     peer.send_to(&bytes, sender.socket.local_addr().unwrap())
                         .await
                         .unwrap();
@@ -746,11 +738,10 @@ async fn learned_peer_is_carried_by_subsequent_signed_probes_after_mtu_refit() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn reply_ipv6_headers_distinguish_empty_from_truncated_ancillary_data() {
-    use std::os::fd::AsRawFd;
     let receiver = UdpSocket::bind("[::1]:0").await.unwrap();
     let peer = UdpSocket::bind("[::1]:0").await.unwrap();
     assert!(crate::ipv6_ext::enable_capture(&receiver));
-    enable_reply_tos_reception(receiver.as_raw_fd(), true).unwrap();
+    enable_reply_tos_reception(&receiver, true).unwrap();
     let options = ReceiveOptions {
         headers: true,
         want_reply_ecn: true,

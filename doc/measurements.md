@@ -506,12 +506,13 @@ late replies and additional burst copies. Duplicates, wrong SSIDs, stale
 echoed timestamps and rejected replies are not counted.
 
 `requested_ecn` is the configured EC1 request. `configured_egress_ecn` is the
-marking the local socket accepted, or null when that is unavailable. A
-successful socket setting does not prove the packet keeps that marking after
-local traffic policies, or on the wire. On Linux and macOS the sender reads
-the reply's IP ECN for all four requested codepoints, including Not-ECT and
-CE. Other platforms report the IP metadata as unavailable. AIMD still starts
-only for ECT(1) and ECT(0), and these observation counters do not drive it.
+ECN setting read back from the socket. It is null if the sender cannot
+confirm the full requested DSCP and ECN value. Local traffic policies or
+network devices can still change the marking. On Linux, macOS and FreeBSD
+the sender reads the reply's IP ECN for all four requested codepoints,
+including Not-ECT and CE. Other platforms report the IP metadata as
+unavailable. AIMD still starts only for ECT(1) and ECT(0). These observation
+counters do not drive it.
 
 The four entries of `received_ec2`, `echoed_ec1` and `reply_ip_ecn` count
 Not-ECT (0), ECT(1) (1), ECT(0) (2) and CE (3), in that order. `rpe` and `rpd`

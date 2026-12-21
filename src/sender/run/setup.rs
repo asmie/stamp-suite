@@ -111,61 +111,47 @@ pub(super) async fn open_socket(
             .map_err(|e| crate::StartupError::io("Sender PMTU setup", e))?;
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let mut configured_egress_ecn = None;
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let configured_egress_ecn = None;
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+    let configured_egress_ecn = if conf.cos {
+        // Linux dual-stack sockets use IPv4 options for mapped destinations.
+        // Darwin rejects IPPROTO_IP options on IPv6 sockets.
+        #[cfg(target_os = "linux")]
+        let is_ipv6 = remote_addr.ip().to_canonical().is_ipv6();
+        #[cfg(not(target_os = "linux"))]
+        let is_ipv6 = local_addr.is_ipv6();
 
-    // Mark the egress IP header so the on-the-wire DSCP/ECN matches the Class
-    // of Service TLV advertisement (RFC 8972 §4.4) and honour the configured
-    // TTL / Hop Limit. Without this the CoS TLV would be advisory only and
-    // forward-path DSCP remapping could not be measured truthfully.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        use std::os::fd::AsRawFd;
-
-        let egress_tos = conf
-            .cos
-            .then(|| ClassOfServiceTlv::new(conf.dscp, conf.ecn).wire_tos());
-
-        if egress_tos.is_some() || conf.ttl.is_some() {
-            let is_ipv6 = socket.local_addr().is_ok_and(|a| a.is_ipv6());
-            match apply_egress_ip_options(socket.as_raw_fd(), is_ipv6, egress_tos, None) {
-                Ok(()) => {
-                    if let Some(tos) = egress_tos {
-                        configured_egress_ecn = Some(tos & 3);
-                        log::info!(
-                            "Egress IP marking set: TOS/Traffic-Class=0x{tos:02x} (DSCP={}, ECN={})",
-                            conf.dscp,
-                            conf.ecn
-                        );
-                    }
-                    if let Some(ttl) = conf.ttl {
-                        log::info!("Egress IP TTL/Hop-Limit set to {ttl}");
-                    }
-                }
-                Err(e) => log::warn!("Failed to set egress IP options (DSCP/ECN/TTL): {e}"),
+        let tos = ClassOfServiceTlv::new(conf.dscp, conf.ecn).wire_tos();
+        let configured = match set_egress_tos(&socket, is_ipv6, tos) {
+            Ok(()) => {
+                log::info!(
+                    "Egress TOS/Traffic Class set to 0x{tos:02x} (DSCP={}, ECN={})",
+                    conf.dscp,
+                    conf.ecn
+                );
+                Some(tos & 3)
             }
+            Err(e) => {
+                log::warn!("Failed to confirm egress DSCP/ECN marking: {e}");
+                None
+            }
+        };
+        // Reverse feedback is useful even if the egress marking failed.
+        if let Err(e) = enable_reply_tos_reception(&socket, is_ipv6) {
+            log::warn!(
+                "Reverse-path ECN observations unavailable: {e}. Reflected CoS EC2 remains usable"
+            );
         }
-
-        // draft-ietf-bpm-stamp-cos-ecn-00 §3.4 reverse-path detection:
-        // read back the reply packet's own on-wire ECN via recvmsg cmsgs
-        // (see `reply_ecn_from_cmsg`, used from `recv_datagram`).
+        configured
+    } else {
+        None
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+    let configured_egress_ecn = {
         if conf.cos {
-            let is_ipv6 = socket.local_addr().is_ok_and(|a| a.is_ipv6());
-            match enable_reply_tos_reception(socket.as_raw_fd(), is_ipv6) {
-                Ok(()) => log::info!(
-                    "Reply ECN reception enabled (IP_RECVTOS/IPV6_RECVTCLASS) for \
-                     reverse-path ECN observations (draft-ietf-bpm-stamp-cos-ecn-00)"
-                ),
-                Err(e) => log::warn!(
-                    "Failed to enable reply ECN reception: {e}; reverse-path ECN \
-                     observations unavailable; forward-path detection via the \
-                     reflected CoS TLV's EC2 field is unaffected"
-                ),
-            }
+            log::warn!("Egress marking and reverse-path ECN are unavailable on this platform. Only reflected CoS EC2 is active");
         }
-    }
+        None
+    };
 
     // draft-ietf-ippm-stamp-ext-hdr-26 §4.2: attach the real IPv6 extension
     // headers requested via --attach-ext-hdr. IPv6 destinations only, and
@@ -198,22 +184,6 @@ pub(super) async fn open_socket(
                 "--attach-ext-hdr (real IPv6 extension header attachment) requires Linux; \
                  the header(s) are not attached on this platform, but the matching Type-13 \
                  request TLV(s) are still sent (draft-ietf-ippm-stamp-ext-hdr-26 §4.2)"
-            );
-        }
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        if conf.cos {
-            log::warn!(
-                "Egress DSCP/ECN marking is only supported on Linux/macOS; \
-                 the outgoing IP header will use OS defaults"
-            );
-        }
-        if conf.cos {
-            log::warn!(
-                "Reverse-path ECN observations (wire ECN of replies) require \
-                 Linux/macOS; only forward-path detection via the reflected CoS TLV's EC2 \
-                 field is active on this platform (draft-ietf-bpm-stamp-cos-ecn-00 §3.4)"
             );
         }
     }

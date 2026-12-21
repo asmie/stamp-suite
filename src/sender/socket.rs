@@ -54,59 +54,27 @@ pub(super) fn enable_zero_udp_checksum(_socket: &std::net::UdpSocket) -> std::io
     ))
 }
 
-/// Applies the egress IP header options to the socket `fd`.
-///
-/// DSCP/ECN is packed into the TOS / IPv6 Traffic Class octet so the *wire*
-/// IP header matches what the Class of Service TLV advertises (RFC 8972
-/// §4.4); `ttl` sets the TTL / Hop Limit. Each option is independently
-/// optional; `None` leaves the kernel default untouched.
-///
-/// Only available on Linux/macOS, where `nix` (and thus `libc`) is guaranteed.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(super) fn apply_egress_ip_options(
-    fd: std::os::fd::RawFd,
+/// Confirm the sticky marking before using it as a forward ECN baseline.
+/// The kernel setting is local evidence only. A path can still remark packets.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+pub(super) fn set_egress_tos(
+    socket: &impl std::os::fd::AsFd,
     is_ipv6: bool,
-    tos: Option<u8>,
-    ttl: Option<u8>,
+    tos: u8,
 ) -> std::io::Result<()> {
-    use nix::libc;
-
-    let set_int =
-        |level: libc::c_int, name: libc::c_int, value: libc::c_int| -> std::io::Result<()> {
-            // SAFETY: `fd` is an open socket owned by the caller for the
-            // duration of the call; `value` is a live, aligned c_int and its
-            // exact size is passed, so `setsockopt` reads only those bytes.
-            let rc = unsafe {
-                libc::setsockopt(
-                    fd,
-                    level,
-                    name,
-                    std::ptr::addr_of!(value).cast(),
-                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-                )
-            };
-            if rc < 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        };
-
-    if let Some(tos) = tos {
-        let (level, name) = if is_ipv6 {
-            (libc::IPPROTO_IPV6, libc::IPV6_TCLASS)
-        } else {
-            (libc::IPPROTO_IP, libc::IP_TOS)
-        };
-        set_int(level, name, libc::c_int::from(tos))?;
-    }
-    if let Some(ttl) = ttl {
-        let (level, name) = if is_ipv6 {
-            (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS)
-        } else {
-            (libc::IPPROTO_IP, libc::IP_TTL)
-        };
-        set_int(level, name, libc::c_int::from(ttl))?;
+    let sock = socket2::SockRef::from(socket);
+    let tos = u32::from(tos);
+    let observed = if is_ipv6 {
+        sock.set_tclass_v6(tos)?;
+        sock.tclass_v6()?
+    } else {
+        sock.set_tos_v4(tos)?;
+        sock.tos_v4()?
+    };
+    if observed != tos {
+        return Err(std::io::Error::other(format!(
+            "requested TOS/Traffic Class 0x{tos:02x}, socket returned 0x{observed:02x}"
+        )));
     }
     Ok(())
 }
@@ -197,47 +165,28 @@ pub(super) fn egress_mtu(_socket: &UdpSocket) -> Option<u32> {
 ///
 /// Failure disables reverse-path feedback; validated CoS EC2 feedback still works.
 /// See [`reply_ecn_from_cmsg`].
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 pub(super) fn enable_reply_tos_reception(
-    fd: std::os::fd::RawFd,
+    socket: &impl std::os::fd::AsFd,
     is_ipv6: bool,
 ) -> std::io::Result<()> {
-    use nix::libc;
-
-    let enable: libc::c_int = 1;
-    let (level, name) = if is_ipv6 {
-        (libc::IPPROTO_IPV6, libc::IPV6_RECVTCLASS)
+    let sock = socket2::SockRef::from(socket);
+    if is_ipv6 {
+        sock.set_recv_tclass_v6(true)
     } else {
-        (libc::IPPROTO_IP, libc::IP_RECVTOS)
-    };
-    // SAFETY: `fd` is an open socket owned by the caller for the duration
-    // of the call; `enable` outlives the syscall and its length is passed
-    // explicitly.
-    let rc = unsafe {
-        libc::setsockopt(
-            fd,
-            level,
-            name,
-            std::ptr::addr_of!(enable).cast(),
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        )
-    };
-    if rc < 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        Ok(())
+        sock.set_recv_tos_v4(true)
     }
 }
 
 /// Extracts reply ECN from `recvmsg` metadata. CE (0b11) indicates reverse-path
 /// congestion (draft-ietf-bpm-stamp-cos-ecn-00 §3.4).
 /// Requires [`enable_reply_tos_reception`] on the socket.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub(super) fn reply_ecn_from_cmsg(cmsg: &nix::sys::socket::ControlMessageOwned) -> Option<u8> {
     use nix::sys::socket::ControlMessageOwned;
     match cmsg {
         ControlMessageOwned::Ipv4Tos(tos) => Some(tos & 0x03),
-        ControlMessageOwned::Ipv6TClass(tclass) => Some(((*tclass).clamp(0, 255) as u8) & 0x03),
+        ControlMessageOwned::Ipv6TClass(tclass) => u8::try_from(*tclass).ok().map(|tos| tos & 3),
         _ => None,
     }
 }
@@ -255,9 +204,9 @@ pub(super) fn reply_ecn_from_cmsg(cmsg: &nix::sys::socket::ControlMessageOwned) 
     ) {
         return None;
     }
-    let bytes = &raw.data_bytes;
-    match bytes.get(..4) {
-        Some(v) => Some((i32::from_ne_bytes(v.try_into().unwrap()).clamp(0, 255) as u8) & 3),
-        None => bytes.first().map(|v| v & 3),
-    }
+    let tos = match raw.data_bytes.as_slice() {
+        [byte] => *byte,
+        bytes => u8::try_from(i32::from_ne_bytes(bytes.try_into().ok()?)).ok()?,
+    };
+    Some(tos & 3)
 }

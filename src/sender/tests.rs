@@ -1,6 +1,6 @@
 #[cfg(all(feature = "hwtstamp", target_os = "linux"))]
 use super::run::apply_tx_corrections;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 use super::run::recv_packet;
 use super::*;
 use crate::packets::{ExtendedPacketAuthenticated, ExtendedPacketUnauthenticated};
@@ -555,84 +555,33 @@ fn build_reflected_control_tlv_only_when_requested() {
     assert_eq!(tlv.sub_tlvs, vec![0x00, 12, 0x00, 0x00]);
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn getsockopt_int(
-    fd: std::os::fd::RawFd,
-    level: nix::libc::c_int,
-    name: nix::libc::c_int,
-) -> nix::libc::c_int {
-    use nix::libc;
-    let mut val: libc::c_int = -1;
-    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-    // SAFETY: `fd` is an open socket the caller keeps alive for the call;
-    // `val` and `len` are live, aligned locals and `len` holds the size of
-    // `val`, so the kernel's writes stay in bounds.
-    let rc = unsafe {
-        libc::getsockopt(
-            fd,
-            level,
-            name,
-            &mut val as *mut _ as *mut libc::c_void,
-            &mut len,
-        )
-    };
-    assert_eq!(
-        rc,
-        0,
-        "getsockopt(level={level}, name={name}) failed: {}",
-        std::io::Error::last_os_error()
-    );
-    val
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+#[test]
+fn sender_marking_preserves_required_hop_limit() {
+    for ip in ["127.0.0.1", "::1"] {
+        let sock = std::net::UdpSocket::bind((ip, 0)).unwrap();
+        crate::net_policy::set_hops(&sock).unwrap();
+        let options = socket2::SockRef::from(&sock);
+        for tos in [0xba, 0xff, 0] {
+            set_egress_tos(&sock, ip == "::1", tos).unwrap();
+            if ip == "::1" {
+                assert_eq!(options.tclass_v6().unwrap(), u32::from(tos));
+                assert_eq!(options.unicast_hops_v6().unwrap(), 255);
+            } else {
+                assert_eq!(options.tos_v4().unwrap(), u32::from(tos));
+                assert_eq!(options.ttl_v4().unwrap(), 255);
+            }
+        }
+    }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[test]
-fn test_apply_egress_ip_options_sets_tos_and_ttl_v4() {
-    use nix::libc;
-    use std::os::fd::AsRawFd;
-
-    let sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind v4");
-    let fd = sock.as_raw_fd();
-
-    // DSCP 46 (EF) / ECN 0 => 0xB8, hop limit 7.
-    apply_egress_ip_options(fd, false, Some(0xB8), Some(7)).expect("apply v4 opts");
-
-    assert_eq!(getsockopt_int(fd, libc::IPPROTO_IP, libc::IP_TOS), 0xB8);
-    assert_eq!(getsockopt_int(fd, libc::IPPROTO_IP, libc::IP_TTL), 7);
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn test_apply_egress_ip_options_sets_tclass_and_hops_v6() {
-    use nix::libc;
-    use std::os::fd::AsRawFd;
-
-    let sock = std::net::UdpSocket::bind("[::1]:0").expect("bind v6");
-    let fd = sock.as_raw_fd();
-
-    apply_egress_ip_options(fd, true, Some(0x20), Some(9)).expect("apply v6 opts");
-
-    assert_eq!(
-        getsockopt_int(fd, libc::IPPROTO_IPV6, libc::IPV6_TCLASS),
-        0x20
-    );
-    assert_eq!(
-        getsockopt_int(fd, libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS),
-        9
-    );
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn test_apply_egress_ip_options_none_is_noop() {
-    use std::os::fd::AsRawFd;
-    let sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind v4");
-    sock.set_ttl(73).unwrap();
-    let socket = socket2::SockRef::from(&sock);
-    socket.set_tos_v4(0x28).unwrap();
-    apply_egress_ip_options(sock.as_raw_fd(), false, None, None).expect("noop");
-    assert_eq!(sock.ttl().unwrap(), 73);
-    assert_eq!(socket.tos_v4().unwrap(), 0x28);
+fn invalid_traffic_class_is_unavailable_instead_of_ce() {
+    use nix::sys::socket::ControlMessageOwned::Ipv6TClass;
+    for value in [-1, 256, 511] {
+        assert_eq!(reply_ecn_from_cmsg(&Ipv6TClass(value)), None);
+    }
 }
 
 #[test]
@@ -4386,8 +4335,9 @@ fn test_build_auth_packet_ssid_round_trips_via_reflector() {
     assert_eq!(reparsed.mbz4, [0; 6]);
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 async fn check_recv_packet_readiness(ip: &str, kernel_rx: bool, want_ecn: bool) {
+    #[cfg(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos")))]
     use std::os::fd::AsRawFd;
     use tokio::time::timeout;
 
@@ -4396,9 +4346,9 @@ async fn check_recv_packet_readiness(ip: &str, kernel_rx: bool, want_ecn: bool) 
     receiver.connect(peer.local_addr().unwrap()).await.unwrap();
     peer.connect(receiver.local_addr().unwrap()).await.unwrap();
     if want_ecn {
-        enable_reply_tos_reception(receiver.as_raw_fd(), ip == "::1").unwrap();
+        enable_reply_tos_reception(&receiver, ip == "::1").unwrap();
     }
-    #[cfg(feature = "hwtstamp")]
+    #[cfg(all(feature = "hwtstamp", any(target_os = "linux", target_os = "macos")))]
     if kernel_rx {
         let enabled =
             crate::hwtstamp::enable_socket_timestamping(receiver.as_raw_fd(), true, false, false);
@@ -4470,7 +4420,7 @@ async fn check_recv_packet_readiness(ip: &str, kernel_rx: bool, want_ecn: bool) 
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 #[tokio::test]
 async fn recv_packet_clears_readiness_for_ecn() {
     for ip in ["127.0.0.1", "::1"] {

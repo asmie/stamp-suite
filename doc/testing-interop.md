@@ -53,7 +53,10 @@ run establishes that the stable cases matched and the exploration completed.
 
 The workflow builds public peer code on ephemeral GitHub-hosted runners
 with read-only repository access, separate from privileged tests and lab
-runners. Arcana runs as an ordinary user in a FreeBSD VM. The jobs upload
+runners. Arcana runs as an ordinary user in a FreeBSD VM. Before those
+exchanges the VM also runs a separate sender loopback test for IPv4 and
+IPv6 DSCP and ECN marking, reverse CE and bleaching. Its output is in
+`sender-cos.log`. The jobs upload
 build logs, revisions, digest metadata, summaries and
 per-case JSON with sender and reflector logs and captured payloads for 14 days.
 Direct cases bypass the relay. The harness writes each case as it finishes so

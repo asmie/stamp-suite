@@ -228,6 +228,13 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     forward-only and reverse-only CE, bleaching and unavailable feedback.
     Separate [draft -00](https://datatracker.ietf.org/doc/draft-ietf-bpm-stamp-cos-ecn/00/)
     behavior from original RFC 8972 fallback rules in tests and configuration.
+
+    **24a implemented.** The sender checks its configured traffic class and
+    reads reply ECN on Linux, macOS and FreeBSD. The independent loopback
+    peer exercises both families and Linux IPv4-mapped destinations. Native
+    macOS and FreeBSD results depend on their respective CI jobs. Windows
+    feedback, reflector policy coverage and the RFC/draft split remain open.
+
 25. **Verify Classic ECN behavior.** Map congestion requirements to the
     [sender controller](../src/sender/congestion.rs). Test feedback windows,
     loss, delayed or duplicate marks, recovery and Type 12 response bounds.

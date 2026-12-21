@@ -1,0 +1,47 @@
+# stamp-suite --check-capacity examples/capacity.toml
+# Set true only when all concurrent traffic and receiving budgets are listed.
+complete = true
+
+# Two sender processes share one source IP and one reflector token bucket.
+[receivers.edge]
+packets_per_second = 250
+bytes_per_second = 33600
+burst_packets = 6
+burst_bytes = 832
+max_pps = 650
+reflector_rate_burst = 14
+
+[receivers.agent_a]
+packets_per_second = 600
+bytes_per_second = 153600
+burst_packets = 12
+burst_bytes = 3072
+
+[receivers.agent_b]
+packets_per_second = 50
+bytes_per_second = 8000
+burst_packets = 2
+burst_bytes = 320
+
+# Rates and bursts are upper bounds per session. Sizes include IP and UDP.
+[[flow]]
+sender = "agent_a"
+reflector = "edge"
+source_ip = "192.0.2.10"
+sessions = 2
+probes_per_second = 100
+burst_probes = 2
+request_bytes = 128
+replies_per_probe = 3
+reply_bytes = 256
+
+[[flow]]
+sender = "agent_b"
+reflector = "edge"
+source_ip = "192.0.2.10"
+sessions = 1
+probes_per_second = 50
+burst_probes = 2
+request_bytes = 160
+replies_per_probe = 1
+reply_bytes = 160

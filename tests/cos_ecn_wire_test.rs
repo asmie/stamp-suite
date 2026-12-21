@@ -12,11 +12,17 @@ mod reflector;
 mod wire_hmac;
 #[path = "common/wire_mode.rs"]
 mod wire_mode;
+#[path = "common/wire_tos.rs"]
+mod wire_tos;
 use case::Case;
-use nix::sys::socket::{recvmsg, ControlMessageOwned, MsgFlags, SockaddrStorage};
 use reflector::Reflector;
 use std::{net::UdpSocket, os::fd::AsRawFd, time::Duration};
 use wire_mode::Mode;
+
+fn receive(socket: &UdpSocket) -> (Vec<u8>, u8) {
+    let (bytes, tos, _) = wire_tos::receive_from(socket);
+    (bytes, tos)
+}
 
 fn request(mode: Mode, sequence: u32, cos: Option<[u8; 4]>) -> Vec<u8> {
     let mut bytes = mode.request(sequence);
@@ -53,33 +59,6 @@ fn socket_option(socket: &UdpSocket, ipv6: bool, receive: bool, value: i32) {
         )
     };
     assert_eq!(result, 0, "{}", std::io::Error::last_os_error());
-}
-
-fn receive(socket: &UdpSocket) -> (Vec<u8>, u8) {
-    let mut data = [0; 1024];
-    let mut iov = [std::io::IoSliceMut::new(&mut data)];
-    let mut control = nix::cmsg_space!(u8, i32);
-    let message = recvmsg::<SockaddrStorage>(
-        socket.as_raw_fd(),
-        &mut iov,
-        Some(&mut control),
-        MsgFlags::empty(),
-    )
-    .unwrap();
-    assert!(!message
-        .flags
-        .intersects(MsgFlags::MSG_TRUNC | MsgFlags::MSG_CTRUNC));
-    let tos = message
-        .cmsgs()
-        .unwrap()
-        .find_map(|c| match c {
-            ControlMessageOwned::Ipv4Tos(n) => Some(n),
-            ControlMessageOwned::Ipv6TClass(n) => Some(n as u8),
-            _ => None,
-        })
-        .expect("actual received IP TOS/Traffic Class metadata");
-    let length = message.bytes;
-    (data[..length].to_vec(), tos)
 }
 
 fn verify_cos_reply(bytes: &[u8], mode: Mode, expected: [u8; 4], third: bool) {

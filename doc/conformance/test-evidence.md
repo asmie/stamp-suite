@@ -479,6 +479,15 @@ Commit `06c4848` adds Linux packet and marking evidence for the
 draft-02 profile. BPM -00 later replaced draft-02 with the same wire layout; see
 [successor changes](draft-stamp-cos-ecn.md#bpm-00-successor-changes).
 
+`tests/sender_measurement_test.rs::sender_cos_marks_probes_and_observes_reverse_ecn_on_the_wire`
+checks DSCP 46 and ECT(0) on probes with an independent UDP peer. The peer
+reports forward CE or bleaching through EC2 and sets the reply IP header
+separately. Open and authenticated sessions check directional transitions,
+bleaching counts and CE backoff. The test covers native IPv4 and IPv6 on
+Linux, macOS and FreeBSD, plus mapped IPv4 on Linux. Only runs on the target
+OS establish its behavior. This loopback test simulates path changes at the
+peer. The Linux namespace tests exercise actual in-path changes.
+
 The new reflector test runs seven policy cases in both
 families and open/keyed-open/authenticated modes: 42 profile combinations,
 each with three burst replies and an interleaved ordinary reply, for 168

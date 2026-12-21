@@ -93,7 +93,7 @@ jobs:
           run: |
             set -eu
             # Keep build trees out of the synchronized workspace.
-            tar cf - Cargo.toml Cargo.lock README.md build.rs benches src scripts | su -l stampci -c 'tar xf -'
+            tar cf - Cargo.toml Cargo.lock README.md build.rs benches src scripts tests | su -l stampci -c 'tar xf -'
             su -l stampci -c 'sh scripts/run_arcana.sh' || echo failed > evidence/guest-failed
             cp -R /home/stampci/evidence/. evidence/
       - name: Require all authenticated exchanges
