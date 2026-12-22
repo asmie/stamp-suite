@@ -56,11 +56,11 @@ async fn type12_single_copy_timeout_bounds_pacing_without_changing_loss_policy()
         let before = Instant::now();
         record(&mut sender, 1, before);
         let Some(seconds) = wait_secs else {
-            assert!(sender.burst_deadline().is_none());
+            assert!(sender.pacing_deadline().is_none());
             continue;
         };
         let gap = Duration::from_secs(seconds);
-        let deadline = sender.burst_deadline().unwrap();
+        let deadline = sender.pacing_deadline().unwrap();
         assert!((before + gap..=Instant::now() + gap).contains(&deadline));
         sender.expire_at(deadline);
         assert_eq!(sender.pending.contains_key(&1), timeout == 0);
@@ -76,10 +76,10 @@ async fn type12_single_copy_rejects_an_older_answer_and_shutdown_interrupts_the_
     // three-second pacing limit. Its first valid reply belongs to it alone.
     record(&mut sender, 1, now - Duration::from_secs(4));
     record(&mut sender, 2, now);
-    let end = sender.burst_deadline().unwrap();
+    let end = sender.pacing_deadline().unwrap();
     reply(&mut sender, 1, true);
     assert_eq!(sender.packets_received, 1);
-    assert_eq!(sender.burst_deadline(), Some(end));
+    assert_eq!(sender.pacing_deadline(), Some(end));
 
     let output = crate::stats::StatsOutput::new(crate::stats::OutputFormat::Json).unwrap();
     let mut timeline = SendTimeline::new(now.into(), 0, None);
@@ -440,4 +440,27 @@ async fn destination_pacing_groups_only_matching_ips_and_obeys_duration() {
     assert!(!timeline.can_send(0, tokio::time::Instant::now));
     assert_eq!(b.packets_sent, 0);
     owner.cancel();
+}
+
+#[tokio::test]
+async fn destination_budget_charges_requested_traffic_only_on_success() {
+    for (extra, packets) in [
+        (&["--destination-pps", "10"][..], 2),
+        (&["--destination-pps", "10", "--return-path-cc", "0"], 1),
+        (
+            &["--destination-pps", "10", "--reflected-control-count", "0"],
+            1,
+        ),
+    ] {
+        let (mut run, _peer) = run_with(1, 0, extra).await;
+        let before = Instant::now();
+        run.send_probe(false).await.unwrap();
+        let gap = Duration::from_millis(100 * packets);
+        let end = run.pacing_deadline().unwrap();
+        assert!((before + gap..=Instant::now() + gap).contains(&end));
+        run.finish_probe_send(1, 44, false, Err(std::io::ErrorKind::WouldBlock.into()))
+            .unwrap();
+        assert_eq!(run.pacing_deadline(), Some(end));
+        assert_eq!(run.packets_sent, 1);
+    }
 }

@@ -533,3 +533,28 @@ async fn queued_post_drain_retry_is_interruptible_and_spends_budget_only_after_s
         assert_eq!(run.packets_sent, if outcome == Aborted { 2 } else { 1 });
     }
 }
+
+#[tokio::test]
+async fn destination_budget_delays_retry_but_never_retry_exhaustion() {
+    let (mut run, _peer) = pacing_run(1).await;
+    Arc::make_mut(&mut run.conf).destination_pps = 20;
+    run.send_probe(true).await.unwrap();
+    let end = run.budget_until.unwrap();
+    // The report timer also bounds single-copy pacing. It is shorter
+    // than the cost of the probe and its requested reply (100 ms).
+    assert!(run.single_reply.as_ref().unwrap().until < end);
+    assert_eq!(run.report_deadline(), Some(end));
+    let out = crate::stats::StatsOutput::new(crate::stats::OutputFormat::Json).unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        run.receive_until(end.into(), Wait::AccessReport, &out),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let state = run.access_report_state.as_ref().unwrap();
+    assert_eq!(state.retransmissions(), 1);
+    assert_eq!(state.outcome(), AccessReportOutcome::Aborted);
+    assert!(run.budget_until.unwrap() >= end + Duration::from_millis(100));
+    assert_eq!(run.report_deadline(), None);
+}

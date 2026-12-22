@@ -3,6 +3,8 @@ remote_addr = "127.0.0.1"
 remote_port = 8620
 count = 10
 send_delay = "100ms"
+# Optional packets/s per destination IP, including requested replies and retries.
+# destination_pps = 20
 timeout = 1
 # Optional per-target retention cap (0 = unlimited); retirement counts as lost.
 # max_pending_probes = 4096

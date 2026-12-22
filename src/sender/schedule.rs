@@ -19,8 +19,8 @@ pub(super) struct SendTimeline {
     /// Original draw and interval for the current wait. Scaling the already
     /// rounded gap at every step would discard fractional-nanosecond growth.
     backoff_origin: Option<(Duration, Duration)>,
-    /// Keep the Type 12 floor separate so CE scales only the drawn gap.
-    burst_end: Option<tokio::time::Instant>,
+    /// Keep packet and Type 12 limits separate so CE scales only the drawn gap.
+    hold_end: Option<tokio::time::Instant>,
 }
 
 pub(super) struct SendWait {
@@ -35,7 +35,7 @@ impl SendTimeline {
             stop_at: duration.map(|seconds| start + Duration::from_secs(u64::from(seconds))),
             count: u64::from(count),
             backoff_origin: None,
-            burst_end: None,
+            hold_end: None,
         }
     }
 
@@ -59,8 +59,8 @@ impl SendTimeline {
         now: impl FnOnce() -> tokio::time::Instant,
     ) -> SendWait {
         self.backoff_origin = None;
-        // Do not try to catch up time intentionally spent waiting for copies.
-        if let Some(end) = self.burst_end.take() {
+        // Do not try to catch up time spent waiting for copies or the packet budget.
+        if let Some(end) = self.hold_end.take() {
             self.due = self.due.max(end);
         }
         self.due += gap;
@@ -75,7 +75,7 @@ impl SendTimeline {
     }
 
     pub(super) fn hold_until(&mut self, end: tokio::time::Instant) {
-        self.burst_end = Some(end);
+        self.hold_end = Some(end);
     }
 
     /// Apply backoff to the gap already drawn for the next probe. Retain the
@@ -104,7 +104,7 @@ impl SendTimeline {
         }
         let mut due = self.due;
         let mut spin = *gap < TIMER_RESOLUTION;
-        if let Some(end) = self.burst_end.filter(|end| *end > due) {
+        if let Some(end) = self.hold_end.filter(|end| *end > due) {
             spin = spin && end - due < TIMER_RESOLUTION;
             due = end;
         }

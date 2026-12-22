@@ -188,8 +188,9 @@ pub async fn run_sender_with_output(
 /// Runs one session per `--remote-addr` at the same time and returns their
 /// final snapshots in address order. With `lag_members`, runs the selected
 /// inventory session in ascending sender ID order on one Linux bond.
-/// Type 12 requests to the same IP wait for the preceding request's
-/// expected completion across the group. With several targets each report names
+/// Sessions to the same IP share the optional `destination_pps` budget
+/// and wait for expected Type 12 completion across the group.
+/// With several targets each report names
 /// its target. Every session is opened before any probe is sent, so a
 /// startup error in one stops them all.
 pub async fn run_senders(

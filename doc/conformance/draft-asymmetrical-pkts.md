@@ -160,12 +160,21 @@ whether a measurement is suitable for a shared path.
 
 | RFC 8085 guidance | Application to stamp-suite |
 |---|---|
-| [§3.1](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1) and [§3.1.4](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.4) on aggregate and bidirectional traffic | Include every session to the same host, retries and all reflected copies. `src/sender/run/destination.rs::Destination` shares Type 12 completion times within one group per destination IP. Rate and congestion feedback remain per session. Separate calls and processes have no shared budget. The reflector limits individual requests and can limit each source. It has no feedback loop for congestion on its own outgoing path. |
+| [§3.1](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1) and [§3.1.4](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.4) on aggregate and bidirectional traffic | Include every session to the same host, retries and all reflected copies. `src/sender/run/destination.rs::Destination` shares Type 12 completion times within one group per destination IP. The optional [destination budget](../usage.md#destination-packet-budget) includes probes, retries and requested copies. Congestion feedback remains per session. Separate calls and processes have no shared budget. The reflector limits individual requests and can limit each source. It has no feedback loop for congestion on its own outgoing path. |
 | [§§3.1.2–3.1.3](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.2) on traffic volume | Assess datagrams per RTT in each direction. One sparse request can generate a bulk reply stream. For sparse exchanges the guidance favors at most one datagram per RTT on average per destination. With no return traffic and no RTT estimate, the recommendation is at most one every three seconds. The CLI does not enforce these bounds. Sustained bulk traffic needs evidence of TCP-compatible sharing. |
 | [§3.1.1](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.1) and [§3.1.5](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.5) on latency, loss and reaction time | A loss timer based on estimated latency must trigger conservative pacing on expiry. Here the timeout is operator-set. Classic ECN can extend the pending send gap on a mark or expiry. `src/rate_control.rs::AimdController` uses configured steps. The RTT and loss statistics do not select a new rate. A fixed timeout can span many RTTs. |
 | [§3.1.6](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.6) on pacing | The reflector [paces copies](#burst-timing) and [limits each request](#type-12-limits). Grouped sessions delay probes and retries until estimated burst completion for the destination IP. Separate groups can overlap. |
 | [§3.1.7](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.7) on ECN | ECN use requires compatible feedback, per-datagram observation, CE reporting and a congestion response. The [CoS profile](draft-stamp-cos-ecn.md#response-limits) depends on peer support and OS metadata. Diagnostics can flag bleaching or missing feedback. There is no automatic negotiation or fallback based on those observations. |
 | [§§3.1.9–3.1.10](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.9) and [§3.6](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.6) on restricted deployments | Relying on reserved capacity requires explicit provisioning and containment. A run limit ends a test at a preset point. It cannot detect sustained congestion and stop a test in response. See [operator precautions](../usage.md#planning-type-12-traffic). |
+
+`src/sender/run/destination.rs::packet_gap` computes an operator-set
+minimum wait per exchange. It budgets requested packets, so it cannot
+bound byte rates or unexpected fallback replies.
+`tests/micro_session_sender_test.rs::destination_budget_spans_members_even_without_type12_replies`
+checks shared pacing for ordinary and zero-copy probes.
+`src/sender/run/admission_tests.rs::destination_budget_tracks_the_signed_request_through_growth_and_reset`
+and `src/sender/run/access_report_tests.rs::destination_budget_delays_retry_but_never_retry_exhaustion`
+check changing counts and retransmissions.
 
 The [controlled bottleneck test](../testing-netns.md#classic-ecn-bottleneck)
 compares TCP alone and with two concurrent STAMP sessions requesting

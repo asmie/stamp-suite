@@ -312,8 +312,12 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     **25h implemented.** [Grouped Type 12 requests](conformance/draft-asymmetrical-pkts.md#burst-timing)
     to the same IP share a completion deadline across scheduled probes
     and Access Report retries. This includes numeric and physical LAG
-    members. A combined traffic budget and rate selection using measured
-    loss and RTT remain open.
+    members.
+
+    **25i implemented.** The opt-in [destination packet budget](usage.md#destination-packet-budget)
+    counts probes, requested replies and retries across sessions to one
+    IP in a sender group. Rate selection using measured loss and RTT
+    remains open.
 
 26. **Implement and qualify L4S separately.** Specify scalable response,
     feedback accuracy and fallback conditions before enabling ECT(1) operation

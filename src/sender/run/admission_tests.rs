@@ -878,3 +878,36 @@ async fn reply_ipv6_headers_distinguish_empty_from_truncated_ancillary_data() {
         assert_eq!(packet.ecn, (size == 256).then_some(0));
     }
 }
+
+#[tokio::test]
+async fn destination_budget_tracks_the_signed_request_through_growth_and_reset() {
+    let (mut run, peer) = open("127.0.0.1", true, 16, ClockFormat::NTP).await;
+    let output = crate::stats::StatsOutput::new(crate::stats::OutputFormat::Json).unwrap();
+    Arc::make_mut(&mut run.conf).destination_pps = 10;
+    for copies in [1u16, 2, 1] {
+        let before = Instant::now();
+        let request = next_probe(&mut run, &peer).await;
+        let mut control = authenticated_control(&request);
+        assert_eq!(control[6..8], copies.to_be_bytes());
+        let cost = Duration::from_millis(100 * (1 + u64::from(copies)));
+        let charged = run.budget_until.unwrap();
+        assert!((before + cost..=Instant::now() + cost).contains(&charged));
+        if copies == 1 {
+            assert!(run.pacing_deadline().unwrap() > charged);
+        }
+        // Acknowledge warm-up, then reject the two-copy request. Neither
+        // growth nor fallback changes the previous exchange's cost.
+        control[0] = if copies == 2 { 0x10 } else { 0 };
+        let mut fields = reply_fields(&request, true, 1);
+        fields.truncate(112 + 8);
+        fields.extend_from_slice(&control);
+        let response = signed_reply(fields, true);
+        run.recv_buf[..response.len()].copy_from_slice(&response);
+        let seq = u32::from_be_bytes(request[..4].try_into().unwrap());
+        let mut arrival = Arrival::new(ClockFormat::NTP, None, Some(2));
+        arrival.at = run.pending[&seq].send_time + Duration::from_millis(1);
+        run.on_reply_at(&output, response.len(), arrival);
+        assert_eq!(run.budget_until, Some(charged));
+        assert_eq!(run.pacing_deadline(), Some(charged));
+    }
+}

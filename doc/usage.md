@@ -85,6 +85,7 @@ unknown or misspelled keys. Common value types:
 | `remote_addr` | string or string array (IPv4 or IPv6) | `"192.0.2.10"`, `["192.0.2.10", "2001:db8::1"]` |
 | `local_addr`, `dest_node_addr`, `return_address` | string (IPv4 or IPv6) | `"192.0.2.10"`, `"2001:db8::1"` |
 | `send_delay` | integer (ms) or string with unit | `1000`, `"250us"`, `"1.5ms"` |
+| `destination_pps` | integer, 0 to 4294967295 | `100` |
 | `metrics_addr` | string (`addr:port`) | `"127.0.0.1:9090"` |
 | `auth_mode` | enum | `"A"` or `"O"` |
 | `clock_source` | enum | `"NTP"` or `"PTP"` (encoding only) |
@@ -129,6 +130,7 @@ control a run:
 | Option | Unit | Default | Meaning |
 |--------|------|---------|---------|
 | `-d`, `--send-delay` | interval; a plain number is milliseconds, or use `us`, `ms`, `s` | `1000` (1 s) | Gap between probes. Resolution 1 µs, maximum one hour. |
+| `--destination-pps` | packets/s per destination IP | `0` (disabled) | [Combined budget](#destination-packet-budget) for probes, retries and requested replies. |
 | `-c`, `--count` | probes | `1000` | Scheduled probes to send; timer-driven Access Report retries are additional. `0` sends until `--duration` ends or the sender is interrupted. |
 | `--duration` | seconds | none | Stop scheduled probes after this time, even if `--count` probes have not all been sent. Must be at least 1. |
 | `-L`, `--timeout` | seconds (0 to 255) | `5` | How long to wait for a reply before the probe counts as lost. |
@@ -235,15 +237,17 @@ On Windows, active senders request 1 ms timer resolution and ask Windows to
 honor it even when the process is hidden. When the last sender exits, also by
 cancellation, the previous process timer policy is restored.
 
-The first probe goes out immediately. `--count` and `--duration` decide whether
+The first probe to an idle destination can go out immediately.
+`--count` and `--duration` decide whether
 another probe may start. A send that has already started can finish after the
 duration ends. The duration also cuts short the wait after each probe. Once
 no further probe may start, the sender goes straight to the reply drain,
 which waits up to `--timeout` and ends as soon as every probe has its reply.
 
-Access Report retries can go out between scheduled probes. They do not move
-the measurement timeline, draw a new Poisson gap or use up the `--count`
-quota. If a scheduled probe is already due, it can carry the report itself.
+Access Report retries can go out between scheduled probes. A retry can
+delay the next probe through Type 12 pacing or the destination budget.
+It consumes no scheduled `--count` slot and draws no new Poisson gap.
+If a scheduled probe is already due, it can carry the report itself.
 The final reply drain and an unfinished Access Report exchange continue after
 the count or duration limit, and packet statistics include every successful
 send.
@@ -261,6 +265,30 @@ stamp-suite --remote-addr 192.0.2.10 --send-delay 250us --count 0 --duration 600
 `--report-interval SECONDS` prints an interim report at that interval
 (default 0, disabled). Interim reports are cumulative; reporting never resets
 the statistics.
+
+### Destination packet budget
+
+Set `--destination-pps N` to pace the combined number of probes and
+requested replies per second to each reflector IP. The default is zero
+(disabled). Micro-sessions and Linux bond members in one sender group
+share the budget. IPv4 and its IPv4-mapped IPv6 address share one budget.
+Separate processes and library calls pace independently.
+
+Each successful probe, including an Access Report retry, reserves
+`(1 + requested replies) / N` seconds before the next send to that IP.
+At 100 packets/s, an ordinary exchange reserves 20 ms. A Type 12 request
+for four copies reserves 50 ms. A zero-copy request or Return Path
+control code 0 reserves 10 ms. Failed sends cost nothing. An early reply
+or a missing copy leaves the reservation unchanged. The longest wait
+among this reservation, the normal schedule and any Type 12 completion
+estimate applies. A short Poisson draw can therefore take longer.
+
+The first exchange needs no accumulated credit. One burst can exceed
+the budget in a short measurement window. The sender controls when it
+requests the next exchange. It cannot enforce the reflector's actual
+packet rate, limit bytes or account for unexpected replies. Include
+fallback replies and burst capacity in the
+[deployment capacity check](#check-deployment-capacity).
 
 ### Several reflectors
 
@@ -386,7 +414,8 @@ learn its peer and requires sender 8 to receive reflector ID 18.
 
 Each sender ID must be unique and nonzero. Each member has its own schedule,
 count, pending limit, loss and duplicate tracking. Members share the
-[Type 12 completion wait](#burst-replies-type-12). Snapshots follow
+[Type 12 completion wait](#burst-replies-type-12) and any configured
+[destination budget](#destination-packet-budget). Snapshots follow
 the supplied order and use labels such as `192.0.2.1#7`. One reader timestamps
 replies before dispatch. A member with 64 queued replies drops further
 arrivals until it has capacity, so other members can keep receiving.
@@ -627,9 +656,10 @@ therefore make a short run last longer, by the retry budget plus the reply
 window after the final retry. The Access Report timer runs both while probes
 are being paced and during the final reply wait. A retry can precede a
 scheduled probe delayed by congestion backoff. It observes the same
-[Type 12 pacing](#burst-replies-type-12) as a scheduled probe. If the
-timer expires while another probe is waiting for its single reply, the
-retry becomes eligible as soon as the reply arrives or that wait ends.
+[Type 12 pacing](#burst-replies-type-12) and
+[destination budget](#destination-packet-budget) as a scheduled probe.
+A single reply can release the Type 12 wait. The retry still has to wait
+for any remaining packet budget delay.
 An acknowledgement during the wait cancels the retry. The final
 acknowledgement timeout stays unchanged when no retries remain.
 
@@ -1214,7 +1244,9 @@ for TX gap distributions and missing timestamp reports.
 
 #### Planning Type 12 traffic
 
-Budget probes and replies separately across all sessions to each host.
+Use the [destination packet budget](#destination-packet-budget) to pace
+requests. Also check capacity in each direction across all sessions to
+each host.
 For example, one probe every 100 ms requesting up to four 1,000-byte
 STAMP payloads at 10 ms intervals can produce 40,000 payload bytes/s
 on average once the burst reaches four copies. The nominal rate between

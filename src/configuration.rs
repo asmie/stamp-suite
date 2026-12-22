@@ -520,6 +520,17 @@ pub struct Configuration {
     /// with exponentially distributed gaps (RFC 2330 §11.1.1).
     #[clap(long, value_enum, default_value_t = SendSchedule::Periodic, help_heading = "Sender", hide_short_help = true)]
     pub send_schedule: SendSchedule,
+    /// Packets per second per destination IP across a sender group (0 disables).
+    ///
+    /// Each successful probe or retry costs one packet plus its requested replies.
+    /// The budget spaces requests and does not limit spacing within a reply burst.
+    #[clap(
+        long,
+        default_value_t = 0,
+        help_heading = "Sender",
+        hide_short_help = true
+    )]
+    pub destination_pps: u32,
     /// Number of scheduled probes to send; 0 runs until stopped.
     ///
     /// With 0, sends until `--duration` ends or the sender is interrupted.
@@ -1790,6 +1801,9 @@ impl Configuration {
             return Err(invalid("session_loss_threshold must be positive"));
         }
         if self.is_reflector {
+            if self.destination_pps != 0 {
+                return Err(invalid("--destination-pps applies only to senders"));
+            }
             if !self.local_reflector_port.is_empty() {
                 return Err(invalid("--local-reflector-port applies only to senders"));
             }
@@ -2679,6 +2693,7 @@ impl Configuration {
             reflector_utc_offset,
             send_delay,
             send_schedule,
+            destination_pps,
             count,
             duration,
             timeout,
@@ -2819,6 +2834,7 @@ impl Configuration {
         merge!(reflector_utc_offset);
         merge!(send_delay);
         merge!(send_schedule);
+        merge!(destination_pps);
         merge!(count);
         merge_opt!(duration);
         merge!(timeout);
@@ -3030,6 +3046,7 @@ pub struct FileConfiguration {
     pub reflector_utc_offset: Option<i32>,
     pub send_delay: Option<ProbeInterval>,
     pub send_schedule: Option<SendSchedule>,
+    pub destination_pps: Option<u32>,
     pub count: Option<u32>,
     pub duration: Option<u32>,
     pub timeout: Option<u8>,
@@ -3171,6 +3188,7 @@ pub const CONFIG_JSON_SCHEMA: &str = r##"{
       { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(us|µs|ms|s)?$" }
     ] },
     "send_schedule": { "enum": ["periodic", "poisson"] },
+    "destination_pps": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
     "count":       { "type": "integer", "minimum": 0, "maximum": 4294967295 },
     "duration":    { "type": "integer", "minimum": 1, "maximum": 4294967295 },
     "session_loss_threshold": { "type": "integer", "minimum": 1, "maximum": 65535 },

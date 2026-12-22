@@ -307,3 +307,40 @@ async fn type12_members_share_warmup_and_final_burst_deadlines() {
         assert_eq!(snapshot.measurements.unwrap().unique_replies, 3);
     }
 }
+
+#[tokio::test]
+async fn destination_budget_spans_members_even_without_type12_replies() {
+    let sink = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut conf = configuration(sink.local_addr().unwrap(), false);
+    conf.timeout = 0;
+    conf.send_delay = "0".parse().unwrap();
+    conf.destination_pps = 25;
+    let members = [MicroSessionIdTlv::new(7, 17), MicroSessionIdTlv::new(8, 18)];
+    let output = StatsOutput::new(conf.output_format).unwrap();
+    for replies in [1u16, 0] {
+        conf.reflected_control_count = replies;
+        let start = std::time::Instant::now();
+        let stats = tokio::time::timeout(
+            Duration::from_secs(2),
+            run_micro_sessions(
+                &conf,
+                &members,
+                &output,
+                SenderObservers::new(),
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        // Four sends share three gaps. The last gap before a member
+        // exits must still constrain the other member's final send.
+        let gap = Duration::from_millis(40 * (1 + u64::from(replies)));
+        assert!(
+            start.elapsed() >= 3 * gap,
+            "separate budgets for {replies} replies"
+        );
+        assert_eq!(stats.len(), 2);
+        assert!(stats.iter().all(|member| member.packets_sent == 2));
+    }
+}

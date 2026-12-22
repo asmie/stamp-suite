@@ -65,7 +65,7 @@ or the wire format.
 | `sender/ecn.rs` | ECN report for `--cos`: forward and reverse transitions, bleaching, remarking and CE counts from distinct reply copies. |
 | `sender/access_report.rs` | Access Report retransmission state (RFC 8972 §4.6). |
 | `sender/burst.rs` | Per-target Type 12 requests, feedback validation and copy-count limits. |
-| `sender/run/destination.rs` | Shared Type 12 completion deadlines for groups targeting one IP. |
+| `sender/run/destination.rs` | Destination packet budgets and shared Type 12 completion deadlines. |
 | `sender/congestion.rs`, `rate_control.rs` | Response to CE-marked replies (AIMD, draft-ietf-bpm-stamp-cos-ecn-00 §3.4). |
 | `sender/session_state.rs` | Session state notifications (draft-ietf-ippm-stamp-ext-hdr-26 §9.2). |
 | `sender/observer.rs` | `SenderObserver`: live sender events for metrics, SNMP and library callers. |
@@ -860,8 +860,16 @@ A retry can extend the wait and a scheduled probe can postpone a retry.
 Neither changes the final drain deadline. Feedback resets and history
 eviction leave the deadline intact.
 
-At startup the sender groups repeated Type 12 destinations by IP,
-treating IPv4 and its IPv4-mapped IPv6 address as one destination.
+The optional [packet budget](usage.md#destination-packet-budget) sets a
+second deadline after a successful send. The sender uses the transmitted
+copy count and rounds the total exchange time up to a whole nanosecond.
+The later of the two deadlines controls probes and retries. Neither
+feedback nor a change in the next request can refund the last charge.
+A single sender keeps these deadlines locally.
+
+At startup the sender groups repeated destinations by IP when the
+packet budget or Type 12 completion wait applies. It treats IPv4 and
+its IPv4-mapped IPv6 address as one destination.
 Each such group uses a FIFO Tokio mutex. Only the next sender watches
 the previous sender's deadline, so a change wakes at most one waiter.
 Each member reuses one watch channel. A successful send publishes the
@@ -869,7 +877,7 @@ new deadline before releasing the mutex. A failed send leaves the
 previous deadline intact. If a member exits early, its last published
 deadline still applies. While queued, members process replies and
 cancellation and recheck duration, congestion and retry eligibility.
-Other destinations and probes without a reply request skip this queue.
+Different destination IPs can proceed independently.
 
 Type 12 reflection is disabled by default.
 With `--reflected-control-max-count 0` the reflector treats the TLV as

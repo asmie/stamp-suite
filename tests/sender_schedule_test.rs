@@ -128,3 +128,28 @@ async fn sender_binds_to_the_requested_interface() {
         "{err}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn destination_budget_bounds_a_single_poisson_sender() {
+    let sink = silent_sink();
+    let conf = sender_conf(
+        &sink,
+        &[
+            "--count",
+            "4",
+            "--send-delay",
+            "1us",
+            "--send-schedule",
+            "poisson",
+            "--destination-pps",
+            "40",
+        ],
+    );
+    // Even unanswered ordinary probes reserve one reply. The final
+    // request has no successor and needs no additional wait.
+    let (sent, elapsed) = tokio::time::timeout(Duration::from_secs(15), sent_in(&conf))
+        .await
+        .unwrap();
+    assert_eq!(sent, 4);
+    assert!(elapsed >= Duration::from_millis(150), "took {elapsed:?}");
+}

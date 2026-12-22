@@ -113,7 +113,7 @@ async fn backed_off_zero_base_bursts_keep_the_floor_on_wire() {
                         let attach_report = step % 2 == 1;
                         let before = Instant::now();
                         sender.send_probe(attach_report).await.unwrap();
-                        let end = sender.burst_deadline();
+                        let end = sender.pacing_deadline();
                         if expected_ns == 0 {
                             assert!(end.is_none());
                         } else {

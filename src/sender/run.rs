@@ -250,6 +250,8 @@ pub(super) struct SenderRun {
     /// acknowledgement must not discard that probe's later burst copies.
     access_report_reply_deadline: Option<Instant>,
     single_reply: Option<SingleReplyWait>,
+    /// Earliest next send allowed by the last successful exchange.
+    budget_until: Option<Instant>,
     destination: Option<destination::Destination>,
     /// TLVs sent with every probe; per-probe TLVs are added at build time.
     extra_tlvs: Vec<RawTlv>,
@@ -515,6 +517,7 @@ impl SenderRun {
             access_report_state,
             access_report_reply_deadline: None,
             single_reply: None,
+            budget_until: None,
             destination: None,
             extra_tlvs,
             probe_template,
@@ -775,7 +778,7 @@ impl SenderRun {
             {
                 // A retry can start a burst mid-wait, and a late first
                 // copy can extend its expected completion.
-                if let Some(end) = self.burst_deadline() {
+                if let Some(end) = self.pacing_deadline() {
                     timeline.hold_until(end.into());
                 }
                 let updated = timeline.back_off(gap, interval, self.send_interval());
@@ -985,7 +988,7 @@ impl SenderRun {
         let before = self.packets_sent;
         let result = self.try_send_probe(attach_access_report).await;
         if let Some(mut destination) = self.destination.take() {
-            destination.finish(self.packets_sent != before, self.burst_deadline());
+            destination.finish(self.packets_sent != before, self.pacing_deadline());
             self.destination = Some(destination);
         }
         result
@@ -1251,6 +1254,25 @@ impl SenderRun {
         report_deadline: Option<Instant>,
     ) {
         self.packets_sent += 1;
+        // The ordinal follows the 32-bit Direct Measurement counter.
+        let ordinal = self.packets_sent as u32;
+        let requested = self
+            .measurements
+            .burst
+            .as_mut()
+            .map_or(self.conf.reflected_control_count, |b| {
+                b.sent(ordinal, send_time, Instant::now)
+            });
+        if let Some(pps) = std::num::NonZeroU32::new(self.conf.destination_pps) {
+            // Use the count sent on the wire, before any later feedback
+            // changes the next request. Intentional silence costs one probe.
+            let replies = if self.conf.return_path_cc == Some(0) {
+                0
+            } else {
+                requested
+            };
+            self.budget_until = Some(Instant::now() + destination::packet_gap(pps, replies));
+        }
         self.observers.probe_sent();
         // An explicit Type 12 count of zero has no expected reply or loss timer.
         if self.conf.reflected_control_count == 0 {
@@ -1274,13 +1296,6 @@ impl SenderRun {
                 None
             }
         });
-        // The ordinal follows the 32-bit Direct Measurement counter.
-        let ordinal = self.packets_sent as u32;
-        let requested = self
-            .measurements
-            .burst
-            .as_mut()
-            .map_or(1, |b| b.sent(ordinal, send_time, Instant::now));
         if self.measurements.burst.is_some() || self.conf.reflected_control_no_ext_hdr {
             self.single_reply = (requested == 1).then(|| {
                 // With timed loss disabled, use the sparse no-feedback gap
@@ -1445,24 +1460,28 @@ impl SenderRun {
                 wait.until = received;
             }
         }
-        if self.packets_received != previous_received {
+        if self.packets_received != previous_received
+            && (self.single_reply.is_some() || self.measurements.burst.is_some())
+        {
             if let Some(destination) = &self.destination {
-                destination.update(self.burst_deadline());
+                destination.update(self.pacing_deadline());
             }
         }
     }
 
-    fn burst_deadline(&self) -> Option<Instant> {
+    /// Early replies can release a Type 12 hold, never the packet charge.
+    fn pacing_deadline(&self) -> Option<Instant> {
         self.single_reply
             .as_ref()
             .map(|wait| wait.until)
             .or_else(|| self.measurements.burst.as_ref()?.deadline())
+            .max(self.budget_until)
     }
 
     fn report_deadline(&self) -> Option<Instant> {
         self.access_report_state
             .as_ref()?
-            .paced_deadline(self.burst_deadline())
+            .paced_deadline(self.pacing_deadline())
     }
 
     /// Only actual reply deadlines signal loss. Local eviction, sequence

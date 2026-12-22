@@ -760,6 +760,39 @@ fn test_timeout_values() {
 }
 
 #[test]
+fn destination_pps_defaults_and_overrides_apply_to_every_sender_target() {
+    assert_eq!(Configuration::parse_from(["test"]).destination_pps, 0);
+    for value in ["-1", "4294967296"] {
+        assert!(Configuration::try_parse_from(["test", "--destination-pps", value]).is_err());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("budget.toml");
+    std::fs::write(
+        &file,
+        r#"
+        destination_pps = 75
+        remote_addr = ["127.0.0.1", "127.0.0.2"]
+    "#,
+    )
+    .unwrap();
+    let file = file.to_str().unwrap();
+    let conf = load_from_args(&["test", "--config", file]).unwrap();
+    assert_eq!(conf.per_target().len(), 2);
+    assert!(conf
+        .per_target()
+        .iter()
+        .all(|target| target.destination_pps == 75));
+    for value in ["0", "4294967295"] {
+        let conf = load_from_args(&["test", "--config", file, "--destination-pps", value]).unwrap();
+        assert_eq!(conf.destination_pps.to_string(), value);
+    }
+    let err = load_from_args(&["test", "--is-reflector", "--destination-pps", "1"]).unwrap_err();
+    assert!(err.to_string().contains("--destination-pps"));
+    let schema: serde_json::Value = serde_json::from_str(CONFIG_JSON_SCHEMA).unwrap();
+    assert_eq!(schema["properties"]["destination_pps"]["maximum"], u32::MAX);
+}
+
+#[test]
 fn pending_probe_limit_defaults_cli_toml_precedence_and_per_target_copy() {
     assert_eq!(Configuration::parse_from(["test"]).max_pending_probes, 0);
     for bad in ["-1", "4294967296"] {

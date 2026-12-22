@@ -5,6 +5,12 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Senders can set [`--destination-pps`](doc/usage.md#destination-packet-budget)
+  to pace probes and Access Report retries according to the total number
+  of packets requested per destination IP, including reflected copies.
+
 ## [1.2.0] - In preparation
 
 ### Breaking changes

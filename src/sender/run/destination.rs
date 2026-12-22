@@ -1,8 +1,21 @@
-//! Share Type 12 completion estimates across one group of sender tasks.
+//! Per-IP packet budgets and Type 12 completion waits within a sender group.
 
 use super::SenderRun;
-use std::{collections::HashMap, sync::Arc, time::Instant};
+use std::{
+    collections::HashMap,
+    num::NonZeroU32,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::{watch, Mutex, OwnedMutexGuard};
+
+/// Charge one outbound datagram and all requested copies. Rounding the
+/// whole exchange up once avoids undercharging fractional nanoseconds.
+/// At most 65,536 packets fit comfortably in a u64 after scaling.
+pub(super) fn packet_gap(pps: NonZeroU32, replies: u16) -> Duration {
+    let packets = 1 + u64::from(replies);
+    Duration::from_nanos((packets * 1_000_000_000).div_ceil(u64::from(pps.get())))
+}
 
 type Completion = watch::Receiver<Option<Instant>>;
 type Queue = Arc<Mutex<Option<Completion>>>;
@@ -28,9 +41,9 @@ impl Destination {
     pub(super) fn group(runs: &mut [SenderRun]) {
         let mut first = HashMap::new();
         for run in runs {
-            if run.conf.reflected_control_count == 0
-                || (run.measurements.burst.is_none() && !run.conf.reflected_control_no_ext_hdr)
-            {
+            let waits_for_copies = run.conf.reflected_control_count != 0
+                && (run.measurements.burst.is_some() || run.conf.reflected_control_no_ext_hdr);
+            if run.conf.destination_pps == 0 && !waits_for_copies {
                 continue;
             }
             // All members of a group use the same configured scope.
@@ -103,4 +116,14 @@ impl Destination {
             true
         });
     }
+}
+
+#[test]
+fn destination_budget_rounds_up_once_and_handles_both_extremes() {
+    let gap = |pps, replies| packet_gap(NonZeroU32::new(pps).unwrap(), replies);
+    assert_eq!(gap(3, 0), Duration::from_nanos(333_333_334));
+    assert_eq!(gap(3, 1), Duration::from_nanos(666_666_667));
+    assert_eq!(gap(3, 2), Duration::from_secs(1));
+    assert_eq!(gap(1, u16::MAX), Duration::from_secs(65_536));
+    assert_eq!(gap(u32::MAX, 0), Duration::from_nanos(1));
 }
