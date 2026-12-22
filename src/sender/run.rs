@@ -1543,6 +1543,13 @@ impl SenderRun {
         measurements.pending_probes = self.pending.len();
         measurements.pending_high_watermark = self.pending.high_watermark();
         measurements.pending_evictions = self.pending_evictions;
+        if let Some(feedback) = measurements
+            .ecn
+            .as_mut()
+            .and_then(|e| e.ect1_feedback.as_mut())
+        {
+            feedback.snapshot_missing(self.packets_sent);
+        }
         self.rtt_collector
             .snapshot(self.packets_sent, self.packets_lost)
             .with_measurements(measurements)

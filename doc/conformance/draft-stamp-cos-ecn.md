@@ -412,3 +412,46 @@ describes TCP congestion-window response, which this interval controller
 cannot simply claim to implement. The new consistency row remains Partial
 pending a scalable controller design and L4S coexistence tests. The unsupported reverse
 metadata platforms likewise remain Partial for reverse response requirements.
+
+### L4S qualification
+
+[RFC 9331 §4.2](https://www.rfc-editor.org/rfc/rfc9331.html#section-4.2)
+requires feedback on the extent of forward marking. A Type 12 burst can
+repeat the same EC2 many times. A CE mark in the reply IP header describes
+the opposite direction. Neither the per-copy histogram nor the combined
+`ce_replies` count gives the forward fraction for a burst session.
+
+`src/sender/ecn.rs::Ect1FeedbackSummary` records
+[one outcome per sent probe](../measurements.md#ect1-feedback-per-probe).
+`tests/sender_measurement_test.rs::classic_ecn_counts_signed_burst_marks_but_backs_off_once`
+checks duplicate and distinct signed copies.
+`src/sender/run/admission_tests.rs::ect1_feedback_requires_a_pending_probe_before_its_deadline`
+checks the receive and expiry race. The [Linux rewrite test](../testing-netns.md#directional-ecn-rewrites)
+compares the four EC2 outcomes with captures. These are cumulative
+observations. They cannot reconstruct individual feedback windows,
+prove support at a bottleneck or drive a scalable response on their own.
+
+The next experiment will replay fixed-size probes with known send and
+arrival times, one expected reply per probe and a finite deadline.
+The following are proposed test criteria for that experiment.
+
+* Group probes by send time over one reference RTT. Close each group
+  after its last first reply or deadline. Accept a marking fraction
+  only if every probe has an unchanged ECT(1) or CE observation. Compare
+  `ce_marked / (unchanged + ce_marked)` with the injected fraction.
+  Empty groups provide no recovery signal.
+* Test a proportional response using the [RFC 8257 §3.3 estimator](https://www.rfc-editor.org/rfc/rfc8257.html#section-3.3)
+  on complete groups. For equal-size probes the byte and packet
+  fractions coincide. Compare sparse and sustained marking at multiple
+  rates. Check recovery time as rate increases at fixed RTT, then vary
+  RTT and check coexistence with Classic traffic.
+* Treat loss as a congestion signal. Missing or unusable feedback,
+  bleaching, ECT swaps and evidence of a shared Classic queue must
+  prevent scalable growth. Test replacement by Classic control with
+  ECT(0), including the ability to select it administratively. Keep
+  reverse bursts and variable sizes outside this initial experiment.
+
+[RFC 9331 §4.3](https://www.rfc-editor.org/rfc/rfc9331.html#section-4.3)
+also calls for Classic compatibility, loss response and detection of
+problematic queues in uncontrolled environments. These checks and live
+fallback remain open. The current ECT(1) sender retains per-reply AIMD.

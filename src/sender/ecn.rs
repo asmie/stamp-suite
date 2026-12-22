@@ -32,6 +32,57 @@ pub struct EcnSummary {
     pub forward: EcnDirectionSummary,
     /// Validated, applied EC1 compared with this reply's own IP ECN.
     pub reverse: EcnDirectionSummary,
+    /// Forward feedback per sent probe, independent of reflected copy count.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ect1_feedback: Option<Ect1FeedbackSummary>,
+}
+
+/// Forward ECT(1) observations from the first admitted reply only.
+/// The six outcome counters partition packets_sent at each snapshot.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct Ect1FeedbackSummary {
+    /// A zero timeout leaves the observation window unbounded.
+    pub timeout_secs: u8,
+    pub unchanged: u64,
+    pub ce_marked: u64,
+    pub bleaching: u64,
+    /// ECT(1) changed to ECT(0).
+    pub remarked: u64,
+    /// First reply lacked a confirmed local ECT(1) baseline or usable EC2.
+    pub unavailable: u64,
+    /// No qualifying first reply yet, including probes sent without a reply request.
+    pub missing: u64,
+}
+
+impl Ect1FeedbackSummary {
+    pub(super) fn record(
+        &mut self,
+        rtt: std::time::Duration,
+        local: Option<u8>,
+        cos: Option<CosObservation>,
+    ) {
+        // A receive can win the timer race. Check the original arrival
+        // even when the expired probe is still in the pending table.
+        if self.timeout_secs != 0 && rtt.as_secs() >= u64::from(self.timeout_secs) {
+            return;
+        }
+        let count = match (local, cos.map(|c| c.value.ecn2)) {
+            (Some(1), Some(1)) => &mut self.unchanged,
+            (Some(1), Some(3)) => &mut self.ce_marked,
+            (Some(1), Some(0)) => &mut self.bleaching,
+            (Some(1), Some(2)) => &mut self.remarked,
+            _ => &mut self.unavailable,
+        };
+        *count += 1;
+    }
+
+    pub(super) fn snapshot_missing(&mut self, sent: u64) {
+        // Derive coverage from successful sends, including retries, without
+        // tracking extra per-probe state or scanning retained history.
+        let answered =
+            self.unchanged + self.ce_marked + self.bleaching + self.remarked + self.unavailable;
+        self.missing = sent - answered;
+    }
 }
 
 /// Mutually exclusive diagnostic outcomes for one direction. Comparisons
@@ -142,6 +193,7 @@ impl EcnSummary {
             reverse_unknown: 0,
             forward: EcnDirectionSummary::default(),
             reverse: EcnDirectionSummary::default(),
+            ect1_feedback: None,
         }
     }
 

@@ -506,13 +506,15 @@ belong to the fresh namespace. Builds with `--all-features` default to nix and u
 the same command. Builds with only pnet do not contain this fixture. The runner
 requires exactly one ignored test.
 
-The 72-case matrix covers 12 scenarios in both IP families and three key modes
+The 90-case matrix covers 15 scenarios in both IP families and three key modes
 (open, keyed open and authenticated). Each case sends three probes. A separate AF_PACKET socket captures both directions.
 The test validates the IP and CoS fields and the base and TLV signatures, and
 compares the sender's actual JSON output with the rewrites seen in the capture.
 When a reflector refuses with an RPE=2 policy, the result must stay unknown even
 if the reply is later marked CE. AIMD feedback stays enabled, and its CE
-observations are checked too.
+observations are checked too. The [ECT(1) per-probe counts](measurements.md#ect1-feedback-per-probe)
+cover forward CE, bleaching, a change to ECT(0) and unchanged ECT(1)
+with CE only on the reverse path. Each probe requests one reply here.
 
 When `STAMP_ECN_CAPTURE_DIR` is set, each case writes a raw-IP `.pcap` and a
 `.json` with the sender report and the nftables counters. CI keeps both

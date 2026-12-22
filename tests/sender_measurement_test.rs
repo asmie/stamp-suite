@@ -2044,9 +2044,18 @@ fn classic_ecn_counts_signed_burst_marks_but_backs_off_once() {
             let c = &stats["congestion"];
             assert_eq!(c["ce_replies"], 2);
             if ecn == "2" {
+                assert!(m["ecn"].get("ect1_feedback").is_none());
                 assert_eq!(c["backoffs_applied"], 1);
                 assert_eq!(c["current_interval_ms"], 300.0);
             } else {
+                // Both warm-up probes lacked CoS. Only the first marked
+                // copy of probe three supplies forward feedback.
+                let f = &m["ecn"]["ect1_feedback"];
+                let confirmed = u64::from(m["ecn"]["configured_egress_ecn"] == 1);
+                assert_eq!(f["ce_marked"], confirmed);
+                assert_eq!(f["unavailable"], 3 - confirmed);
+                assert_eq!(f["missing"], 0);
+                assert_eq!(f["remarked"], 0);
                 assert_eq!(c["backoffs_applied"], 2);
                 assert_eq!(c["current_interval_ms"], 580.0);
             }

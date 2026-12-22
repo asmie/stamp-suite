@@ -14,6 +14,29 @@ fn decode(bytes: &[u8], key: Option<&HmacKey>) -> Option<CosObservation> {
 }
 
 #[test]
+fn ect1_feedback_separates_path_changes_from_missing_evidence() {
+    use std::time::Duration;
+
+    let mut feedback = Ect1FeedbackSummary::default(); // no expiry
+    let rtt = Duration::from_secs(300);
+    for ec2 in 0..4 {
+        // C and RPE affect reverse evidence only.
+        let cos = decode(&[0x10, 4, 0, 4, 0, ec2 << 2, 0x60, 0], None);
+        feedback.record(rtt, Some(1), cos);
+        feedback.record(rtt, None, cos);
+        feedback.record(rtt, Some(2), cos);
+    }
+    feedback.record(rtt, Some(1), None);
+    feedback.snapshot_missing(15);
+    assert_eq!(feedback.unchanged, 1);
+    assert_eq!(feedback.ce_marked, 1);
+    assert_eq!(feedback.bleaching, 1);
+    assert_eq!(feedback.remarked, 1);
+    assert_eq!(feedback.unavailable, 9);
+    assert_eq!(feedback.missing, 2);
+}
+
+#[test]
 fn ecn_retains_wire_fields_and_limits_reverse_comparison() {
     // Independent wire bytes: all EC1/EC2/RPE/RPD/C combinations, all
     // requested and received codepoints, and missing/invalid IP metadata.

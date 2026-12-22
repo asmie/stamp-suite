@@ -646,3 +646,32 @@ kernel rewrites in each direction, packet captures and policy-refusal
 controls. It runs on loopback, so it cannot show where a change happened on an
 external path. Its captures and matching reports are useful for checking how
 you read the counters before you analyze a deployment.
+
+### ECT(1) feedback per probe
+
+With `--cos --ecn 1`, read `measurements.ecn.ect1_feedback` in JSON or
+the CSV `measurements` cell. Text reports print the same counts. For
+example, a single probe can elicit three distinct replies reporting CE
+in EC2. The per-copy `forward.ce_marked` can reach three while the
+per-probe `ect1_feedback.ce_marked` increases by one.
+
+Only the first admitted reply to a pending probe contributes. With a
+nonzero `timeout_secs` it must arrive strictly before the deadline.
+Zero disables that time bound, so the counts cannot establish timely
+feedback. Later copies cannot fill a gap or change the first observation.
+
+| Counter | What the sender observed |
+|---|---|
+| `unchanged` | Confirmed local ECT(1) and EC2 reported ECT(1) |
+| `ce_marked` | Confirmed local ECT(1) and EC2 reported CE |
+| `bleaching` | Confirmed local ECT(1) and EC2 reported Not-ECT |
+| `remarked` | Confirmed local ECT(1) and EC2 reported ECT(0) |
+| `unavailable` | A first reply qualified, but local ECT(1) confirmation or usable CoS was absent |
+| `missing` | No qualifying first reply at the time of the report |
+
+These six counts sum to `packets_sent`, including Access Report retries.
+`missing` includes outstanding probes, timeouts, local retirements and
+intentional silence. It can decrease between reports as replies arrive.
+Do not treat it as network loss or assume the missing probes were unmarked.
+Reverse IP CE belongs to the [directional diagnostics](#directional-ecn-diagnostics).
+These totals do not select a congestion controller or establish L4S support.

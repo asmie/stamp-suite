@@ -10,6 +10,10 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 - Senders can set [`--destination-pps`](doc/usage.md#destination-packet-budget)
   to pace probes and Access Report retries according to the total number
   of packets requested per destination IP, including reflected copies.
+- Senders using `--cos --ecn 1` report [forward feedback per probe](doc/measurements.md#ect1-feedback-per-probe).
+  Existing per-copy counters and pacing are unchanged. Rust callers
+  constructing `EcnSummary` literals must supply the new `ect1_feedback`
+  field. Use `None` when these observations are unavailable.
 
 ### Changed
 

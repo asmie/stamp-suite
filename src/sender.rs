@@ -739,12 +739,17 @@ fn process_response_at(
                 reply_ecn == Some(3),
             );
         }
-        measurements.record_ecn(telemetry.as_ref().and_then(|t| t.cos), reply_ecn);
+        let rtt = recv_time.checked_duration_since(send_time);
+        measurements.record_ecn(
+            telemetry.as_ref().and_then(|t| t.cos),
+            reply_ecn,
+            pending.and(rtt),
+        );
         measurements.record_ipv6_reply(reply_tlvs.as_ref(), telemetry.as_ref(), headers);
         let t4_ns = timestamp_to_unix_nanos(sender_recv_ts, clock_source, reference);
         measurements.observe(ReplyObservation {
             key,
-            rtt_ns: recv_time.duration_since(send_time).as_nanos() as u64,
+            rtt_ns: rtt.unwrap_or_default().as_nanos() as u64,
             t4_ns,
             format: remote_error.clock_format(),
             reference,

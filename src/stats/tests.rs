@@ -1034,6 +1034,42 @@ async fn shared_output_preserves_final_order_and_one_csv_header() {
 }
 
 #[test]
+fn ect1_feedback_uses_existing_report_containers() {
+    let mut ecn = EcnSummary::new(1, Some(1));
+    ecn.ect1_feedback = Some(Ect1FeedbackSummary {
+        timeout_secs: 5,
+        unchanged: 4,
+        ce_marked: 2,
+        bleaching: 1,
+        remarked: 3,
+        unavailable: 6,
+        missing: 7,
+    });
+    let snap = RttCollector::new()
+        .snapshot(23, 0)
+        .with_measurements(MeasurementSummary {
+            ecn: Some(ecn),
+            ..MeasurementSummary::default()
+        });
+    let report = |format| {
+        let mut bytes = Vec::new();
+        snap.write_report(&mut bytes, format, false, true).unwrap();
+        String::from_utf8(bytes).unwrap()
+    };
+    assert!(report(OutputFormat::Text).contains(
+        "ECT(1) forward feedback per probe (timeout 5 s): 4 unchanged, 2 CE, 1 bleached, 3 ECT(0), 6 unavailable, 7 missing"
+    ));
+    let json: serde_json::Value = serde_json::from_str(&report(OutputFormat::Json)).unwrap();
+    let csv = report(OutputFormat::Csv);
+    let cells = csv_report(&csv);
+    let measurements: serde_json::Value = serde_json::from_str(&cells["measurements"]).unwrap();
+    let f = &measurements["ecn"]["ect1_feedback"];
+    assert_eq!(f, &json["measurements"]["ecn"]["ect1_feedback"]);
+    assert_eq!(f["ce_marked"], 2);
+    assert_eq!(f["missing"], 7);
+}
+
+#[test]
 fn ecn_observations_use_existing_report_containers() {
     let mut ecn = EcnSummary::new(2, None);
     ecn.requested_dscp = 46;

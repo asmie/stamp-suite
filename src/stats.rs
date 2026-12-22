@@ -3,7 +3,9 @@
 //! Sender RTT percentiles, jitter and standard deviation, reflector shutdown
 //! summaries, and text, JSON and CSV reports.
 
-pub use crate::sender::ecn::{EcnDirectionSummary, EcnSummary, EcnUnknownSummary};
+pub use crate::sender::ecn::{
+    EcnDirectionSummary, EcnSummary, EcnUnknownSummary, Ect1FeedbackSummary,
+};
 pub use crate::sender::ext_control::Ipv6ExtControlSummary;
 pub use crate::sender::measurements::{
     CounterPoint, DelaySummary, DirectSummary, FollowUpSummary, MeasurementSummary,
@@ -726,6 +728,10 @@ impl StatsSnapshot {
                     e.received_ec2, e.echoed_ec1, e.reply_ip_ecn, e.unavailable_reply_ip_ecn)?;
                 writeln!(out, "{prefix}ECN reflector reports: RPE [legacy/unknown, marking unavailable, Not-ECT fallback, applied] {:?}, RPD [00, 01, 10, 11] {:?}, C {}; reverse comparable {}, unknown {}",
                     e.rpe, e.rpd, e.conformant_reflected, e.reverse_comparable, e.reverse_unknown)?;
+                if let Some(f) = &e.ect1_feedback {
+                    writeln!(out, "{prefix}ECT(1) forward feedback per probe (timeout {} s): {} unchanged, {} CE, {} bleached, {} ECT(0), {} unavailable, {} missing",
+                        f.timeout_secs, f.unchanged, f.ce_marked, f.bleaching, f.remarked, f.unavailable, f.missing)?;
+                }
                 for (direction, d) in [("forward", &e.forward), ("reverse", &e.reverse)] {
                     writeln!(out, "{prefix}ECN {direction}: {} comparable, {} unknown; {} unchanged, {} bleaching, {} ECT-to-CE, {} other remarking; {} observed CE (endpoint comparisons)",
                         d.comparable, d.unknown, d.unchanged, d.bleaching, d.ce_marked, d.remarked, d.ce_observed)?;

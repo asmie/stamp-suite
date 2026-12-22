@@ -480,6 +480,16 @@ fn trial(ip: &str, mode: Mode, case: Case) {
     }
     check_direction(&ecn["forward"], case.requested, forward, false);
     check_direction(&ecn["reverse"], case.requested, reverse, case.denied);
+    if case.requested == 1 {
+        let feedback = &ecn["ect1_feedback"];
+        for field in ["unchanged", "ce_marked", "bleaching", "remarked"] {
+            assert_eq!(feedback[field], ecn["forward"][field], "{field}");
+        }
+        assert_eq!(feedback["unavailable"], 0);
+        assert_eq!(feedback["missing"], 0);
+    } else {
+        assert!(ecn.get("ect1_feedback").is_none());
+    }
     if matches!(case.requested, 1 | 2) {
         assert_eq!(
             report["congestion"]["ce_replies"],
@@ -524,6 +534,9 @@ fn kernel_rewrites_match_captured_packets_and_directional_reports() {
                 ("reverse-bleached", 2, None, Some(0), false),
                 ("forward-ce", 2, Some(3), None, false),
                 ("reverse-ce", 1, None, Some(3), false),
+                ("ect1-forward-ce", 1, Some(3), None, false),
+                ("ect1-forward-bleached", 1, Some(0), None, false),
+                ("ect1-to-ect0", 1, Some(2), None, false),
                 ("ect-swap", 2, Some(1), Some(1), false),
                 ("already-ce", 3, None, None, false),
                 ("not-ect-to-ce", 0, Some(3), Some(3), false),

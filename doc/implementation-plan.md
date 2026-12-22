@@ -332,6 +332,16 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     [RFC 9330](https://www.rfc-editor.org/rfc/rfc9330.html) as applicable.
     Keep unsupported modes explicit if the available feedback is insufficient.
 
+    **26a implemented.** [ECT(1) feedback per probe](measurements.md#ect1-feedback-per-probe)
+    separates first-reply EC2 from repeated copies, reverse CE and gaps.
+    The [L4S qualification criteria](conformance/draft-stamp-cos-ecn.md#l4s-qualification)
+    define the next experiment. Scalable pacing remains disabled.
+
+    **26b planned.** Replay per-probe feedback in deterministic observation
+    windows. Compare sparse and sustained marking at the same RTT and
+    exercise loss, incomplete feedback and Classic fallback before
+    considering a live controller.
+
 ## F. Residual BER and packet-size distributions
 
 27. **Validate zero-checksum ingress.** For the [BER -02 profile](https://datatracker.ietf.org/doc/draft-ietf-bpm-stamp-ber/02/),

@@ -756,6 +756,10 @@ interval cap still blocks recovery from older probes.
 
 With **ECT(1)** (`--ecn 1`), each distinct marked reply triggers backoff
 and each usable clean reply allows recovery. This provides no L4S guarantee.
+Use [ECT(1) feedback per probe](measurements.md#ect1-feedback-per-probe)
+to check how many probes returned usable forward feedback. A burst can
+repeat the same EC2 observation on several replies.
+
 Both modes require exactly one usable non-CE CoS report and no observed
 reverse CE for recovery. With a key configured, recovery requires a verified
 TLV HMAC. Missing or ambiguous reports can still give valid RTT samples.

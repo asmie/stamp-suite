@@ -318,6 +318,10 @@ impl Measurements {
             cos_profile: conf.cos_profile,
             requested_dscp: conf.dscp,
             configured_egress_dscp,
+            ect1_feedback: (conf.ecn == 1).then(|| super::ecn::Ect1FeedbackSummary {
+                timeout_secs: conf.timeout,
+                ..Default::default()
+            }),
             ..super::ecn::EcnSummary::new(conf.ecn, configured_egress_ecn)
         });
     }
@@ -335,8 +339,12 @@ impl Measurements {
         &mut self,
         cos: Option<super::telemetry::CosObservation>,
         reply_ecn: Option<u8>,
+        first_rtt: Option<std::time::Duration>,
     ) {
         if let Some(ecn) = self.summary.ecn.as_mut() {
+            if let (Some(feedback), Some(rtt)) = (&mut ecn.ect1_feedback, first_rtt) {
+                feedback.record(rtt, ecn.configured_egress_ecn, cos);
+            }
             ecn.record(cos, reply_ecn);
         }
     }

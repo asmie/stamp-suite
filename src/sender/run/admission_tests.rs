@@ -213,6 +213,64 @@ async fn reused_sequence_rejects_old_signed_echo_before_measurement_or_control_s
 }
 
 #[tokio::test]
+async fn ect1_feedback_requires_a_pending_probe_before_its_deadline() {
+    let output = crate::stats::StatsOutput::new(crate::stats::OutputFormat::Json).unwrap();
+    let (mut sender, peer) = open_profile("127.0.0.1", true, 2, ClockFormat::NTP, 1, false).await;
+    Arc::make_mut(&mut sender.conf).micro_session_id = None;
+    let feedback = |sender: &mut SenderRun| {
+        sender
+            .snapshot()
+            .measurements
+            .unwrap()
+            .ecn
+            .unwrap()
+            .ect1_feedback
+            .unwrap()
+    };
+    for (offset, sweep, before, after) in [(1, false, 1, 0), (0, false, 1, 1), (0, true, 2, 2)] {
+        let request = next_probe(&mut sender, &peer).await;
+        let seq = u32::from_be_bytes(request[..4].try_into().unwrap());
+        let deadline = sender.pending[&seq].send_time + sender.timeout;
+        let reply = reflected(&request, true, 1);
+        sender.recv_buf[..reply.len()].copy_from_slice(&reply);
+        let mut arrival = Arrival::new(ClockFormat::NTP, None, None);
+        arrival.at = deadline - Duration::from_nanos(offset);
+        assert_eq!(feedback(&mut sender).missing, before);
+        if sweep {
+            sender.expire_at(deadline); // retained late reply after the sweep
+        }
+        sender.on_reply_at(&output, reply.len(), arrival);
+        assert_eq!(feedback(&mut sender).missing, after);
+    }
+    let ecn = sender.snapshot().measurements.unwrap().ecn.unwrap();
+    assert_eq!(ecn.received_ec2[3], 3);
+    let f = ecn.ect1_feedback.unwrap();
+    assert_eq!(f.ce_marked + f.unavailable, 1);
+    assert_eq!(f.ce_marked, u64::from(ecn.configured_egress_ecn == Some(1)));
+}
+
+#[tokio::test]
+async fn ect1_feedback_ignores_reverse_ce_and_later_forward_marks() {
+    let (mut sender, peer) = open_profile("127.0.0.1", true, 2, ClockFormat::NTP, 1, false).await;
+    let request = probe(&mut sender, &peer).await;
+    let mut first = reply_fields(&request, true, 1);
+    first[112 + 8 + 8 + 5] = 4; // EC2 = ECT(1)
+    receive(&mut sender, &signed_reply(first, true)); // IP CE on return
+    let mut later = reply_fields(&request, true, 2);
+    later[..4].copy_from_slice(&100u32.to_be_bytes());
+    receive(&mut sender, &signed_reply(later, true)); // EC2 = CE
+
+    let ecn = sender.snapshot().measurements.unwrap().ecn.unwrap();
+    assert_eq!(ecn.received_ec2, [0, 1, 0, 1]);
+    assert_eq!(ecn.reply_ip_ecn[3], 2);
+    let f = ecn.ect1_feedback.unwrap();
+    assert_eq!(f.ce_marked, 0);
+    assert_eq!(f.missing, 0);
+    assert_eq!(f.unchanged, u64::from(ecn.configured_egress_ecn == Some(1)));
+    assert_eq!(f.unchanged + f.unavailable, 1);
+}
+
+#[tokio::test]
 async fn classic_reply_at_deadline_cannot_beat_the_timeout_sweep() {
     let output = crate::stats::StatsOutput::new(crate::stats::OutputFormat::Json).unwrap();
     for limit in [0, 2] {
