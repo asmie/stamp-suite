@@ -234,3 +234,76 @@ async fn shutdown_interrupts_the_shared_drain_and_releases_the_port() {
         .await
         .expect("reader still owns sender port");
 }
+
+#[tokio::test]
+async fn type12_members_share_warmup_and_final_burst_deadlines() {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut conf = configuration(socket.local_addr().unwrap(), false);
+    conf.reflected_control_count = 2;
+    conf.reflected_control_interval_ns = 120_000_000;
+    conf.timeout = 3;
+    let output = StatsOutput::new(conf.output_format).unwrap();
+    let members = [MicroSessionIdTlv::new(8, 18), MicroSessionIdTlv::new(7, 17)];
+    let sender = run_micro_sessions(
+        &conf,
+        &members,
+        &output,
+        SenderObservers::new(),
+        CancellationToken::new(),
+    );
+    let peer = async {
+        let mut wire = [0; 256];
+        let mut next = HashMap::new();
+        let mut earliest = None;
+        for _ in 0..4 {
+            let (len, from) = socket.recv_from(&mut wire).await.unwrap();
+            if let Some(at) = earliest.take() {
+                assert!(
+                    std::time::Instant::now() >= at,
+                    "overlapping Type 12 requests"
+                );
+            }
+            let request = &wire[..len];
+            assert_eq!(&request[44..48], &[0x80, 11, 0, 4]);
+            let id = u16::from_be_bytes(request[48..50].try_into().unwrap());
+            assert_eq!(&request[52..56], &[0x80, 12, 0, 12]);
+            let copies = u16::from_be_bytes(request[58..60].try_into().unwrap());
+            let expected = next.entry(id).or_insert(1);
+            assert_eq!(copies, *expected);
+            *expected += 1;
+            let mut answer = reply(request, id + 10, false);
+            answer.extend_from_slice(&request[52..68]);
+            answer[52] = 0;
+            if copies == 1 {
+                // A stale T1 must not let another member start.
+                let mut stale = answer.clone();
+                stale[28] ^= 1;
+                socket.send_to(&stale, from).await.unwrap();
+                assert!(tokio::time::timeout(
+                    Duration::from_millis(40),
+                    socket.recv_from(&mut wire)
+                )
+                .await
+                .is_err());
+            } else {
+                // A late first copy extends the estimate. Return both
+                // immediately so this member exits before that estimate.
+                tokio::time::sleep(Duration::from_millis(70)).await;
+                earliest = Some(std::time::Instant::now() + Duration::from_millis(120));
+            }
+            for n in 0..copies {
+                answer[..4].copy_from_slice(&(u32::from(copies) * 2 + u32::from(n)).to_be_bytes());
+                socket.send_to(&answer, from).await.unwrap();
+            }
+        }
+        assert_eq!(next.len(), 2);
+    };
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(sender, peer) })
+            .await
+            .unwrap();
+    for snapshot in result.unwrap() {
+        assert_eq!((snapshot.packets_sent, snapshot.packets_received), (2, 2));
+        assert_eq!(snapshot.measurements.unwrap().unique_replies, 3);
+    }
+}

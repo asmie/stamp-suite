@@ -600,7 +600,7 @@ fn sender_wire_tlvs(bytes: &[u8], mode: u8, seq: u32) -> Vec<(u8, Vec<u8>)> {
 }
 
 // Deliberately construct replies independently of the reflector/packet codecs.
-fn ber_reply(request: &[u8], mode: u8, tlvs: &[(u8, Vec<u8>)]) -> Vec<u8> {
+fn sender_base_reply(request: &[u8], mode: u8) -> Vec<u8> {
     let (base, ts, err, rx, seq, echo, echo_err, ttl) = if mode == 3 {
         (112, 16, 24, 32, 48, 64, 72, 80)
     } else {
@@ -615,6 +615,16 @@ fn ber_reply(request: &[u8], mode: u8, tlvs: &[(u8, Vec<u8>)]) -> Vec<u8> {
     reply[seq..seq + 4].copy_from_slice(&request[..4]);
     reply[echo_err..echo_err + 2].copy_from_slice(&request[err..err + 2]);
     reply[ttl] = 64;
+    if mode == 3 {
+        let mac = independent_mac(&reply[..96]);
+        reply[96..112].copy_from_slice(&mac);
+    }
+    reply
+}
+
+fn ber_reply(request: &[u8], mode: u8, tlvs: &[(u8, Vec<u8>)]) -> Vec<u8> {
+    let mut reply = sender_base_reply(request, mode);
+    let base = reply.len();
     let mut metadata = tlvs.iter().find(|t| t.0 == 15).unwrap().1.clone();
     metadata[8] = 0; // Recognize the explicit pattern sub-TLV.
     reply.extend_from_slice(&[0, 15]);
@@ -630,10 +640,6 @@ fn ber_reply(request: &[u8], mode: u8, tlvs: &[(u8, Vec<u8>)]) -> Vec<u8> {
     reply.extend_from_slice(&[0, 1]);
     reply.extend_from_slice(&(padding.len() as u16).to_be_bytes());
     reply.extend_from_slice(padding);
-    if mode == 3 {
-        let mac = independent_mac(&reply[..96]);
-        reply[96..112].copy_from_slice(&mac);
-    }
     reply
 }
 
@@ -651,6 +657,9 @@ async fn sender_ber_tracks_route_mtu(output: &StatsOutput) {
                 conf.ber_pattern = Some("123456789a".into());
                 conf.ber_padding_size = 2000;
                 conf.timeout = 1;
+                // This case needs four outstanding probes for reordering.
+                // Type 12 warm-up waits for the preceding base reply.
+                conf.reflected_control_count = 1;
                 if !headers {
                     conf.reflected_fixed_hdr.clear();
                     conf.attach_ext_hdr.clear();
@@ -798,22 +807,35 @@ async fn sender_ber_drops_headers_before_refusing_the_last_pattern(output: &Stat
         next: budgets[1..].to_vec(),
         sent: AtomicUsize::new(0),
     }));
-    let stats = sender::run_sender_with_output(&conf, output, observers, CancellationToken::new())
-        .await
-        .unwrap();
-    assert_eq!(stats.packets_sent, 4);
+    let out = output.clone();
+    let task = tokio::spawn(async move {
+        sender::run_sender_with_output(&conf, &out, observers, CancellationToken::new()).await
+    });
     for (seq, budget) in budgets.into_iter().enumerate() {
         let mut bytes = [0; 1500];
-        let (size, _) = tokio::time::timeout(Duration::from_secs(3), peer.recv_from(&mut bytes))
-            .await
-            .unwrap()
-            .unwrap();
+        let (size, source) =
+            tokio::time::timeout(Duration::from_secs(3), peer.recv_from(&mut bytes))
+                .await
+                .unwrap()
+                .unwrap();
         assert_eq!(size + 56, budget);
         let tlvs = sender_wire_tlvs(&bytes[..size], 3, seq as u32);
         assert_eq!(tlvs.iter().any(|t| t.0 == 14), budget >= 1324);
         assert_eq!(tlvs.iter().any(|t| t.0 == 13), budget >= 1336);
         assert_eq!(tlvs.iter().find(|t| t.0 == 1).unwrap().1, [0x12; 516]);
+        if seq + 1 < budgets.len() {
+            peer.send_to(&sender_base_reply(&bytes[..size], 3), source)
+                .await
+                .unwrap();
+        }
     }
+    let stats = tokio::time::timeout(Duration::from_secs(3), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.packets_sent, 4);
+    assert_eq!(stats.packets_received, 3);
 }
 
 #[tokio::test]
@@ -854,7 +876,7 @@ async fn live_sender_trims_restores_and_refuses_oversized_probes() {
             let mut original_padding = None;
             for (seq, budget) in budgets.into_iter().enumerate() {
                 let mut bytes = [0; 2048];
-                let (size, _) =
+                let (size, source) =
                     tokio::time::timeout(Duration::from_secs(3), peer.recv_from(&mut bytes))
                         .await
                         .unwrap()
@@ -892,6 +914,13 @@ async fn live_sender_trims_restores_and_refuses_oversized_probes() {
                 }
                 let dm = &tlvs.iter().find(|t| t.0 == 5).unwrap().1;
                 assert_eq!(&dm[..4], &(seq as u32 + 1).to_be_bytes());
+                // Release the single-copy wait without earning burst growth.
+                // Timeout zero ends the run immediately after the final send.
+                if seq + 1 < budgets.len() {
+                    peer.send_to(&sender_base_reply(&bytes[..size], mode), source)
+                        .await
+                        .unwrap();
+                }
             }
             let stats = tokio::time::timeout(Duration::from_secs(3), task)
                 .await
@@ -899,6 +928,7 @@ async fn live_sender_trims_restores_and_refuses_oversized_probes() {
                 .unwrap()
                 .unwrap();
             assert_eq!(stats.packets_sent, 5);
+            assert_eq!(stats.packets_received, 4);
             assert_eq!(changes.sent.load(Ordering::SeqCst), 5);
 
             // One mandatory octet over budget fails at startup. After a
@@ -913,23 +943,32 @@ async fn live_sender_trims_restores_and_refuses_oversized_probes() {
                 });
                 let mut observers = SenderObservers::new();
                 observers.push(changes.clone());
-                let error = sender::run_sender_with_output(
-                    &conf,
-                    &output,
-                    observers,
-                    CancellationToken::new(),
-                )
-                .await
-                .err()
-                .expect("oversized mandatory packet accepted");
-                assert!(error.to_string().contains("route MTU"), "{error}");
-                assert_eq!(changes.sent.load(Ordering::SeqCst), usize::from(shrink));
+                let out = output.clone();
+                let task = tokio::spawn(async move {
+                    sender::run_sender_with_output(&conf, &out, observers, CancellationToken::new())
+                        .await
+                });
                 if shrink {
                     let mut bytes = [0; 2048];
-                    let (size, _) = peer.recv_from(&mut bytes).await.unwrap();
+                    let (size, source) =
+                        tokio::time::timeout(Duration::from_secs(3), peer.recv_from(&mut bytes))
+                            .await
+                            .unwrap()
+                            .unwrap();
                     assert!(size + ip_udp_ext <= 1500);
                     sender_wire_tlvs(&bytes[..size], mode, 0);
+                    peer.send_to(&sender_base_reply(&bytes[..size], mode), source)
+                        .await
+                        .unwrap();
                 }
+                let error = tokio::time::timeout(Duration::from_secs(3), task)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .err()
+                    .expect("oversized mandatory packet accepted");
+                assert!(error.to_string().contains("route MTU"), "{error}");
+                assert_eq!(changes.sent.load(Ordering::SeqCst), usize::from(shrink));
                 assert!(
                     tokio::time::timeout(Duration::from_millis(20), peer.recv_from(&mut [0; 2048]))
                         .await

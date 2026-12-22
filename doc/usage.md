@@ -384,8 +384,9 @@ unset on the common configuration. Supply a slice of
 `[MicroSessionIdTlv::new(7, 0), MicroSessionIdTlv::new(8, 18)]` lets sender 7
 learn its peer and requires sender 8 to receive reflector ID 18.
 
-Each sender ID must be unique and nonzero. The count, pacing, pending limit,
-loss and duplicate tracking apply separately to each member. Snapshots follow
+Each sender ID must be unique and nonzero. Each member has its own schedule,
+count, pending limit, loss and duplicate tracking. Members share the
+[Type 12 completion wait](#burst-replies-type-12). Snapshots follow
 the supplied order and use labels such as `192.0.2.1#7`. One reader timestamps
 replies before dispatch. A member with 64 queued replies drops further
 arrivals until it has capacity, so other members can keep receiving.
@@ -1187,6 +1188,15 @@ the wait grows to 45 ms. Earlier replies cannot shorten the wait. A longer
 scheduled gap still applies to the next measurement. The final probe goes
 straight to reply collection.
 
+Within one sender group, all sessions targeting the same IP wait for
+the preceding Type 12 request to finish as estimated above. This includes
+Access Report retries, numeric micro-sessions and Linux bond members.
+For example, if one member expects another 35 ms of replies, a second
+member already due to send must wait at least 35 ms. The queue serves
+ready senders in order. A short `--duration` can expire before every
+member sends. Separate CLI invocations and separate library calls do
+not coordinate their sends.
+
 Every copy gets its own T3 and, in stateful mode, a sequence number assigned in
 transmission order. T2 and the echoed sender fields identify the original
 request. Direct Measurement and Follow-Up fields describe the session at the
@@ -1218,7 +1228,7 @@ the last reply. The startup warning compares configured values, while
 the runtime minimum uses each request and the session's observed RTT.
 This estimate includes reverse transit. If the first copy is lost,
 the next observed copy can make the estimate longer. Sudden delay changes,
-late dispatch and independent sessions can still cause overlapping replies.
+late dispatch and separate sender groups can still cause overlapping replies.
 
 On shared paths, agree on limits for delay, loss and CE with the operator
 before starting. Monitor other traffic and stop the test if those limits

@@ -188,7 +188,8 @@ pub async fn run_sender_with_output(
 /// Runs one session per `--remote-addr` at the same time and returns their
 /// final snapshots in address order. With `lag_members`, runs the selected
 /// inventory session in ascending sender ID order on one Linux bond.
-/// With several targets each report names
+/// Type 12 requests to the same IP wait for the preceding request's
+/// expected completion across the group. With several targets each report names
 /// its target. Every session is opened before any probe is sent, so a
 /// startup error in one stops them all.
 pub async fn run_senders(
@@ -241,9 +242,10 @@ pub async fn run_senders_with_key_updates(
 }
 
 async fn run_group(
-    runs: Vec<run::SenderRun>,
+    mut runs: Vec<run::SenderRun>,
     output: &crate::stats::StatsOutput,
 ) -> Result<Vec<StatsSnapshot>, crate::StartupError> {
+    run::SenderRun::group_destinations(&mut runs);
     let mut tasks = tokio::task::JoinSet::new();
     for (index, run) in runs.into_iter().enumerate() {
         let output = output.clone();

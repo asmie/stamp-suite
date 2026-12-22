@@ -212,23 +212,21 @@ fn test_access_report_first_tick_attaches_and_arms() {
     assert_eq!(state.retransmissions(), 0);
 }
 
-/// A fresh state machine has not started: the sender's post-loop wait is
-/// gated on `has_started() && !is_terminal()`, so a run that stops before
-/// its first probe (the loop never ticks) must not enter it and originate
-/// packets.
+/// A run ending before the first successful send has no post-loop
+/// deadline and cannot originate a report.
 #[test]
 fn test_access_report_fresh_state_has_not_started() {
     let mut state =
         AccessReportRetransmitState::new(Duration::from_secs(3), 4, AccessReportTlv::new(1, 1));
     assert!(!state.has_started(), "fresh state must not have started");
     assert!(
-        !state.has_started() || state.is_terminal(),
+        state.paced_deadline(None).is_none(),
         "the post-loop wait guard must be false for a fresh state"
     );
     // The main loop's first successful report send starts it.
     assert!(state.record_sent(Instant::now()));
     assert!(state.has_started());
-    assert!(state.has_started() && !state.is_terminal());
+    assert!(state.paced_deadline(None).is_some());
 }
 
 #[test]

@@ -403,3 +403,133 @@ async fn report_failed_sends_remain_bounded_and_short_sends_do_not_arm() {
     assert_eq!(run.packets_sent, 0);
     assert!(run.pending.is_empty());
 }
+
+#[tokio::test]
+async fn destination_wait_coalesces_retries_and_respects_drain_and_delivery_limits() {
+    let output = crate::stats::StatsOutput::new(crate::stats::OutputFormat::Json).unwrap();
+    let (mut run, _peer) = pacing_run(1).await;
+    let (other, _other_peer) = pacing_run(1).await;
+    run.send_probe(true).await.unwrap();
+    let mut runs = [run, other];
+    SenderRun::group_destinations(&mut runs);
+    let [mut run, mut other] = runs;
+    // A report will be due in 20 ms. Block its destination with a
+    // different socket on the same host, then cross the scheduled send.
+    let destination = other.destination.as_mut().unwrap();
+    destination.reserve(destination.acquire().await);
+    other.send_probe(false).await.unwrap();
+    let start = tokio::time::Instant::now();
+    let mut timeline = SendTimeline::new(start, 0, None);
+    let gap = Duration::from_millis(60);
+    let wait = timeline.after_probe(gap, || start);
+    let interval = run.send_interval();
+    {
+        let receive = run.receive_until(
+            wait.deadline,
+            Wait::NextSend {
+                timeline: &mut timeline,
+                gap,
+                interval,
+            },
+            &output,
+        );
+        tokio::pin!(receive);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut receive)
+                .await
+                .is_err()
+        );
+        other
+            .destination
+            .as_ref()
+            .unwrap()
+            .update(Some(Instant::now()));
+        tokio::time::timeout(Duration::from_secs(1), receive)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(run.packets_sent, 1);
+    assert_eq!(
+        run.access_report_state.as_ref().unwrap().retransmissions(),
+        0
+    );
+    run.send_probe(true).await.unwrap();
+    assert_eq!(
+        run.access_report_state.as_ref().unwrap().retransmissions(),
+        1
+    );
+
+    // Keep the destination busy through the final drain. Exhaustion
+    // needs no send, so the report must still terminate on time.
+    let destination = other.destination.as_mut().unwrap();
+    destination.reserve(destination.acquire().await);
+    let end = tokio::time::Instant::now() + Duration::from_millis(50);
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        run.receive_until(end, Wait::Drain, &output),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        run.access_report_state.as_ref().unwrap().outcome(),
+        AccessReportOutcome::Aborted
+    );
+    assert_eq!(run.packets_sent, 2);
+}
+
+#[tokio::test]
+async fn queued_post_drain_retry_is_interruptible_and_spends_budget_only_after_send() {
+    let output = crate::stats::StatsOutput::new(crate::stats::OutputFormat::Json).unwrap();
+    use AccessReportOutcome::{Aborted, Acknowledged, Pending};
+    for outcome in [Aborted, Pending, Acknowledged] {
+        let (mut run, peer) = pacing_run(1).await;
+        let (other, _other_peer) = pacing_run(1).await;
+        run.send_probe(true).await.unwrap();
+        let mut runs = [run, other];
+        SenderRun::group_destinations(&mut runs);
+        let [mut run, mut other] = runs;
+        let destination = other.destination.as_mut().unwrap();
+        destination.reserve(destination.acquire().await);
+        let stop = run.shutdown.clone();
+        let deadline = run.report_deadline().unwrap();
+        {
+            let receive = run.receive_until(deadline.into(), Wait::AccessReport, &output);
+            tokio::pin!(receive);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(80), &mut receive)
+                    .await
+                    .is_err()
+            );
+            match outcome {
+                Pending => stop.cancel(),
+                Aborted => destination.cancel(),
+                Acknowledged => {
+                    // A valid echo must disarm the retry even though
+                    // the other sender still owns the destination.
+                    let mut request = [0; 256];
+                    let (_, from) =
+                        tokio::time::timeout(Duration::from_secs(1), peer.recv_from(&mut request))
+                            .await
+                            .unwrap()
+                            .unwrap();
+                    let mut reply = [0; 52];
+                    reply[4..16].copy_from_slice(&request[4..16]);
+                    reply[16..24].copy_from_slice(&request[4..12]);
+                    reply[24..38].copy_from_slice(&request[..14]);
+                    reply[44..].copy_from_slice(&[0, 6, 0, 4, 0x10, 1, 0, 0]);
+                    peer.send_to(&reply, from).await.unwrap();
+                }
+            }
+            tokio::time::timeout(Duration::from_secs(1), receive)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let state = run.access_report_state.as_ref().unwrap();
+        assert_eq!(state.outcome(), outcome);
+        assert_eq!(state.retransmissions(), u32::from(outcome == Aborted));
+        assert_eq!(run.packets_sent, if outcome == Aborted { 2 } else { 1 });
+    }
+}

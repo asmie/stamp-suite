@@ -301,7 +301,7 @@ mod reverse {
     use std::os::fd::AsRawFd;
     use tokio::net::UdpSocket;
 
-    fn attach(peer: &UdpSocket) {
+    fn set_reply_headers(peer: &UdpSocket, enabled: bool) {
         // More than the previous 256-byte ancillary buffer, including a
         // variable-length experimental option followed by PadN.
         let mut hop = vec![0u8, 32, 0x1e, 254];
@@ -311,6 +311,8 @@ mod reverse {
             (libc::IPV6_HOPOPTS, hop.as_slice()),
             (libc::IPV6_DSTOPTS, &[0, 0, 0x3e, 4, 1, 2, 3, 4]),
         ] {
+            // A zero length clears the sticky option if member 8 went first.
+            let header = if enabled { header } else { &[] };
             // SAFETY: the live UDP socket and header outlive setsockopt.
             let rc = unsafe {
                 libc::setsockopt(
@@ -321,12 +323,18 @@ mod reverse {
                     header.len() as _,
                 )
             };
-            assert_eq!(rc, 0, "attach: {}", std::io::Error::last_os_error());
+            assert_eq!(
+                rc,
+                0,
+                "set reply headers: {}",
+                std::io::Error::last_os_error()
+            );
         }
     }
 
     async fn respond(peer: &UdpSocket, mode: Mode, shared: bool) {
-        let mut pending = Vec::new();
+        // Type 12 warm-up is shared, so answer each member before
+        // waiting for another probe. Either member can arrive first.
         for _ in 0..if shared { 2 } else { 1 } {
             let mut probe = [0; 512];
             let (len, from) = peer.recv_from(&mut probe).await.unwrap();
@@ -348,19 +356,13 @@ mod reverse {
                 reply.extend_from_slice(&digest);
             }
             mode.seal(&mut reply);
-            pending.push((id, from, reply));
-        }
-        // Reply to member 7 without headers, then 8 with both, independently
-        // of scheduling and with identical sender sequence numbers.
-        pending.sort_by_key(|r| r.0);
-        for (id, from, reply) in pending {
             if id != Some(7) {
                 let mut stale = reply.clone();
                 stale[mode.sender_timestamp()] ^= 1;
                 mode.seal(&mut stale);
                 peer.send_to(&stale, from).await.unwrap();
-                attach(peer);
             }
+            set_reply_headers(peer, id != Some(7));
             peer.send_to(&reply, from).await.unwrap();
         }
     }

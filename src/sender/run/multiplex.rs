@@ -10,8 +10,9 @@ use tokio::sync::mpsc;
 ///
 /// Supply one remote address and leave both single-session ID options unset.
 /// Each member has a distinct nonzero sender ID and either a configured
-/// reflector ID or zero for learning. Count, pacing, timeouts, pending limits
-/// and statistics apply independently. Snapshots follow the input order.
+/// reflector ID or zero for learning. Each member has its own schedule,
+/// count, timeouts, pending limits and statistics. Type 12 probes and retries
+/// share the destination's completion wait. Snapshots follow the input order.
 ///
 /// This does not select or verify physical links. Kernel RX timestamping
 /// follows the configuration. TX uses the userspace timestamp because the

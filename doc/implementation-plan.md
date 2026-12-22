@@ -307,7 +307,12 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     **25g implemented.** [Single-copy Type 12 pacing](conformance/draft-asymmetrical-pkts.md#burst-timing)
     waits for a matching reply or a bounded deadline, including during
     Access Report delivery. This completes expected per-session pacing
-    for asym-5-09. Aggregate pacing and rate selection using measured
+    for asym-5-09.
+
+    **25h implemented.** [Grouped Type 12 requests](conformance/draft-asymmetrical-pkts.md#burst-timing)
+    to the same IP share a completion deadline across scheduled probes
+    and Access Report retries. This includes numeric and physical LAG
+    members. A combined traffic budget and rate selection using measured
     loss and RTT remain open.
 
 26. **Implement and qualify L4S separately.** Specify scalable response,

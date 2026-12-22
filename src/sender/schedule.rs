@@ -39,6 +39,10 @@ impl SendTimeline {
         }
     }
 
+    pub(super) fn stop_at(&self) -> Option<tokio::time::Instant> {
+        self.stop_at
+    }
+
     /// Check count before reading the duration clock. No initial gap is drawn:
     /// the first probe is eligible at the run's start. The duration bound is
     /// exclusive and does not cancel a send already in progress.

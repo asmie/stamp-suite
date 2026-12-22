@@ -400,3 +400,44 @@ async fn retention_pressure_is_visible_in_text_json_and_existing_csv_measurement
         }
     }
 }
+
+#[tokio::test]
+async fn destination_pacing_groups_only_matching_ips_and_obeys_duration() {
+    let args = ["--reflected-control-count", "2"];
+    let (a, _a) = run_with(1, 3, &args).await;
+    let (mut b, _b) = run_with(1, 3, &args).await;
+    let (mut c, _c) = run_with(1, 3, &args).await;
+    let (d, _d) = run_with(1, 3, &[]).await;
+    let (e, _e) = run_with(1, 3, &["--reflected-control-count", "0"]).await;
+    // Only the group key needs a mapped address. Keep the fixture sockets IPv4.
+    Arc::make_mut(&mut b.conf).remote_addr = vec!["::ffff:127.0.0.1".parse().unwrap()];
+    Arc::make_mut(&mut c.conf).remote_addr = vec!["127.0.0.2".parse().unwrap()];
+    let mut runs = [a, b, c, d, e];
+    SenderRun::group_destinations(&mut runs);
+    let [mut a, mut b, c, d, e] = runs;
+    assert!(c.destination.is_none() && d.destination.is_none() && e.destination.is_none());
+    let owner = a.destination.as_mut().unwrap();
+    owner.reserve(owner.acquire().await);
+    let output = crate::stats::StatsOutput::new(crate::stats::OutputFormat::Json).unwrap();
+    let start = tokio::time::Instant::now() - Duration::from_millis(950);
+    let mut timeline = SendTimeline::new(start, 0, Some(1));
+    let interval = b.send_interval();
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        b.receive_until(
+            start,
+            Wait::NextSend {
+                timeline: &mut timeline,
+                gap: Duration::ZERO,
+                interval,
+            },
+            &output,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!timeline.can_send(0, tokio::time::Instant::now));
+    assert_eq!(b.packets_sent, 0);
+    owner.cancel();
+}

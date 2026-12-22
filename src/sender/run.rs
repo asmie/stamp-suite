@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+mod destination;
 mod multiplex;
 #[path = "run/setup.rs"]
 mod setup;
@@ -62,8 +63,16 @@ enum Wait<'a> {
     },
     /// Every probe has a reply (or its burst copies are in), or time is up.
     Drain,
-    /// The Access Report timer expires or the report is acknowledged.
+    /// Finish report delivery, including retries, until ack or exhaustion.
     AccessReport,
+}
+
+enum PacingAction {
+    Wait,
+    Recheck,
+    Finish,
+    Scheduled,
+    Retry,
 }
 
 /// Socket options belong to the port pair. Configure them once, even
@@ -241,6 +250,7 @@ pub(super) struct SenderRun {
     /// acknowledgement must not discard that probe's later burst copies.
     access_report_reply_deadline: Option<Instant>,
     single_reply: Option<SingleReplyWait>,
+    destination: Option<destination::Destination>,
     /// TLVs sent with every probe; per-probe TLVs are added at build time.
     extra_tlvs: Vec<RawTlv>,
     /// Original TLVs for header reflection or BER on a known route; each
@@ -505,6 +515,7 @@ impl SenderRun {
             access_report_state,
             access_report_reply_deadline: None,
             single_reply: None,
+            destination: None,
             extra_tlvs,
             probe_template,
             probe_size,
@@ -520,6 +531,12 @@ impl SenderRun {
         let route_mtu = run.prepare_probe_tlvs().await?;
         run.validate_probe_size(run.build_probe(0, true).len(), route_mtu)??;
         Ok(run)
+    }
+
+    pub(super) fn group_destinations(runs: &mut [Self]) {
+        if runs.len() > 1 {
+            destination::Destination::group(runs);
+        }
     }
 
     /// Sends probes on schedule until `--count` is reached (`0` means no
@@ -541,7 +558,20 @@ impl SenderRun {
         // Timer-driven report retries are additional traffic. They must not
         // consume the quota of successfully sent scheduled measurement probes.
         let mut scheduled_sent = self.packets_sent;
-        while timeline.can_send(scheduled_sent, tokio::time::Instant::now) {
+        if self.destination.is_some() {
+            // The first request also competes for the destination.
+            self.receive_until(
+                start,
+                Wait::NextSend {
+                    timeline: &mut timeline,
+                    gap: Duration::ZERO,
+                    interval: self.send_interval(),
+                },
+                output,
+            )
+            .await?;
+        }
+        while !self.stopping() && timeline.can_send(scheduled_sent, tokio::time::Instant::now) {
             let attach_access_report = self
                 .access_report_state
                 .as_mut()
@@ -567,9 +597,10 @@ impl SenderRun {
                 output,
             )
             .await?;
-            if self.stopping() {
-                break;
-            }
+        }
+        // Duration or shutdown can win between admission and the send.
+        if let Some(destination) = &mut self.destination {
+            destination.cancel();
         }
         if self.shutdown.is_cancelled() {
             log::info!("Interrupted; stopping after {} probes", self.packets_sent);
@@ -584,33 +615,9 @@ impl SenderRun {
         // Finish an Access Report exchange still pending after the reply drain
         // (RFC 8972 §4.6), including `--count 1` runs. The drain also drives
         // report deadlines; each retry carries identical report bytes.
-        while !self.stopping()
-            && self
-                .access_report_state
-                .as_ref()
-                .is_some_and(|state| state.has_started() && !state.is_terminal())
-        {
-            let Some(deadline) = self.report_deadline() else {
-                break;
-            };
-            let now = Instant::now();
-            if now >= deadline {
-                if self
-                    .access_report_state
-                    .as_mut()
-                    .is_some_and(|state| state.due(now))
-                {
-                    self.send_probe(true).await?;
-                }
-                continue;
-            }
-            let deadline = tokio::time::Instant::from_std(deadline);
-            if !self
-                .receive_until(deadline, Wait::AccessReport, output)
-                .await?
-            {
-                break;
-            }
+        if let Some(deadline) = self.report_deadline() {
+            self.receive_until(deadline.into(), Wait::AccessReport, output)
+                .await?;
         }
 
         // Delivery completion and measurement completion are separate: the
@@ -693,6 +700,45 @@ impl SenderRun {
         true
     }
 
+    /// A due scheduled probe carries any pending report. Duration and
+    /// drain limits win over both sends, even after waiting for a turn.
+    fn pacing_action(
+        &mut self,
+        wait: &Wait<'_>,
+        now: tokio::time::Instant,
+        deadline: tokio::time::Instant,
+        report_due: Option<tokio::time::Instant>,
+    ) -> PacingAction {
+        if now >= deadline {
+            if !self.finish_wait(wait) {
+                return PacingAction::Recheck;
+            }
+            match wait {
+                Wait::Drain => return PacingAction::Finish,
+                Wait::NextSend { timeline, .. } => {
+                    return if timeline.stop_at().is_some_and(|end| now >= end) {
+                        PacingAction::Finish
+                    } else {
+                        PacingAction::Scheduled
+                    };
+                }
+                Wait::AccessReport => {}
+            }
+        }
+        // Check exhaustion before queueing. It never needs a turn.
+        if report_due.is_some_and(|at| now >= at) {
+            if self
+                .access_report_state
+                .as_mut()
+                .is_some_and(|state| state.due(now.into_std()))
+            {
+                return PacingAction::Retry;
+            }
+            return PacingAction::Recheck;
+        }
+        PacingAction::Wait
+    }
+
     /// Receives and processes replies until `deadline` or until `wait` is
     /// satisfied. Returns false when a receive error ended the wait early.
     async fn receive_until(
@@ -705,8 +751,8 @@ impl SenderRun {
             Routed(Option<multiplex::Reply>),
             Datagram(std::io::Result<Datagram>),
             MonitorDue,
-            AccessReportDue,
-            Deadline,
+            Timer,
+            Turn(destination::Turn),
             Report,
             Shutdown,
         }
@@ -714,6 +760,10 @@ impl SenderRun {
         // pacing into an uninterruptible sleep either. Resume socket reads
         // on the next wait; keep all other events active in this one.
         let mut receive_enabled = true;
+        // Keep our FIFO position across incoming replies and interim reports.
+        let mut queued = std::pin::pin!(None);
+        let mut granted = None;
+        let mut timer_fired = matches!(wait, Wait::AccessReport);
         // A gap shorter than the timer resolution is spun through, yielding
         // between receive polls, so sub-millisecond spacing stays exact.
         loop {
@@ -738,12 +788,6 @@ impl SenderRun {
             if self.wait_over(&wait) {
                 return Ok(true);
             }
-            if spin && tokio::time::Instant::now() >= deadline {
-                if self.finish_wait(&wait) {
-                    return Ok(true);
-                }
-                continue;
-            }
             let monitor_due = self
                 .measurements
                 .monitor
@@ -751,14 +795,63 @@ impl SenderRun {
                 .and_then(|m| m.deadline());
             // Recompute after each reply. A single copy can release the
             // wait, while late dispatch of a burst can extend it.
-            let access_report_due = if matches!(wait, Wait::AccessReport) {
-                if let Some(at) = self.report_deadline() {
-                    deadline = at.into();
+            let mut report_due = self.report_deadline().map(tokio::time::Instant::from_std);
+            if let (Wait::AccessReport, Some(at)) = (&wait, report_due) {
+                deadline = at;
+            }
+            let mut wake = Some(deadline);
+            // Fast path for ordinary waits needs no extra clock read per reply.
+            if spin || timer_fired || queued.is_some() || granted.is_some() {
+                timer_fired = false;
+                let now = tokio::time::Instant::now();
+                let action = self.pacing_action(&wait, now, deadline, report_due);
+                match action {
+                    PacingAction::Recheck => continue,
+                    PacingAction::Finish => return Ok(true),
+                    PacingAction::Wait => {
+                        // An acknowledgement or backoff can remove the need
+                        // for a send while the member is waiting in line.
+                        if queued.is_some() {
+                            queued.set(None);
+                        }
+                        drop(granted.take());
+                    }
+                    PacingAction::Scheduled | PacingAction::Retry => {
+                        let scheduled = matches!(action, PacingAction::Scheduled);
+                        if let Some(destination) = &mut self.destination {
+                            if let Some(turn) = granted.take() {
+                                destination.reserve(turn);
+                            } else if queued.is_none() {
+                                queued.set(Some(destination.acquire()));
+                            }
+                        }
+                        if queued.is_some() {
+                            // Only the enclosing limit or scheduled probe
+                            // can preempt this wait. Replies remain active.
+                            report_due = None;
+                            wake = match &wait {
+                                Wait::NextSend { timeline, .. } if scheduled => timeline.stop_at(),
+                                Wait::AccessReport => None,
+                                _ => Some(deadline),
+                            };
+                        } else if scheduled {
+                            if let (Some(_), Wait::NextSend { timeline, .. }) =
+                                (&self.destination, &mut wait)
+                            {
+                                // Avoid catching up time spent behind another member.
+                                timeline.hold_until(now);
+                            }
+                            return Ok(true);
+                        } else {
+                            if self.respond_to_loss {
+                                self.expire_at(Instant::now());
+                            }
+                            self.send_probe(true).await?;
+                            continue;
+                        }
+                    }
                 }
-                None
-            } else {
-                self.report_deadline()
-            };
+            }
             let report_timer = &mut self.report_timer;
             // Unbiased: under a steady stream of replies a biased select
             // would starve the send deadline.
@@ -781,19 +874,18 @@ impl SenderRun {
                         None => std::future::pending().await,
                     }
                 } => Event::MonitorDue,
+                turn = async {
+                    queued.as_mut().as_pin_mut().unwrap().await
+                }, if queued.is_some() => Event::Turn(turn),
                 _ = async {
-                    match access_report_due {
-                        Some(at) => tokio::time::sleep_until(at.into()).await,
-                        None => std::future::pending().await,
-                    }
-                } => Event::AccessReportDue,
-                _ = async {
-                    if spin {
+                    if spin && wake == Some(deadline) {
                         tokio::task::yield_now().await;
+                    } else if let Some(at) = wake.into_iter().chain(report_due).min() {
+                        tokio::time::sleep_until(at).await;
                     } else {
-                        tokio::time::sleep_until(deadline).await;
+                        std::future::pending().await
                     }
-                } => Event::Deadline,
+                } => Event::Timer,
                 _ = async {
                     match report_timer {
                         Some(timer) => {
@@ -849,29 +941,11 @@ impl SenderRun {
                         self.expire_at(now);
                     }
                 }
-                Event::AccessReportDue => {
-                    // If the wait also expired, let its caller advance first.
-                    // A due scheduled probe can carry this report without an
-                    // extra send; duration and final-drain limits still win.
-                    if tokio::time::Instant::now() >= deadline {
-                        if self.finish_wait(&wait) {
-                            return Ok(true);
-                        }
-                        continue;
-                    }
-                    if self.respond_to_loss {
-                        self.expire_at(Instant::now());
-                    }
-                    if self
-                        .access_report_state
-                        .as_mut()
-                        .is_some_and(|state| state.due(Instant::now()))
-                    {
-                        self.send_probe(true).await?;
-                    }
+                Event::Turn(turn) => {
+                    queued.set(None);
+                    granted = Some(turn);
                 }
-                Event::Deadline if !spin && self.finish_wait(&wait) => return Ok(true),
-                Event::Deadline => {}
+                Event::Timer => timer_fired = true,
                 Event::Report => {
                     output
                         .print_interim_with(|| self.snapshot())
@@ -908,6 +982,19 @@ impl SenderRun {
     /// Builds and sends one probe. Transient errors, including a route MTU
     /// that is unreadable or too small, share a bounded retry budget.
     async fn send_probe(&mut self, attach_access_report: bool) -> Result<(), crate::StartupError> {
+        let before = self.packets_sent;
+        let result = self.try_send_probe(attach_access_report).await;
+        if let Some(mut destination) = self.destination.take() {
+            destination.finish(self.packets_sent != before, self.burst_deadline());
+            self.destination = Some(destination);
+        }
+        result
+    }
+
+    async fn try_send_probe(
+        &mut self,
+        attach_access_report: bool,
+    ) -> Result<(), crate::StartupError> {
         let route_mtu = match self.prepare_probe_tlvs().await {
             Ok(mtu) => mtu,
             Err(refusal) => return self.refuse_probe(refusal, attach_access_report),
@@ -1356,6 +1443,11 @@ impl SenderRun {
                 && (self.pending.is_empty() || !self.pending.contains_key(&wait.seq))
             {
                 wait.until = received;
+            }
+        }
+        if self.packets_received != previous_received {
+            if let Some(destination) = &self.destination {
+                destination.update(self.burst_deadline());
             }
         }
     }

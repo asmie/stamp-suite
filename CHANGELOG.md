@@ -15,7 +15,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
   bounded deadline, including IPv6 extension-header control requests.
   For multiple copies, the sender adds the measured first-reply
   RTT to the requested burst span before the next probe or Access Report
-  retry. A delayed first copy can extend the wait.
+  retry. A delayed first copy can extend the wait. Sessions in one
+  sender group now share this wait for the same destination IP,
+  including micro-sessions on separate links.
   An explicit zero requests no replies. See
   [Type 12 behavior](doc/usage.md#burst-replies-type-12).
 

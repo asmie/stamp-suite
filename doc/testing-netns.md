@@ -445,6 +445,9 @@ races. It covers IPv4 and IPv6 in the open, keyed open (HMAC origination on and
 off) and authenticated modes. It checks exact size budgets, that Types 13/14
 are removed and restored in order, that mandatory padding is kept, the dynamic
 Direct Measurement and Type 12 fields, and the final base and TLV signatures.
+The peer returns a matching base reply between Type 12 probes. The separate
+BER reordering case omits Type 12 to keep four probes outstanding, then
+checks each reply against the padding length sent at its original MTU.
 The IPv6 cases attach a real default Hop-by-Hop header and count it in the full
 packet budget. Extra IPv4 cases remove every request at startup and check that
 requests come back when the MTU increases. Mandatory fields that are one byte
