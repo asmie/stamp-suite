@@ -53,7 +53,7 @@ remarking, so deployments still need packet captures.
 | cos-ecn-3.2-8 | If EC1 cannot be applied but Not-ECT can, use Not-ECT in the reply IP header and report RPE=10. | MUST | Reflector | Compliant | `cos_unable_fallback_tos` and `set_cos_policy_rejected` (`src/receiver/reply_bytes.rs`), `cos_failure_uses_zero_ecn_fallback_and_resigns` (`src/receiver/transmit/tests.rs`). See [marking fallback](#marking-fallback). |
 | cos-ecn-3.2-9 | Report RPE=01 when neither EC1 nor Not-ECT can be applied. | MUST | Reflector | Compliant | `src/receiver/reply_bytes.rs::set_cos_marking_unavailable` sets RPE=01 and preserves independent C. Tests in `src/receiver/transmit/tests.rs`: `unavailable_ecn_sets_rpe01_on_every_copy_and_preserves_routing_and_signatures`, `unavailable_ecn_preserves_independent_c_in_signed_bursts`, `failed_not_ect_request_needs_no_identical_marking_retry`, `cos_unavailable_preserves_opaque_echoes_and_received_fields`. These inject capability failure across burst copies and key/family combinations. `src/receiver/transmit/dscp_tests.rs::ecn_only_backend_retries_not_ect_once_and_caches_unavailable_per_burst` checks the ECN-only fallback. See [marking fallback](#marking-fallback). |
 | cos-ecn-3.2-10 | If policy permits neither requested nor received DSCP, choose a locally permitted DSCP and report RPD=01 with C set. | MUST | Reflector | Compliant | Select the lowest admitted value, preserving observed DSCP2/EC2. An empty set selects the Default PHB (DSCP 0) and still answers; restricted sets cannot fall through to unmarked sends. See [empty policy](#empty-policy). Tests: `src/cos_policy.rs::selection_tests::empty_set_answers_on_the_default_dscp_as_a_third_value`, `src/receiver/transmit/dscp_tests.rs::empty_dscp_and_ecn_policy_answers_cos_on_default_marking`, `src/receiver/transmit/dscp_tests.rs::dscp_admission_marks_signed_bursts_and_counts_only_successful_third_values`, `src/receiver/transmit/dscp_tests.rs::dscp_marking_retry_never_uses_forbidden_received_value_or_unmarked_restricted_send`, `src/receiver/transmit/dscp_tests.rs::windows_reflector_marks_permitted_ecn_and_suppresses_restricted_dscp`, `tests/cos_ecn_wire_test.rs::empty_dscp_and_ecn_policy_answers_cos_on_default_marking`, `tests/cos_ecn_wire_test.rs::reflector_cos_bytes_and_wire_markings_follow_ingress_and_admission_policy`. See [admission policy](#admission-policy). |
-| cos-ecn-3.4-1 | Observe EC2 and be capable of reducing the sending rate on CE [multiple CoS packets within an RTT with ECT0 or ECT1] | MUST | Sender | Compliant | `src/sender/validate.rs::validate_reflected_tlvs`, `src/sender.rs::process_response`, `on_ce_observed` (`src/rate_control.rs`). `test_process_response_forward_path_ce_backs_off_congestion_controller` (`src/sender/tests.rs`). See [sender rate response](#sender-rate-response). Binary test: `tests/sender_measurement_test.rs::sender_cos_fields_and_automatic_ect_response_reach_the_wire` verifies automatic ECT0/ECT1 controller activation and a CE backoff with independent peer signatures. |
+| cos-ecn-3.4-1 | Observe EC2 and be capable of reducing the sending rate on CE [multiple CoS packets within an RTT with ECT0 or ECT1] | MUST | Sender | Compliant | `src/sender/validate.rs::validate_reflected_tlvs`, `src/sender.rs::process_response`, `CongestionState::on_ce` (`src/sender/congestion.rs`). `test_process_response_forward_path_ce_backs_off_congestion_controller` (`src/sender/tests.rs`). See [sender rate response](#sender-rate-response). Binary test: `tests/sender_measurement_test.rs::sender_cos_fields_and_automatic_ect_response_reach_the_wire` verifies automatic ECT0/ECT1 controller activation and a CE backoff with independent peer signatures. |
 | cos-ecn-3.4-2 | Observe reflected IP ECN and be capable of reducing the sending rate on CE [ECT0 or ECT1 in EC1] | MUST | Sender | Partial | `AimdController` (`src/rate_control.rs`). Tests: `test_process_response_forward_path_ce_backs_off_congestion_controller`, `test_process_response_reverse_path_ce_backs_off_congestion_controller` (`src/sender/tests.rs`). The independent peer in `tests/sender_measurement_test.rs::sender_cos_marks_probes_and_observes_reverse_ecn_on_the_wire` checks both directions on Linux, macOS and FreeBSD. Windows uses `src/net_policy/winsock_ecn.rs`. The native test `reply_ecn_changes_per_datagram_on_one_socket` covers ECT and Not-ECT. A real Windows reverse CE path remains unverified. |
 | cos-ecn-3.4-3 | Observe reflected IP ECN and be capable of adjusting future Reflected Test Packet Control parameters on CE [CoS TLV with Type 12] | MUST | Sender | Partial | CE returns Type 12 to one unpadded reply. When complete feedback permits another burst, normal sends and Access Report retries use the current AIMD interval scale. See `src/sender/run/admission_tests.rs::type12_growth_requires_distinct_signed_copies_and_restarts_after_c_or_ce`, `test_wait_phase_retransmit_still_carries_scaled_control_tlv` and `ce_backoff_paces_zero_interval_bursts_but_preserves_control_only_zero` (`src/sender/tests.rs`). Windows reverse CE and the resulting change to the next Type 12 request still need in-path verification. |
 | cos-ecn-3.4-4 | Congestion response must be consistent with RFC 3168 and RFC 9330. | MUST | Sender | Partial | `src/sender/congestion.rs` groups ECT(0) feedback from probes already in flight. `src/rate_control.rs::AimdController` applies the same backoff to CE and expired first-reply deadlines for ECT(0). Classic fairness and scalable L4S behavior remain open. See [response limits](#response-limits); full consistency evidence remains open. |
@@ -274,8 +274,8 @@ Native Windows results and sustained congestion response remain open.
 
 `validate_reflected_tlvs` reports forward-path CE only from a usable reflected
 CoS TLV that passes the U, M, I and HMAC checks. `process_response` applies
-`on_ce_observed` after Micro-session ID and SSID admission, so a rejected reply
-changes no rate state (`mismatched_ssid_preserves_measurement_and_control_state`
+`CongestionState::on_ce` after Micro-session ID and SSID admission, so a
+rejected reply changes no rate state (`mismatched_ssid_preserves_measurement_and_control_state`
 in `src/sender/tests.rs`). The sender enables
 AIMD pacing when `--cos` is set with ECT0 or ECT1 (`--ecn 2` or `--ecn 1`);
 `--ecn-backoff-factor`, `--ecn-max-delay` and `--ecn-recovery-step` tune it.
@@ -298,6 +298,33 @@ An evicted probe, an unfinished wait at shutdown or a request for no
 reply (Return Path control code 0 or Type 12 count 0) cannot trigger
 timeout backoff. Missing extra Type 12 copies affect burst growth separately.
 
+**Measured interval.** With timed expiry enabled, each ECT(0) session
+keeps one bit for each of the last 64 probe outcomes in observation order.
+The timeout fraction `p` uses only the outcomes available so far.
+Grouped expirations update the estimate even when the flight already
+triggered backoff. A timely admitted base reply contributes one success
+and one local monotonic RTT sample, including when CoS is missing or CE
+is present. Duplicates, late replies and extra copies contribute neither.
+
+The first sample initializes the smoothed RTT. Later samples have weight
+1/8, using the smoothing rule in [RFC 6298 §2](https://www.rfc-editor.org/rfc/rfc6298.html#section-2).
+The sender keeps its configured timeout. At an admitted CE or timeout
+decision, `src/sender/congestion.rs::PathEstimate` computes
+`smoothed RTT × sqrt(p)`, rounded up to nanoseconds. Without a sample
+or at zero loss this term is zero. The sender takes the larger of that
+term and the configured multiplicative backoff before applying the cap.
+The square-root rule is a local heuristic. It approximates a target of
+`1 / sqrt(p)` probes per RTT at backoff. It uses probe timeouts, whereas
+[TFRC](https://www.rfc-editor.org/rfc/rfc5348.html#section-3.1) uses
+loss events and accounts for additional factors. No TCP throughput
+guarantee follows from this calculation.
+
+`src/sender/congestion.rs::recent_timeouts_roll_out_and_large_sweeps_saturate`
+checks window turnover. `src/sender/congestion.rs::measured_backoff_counts_grouped_losses_and_caps_a_single_change`
+checks smoothing and grouping. An independent signed peer in
+`tests/sender_measurement_test.rs::classic_backoff_uses_first_reply_rtt_and_expired_probe_fraction`
+checks the resulting interval with duplicates and later copies.
+
 Recovery requires a timely first reply to a pending probe sent after
 the previous rate decision. A new signal at the cap starts a fresh window
 even though `backoffs_applied` stays unchanged. A recovery step never
@@ -318,9 +345,10 @@ checks a dropped request, the next send gap, recovery and final expiry.
 
 ### Response limits
 
-The default backoff factor of 2 doubles the interval and halves the requested
-probe rate, up to the configured maximum delay. It also scales future Type 12
-intervals; a zero burst interval uses a 1 ms floor before scaling while backed off.
+The default factor doubles the interval before applying any ECT(0)
+measured increase and the configured cap. The resulting interval also
+scales future Type 12 intervals. A zero burst interval uses a 1 ms floor
+before scaling while backed off.
 Control-only requests keep their required zero interval. CE resets active
 bursts to one unpadded reply. Response remains enabled for CoS ECT0/ECT1 and has no
 controlled-measurement disable option.
@@ -365,15 +393,16 @@ precedence, including reverse IP CE when CoS is unusable. Tests:
 This is feedback admission, not an assertion that an unobserved reverse path
 is congestion-free or that non-CE proves the absence of bleaching.
 
-The ECT(0) flight boundary uses CE arrival or timeout detection, without
-estimating RTT or maintaining a congestion window. Recovery subtracts a
-fixed interval. The fixed timeout cannot distinguish packet loss from
+The ECT(0) flight boundary still uses CE arrival or timeout detection.
+The sender maintains no congestion window. Recovery subtracts a fixed
+interval. The fixed timeout cannot distinguish packet loss from
 delayed or filtered replies. [RFC 8085 §3.1.5](https://www.rfc-editor.org/rfc/rfc8085.html#section-3.1.5)
 calls for considering loss rate and response time. The
 [Classic ECN bottleneck test](../testing-netns.md#classic-ecn-bottleneck)
 (`tests/netns/congestion.rs::scenario_14_classic_ecn_bottleneck`) measures
 short-term TCP throughput and checks directional CE and repeated timeout
-backoff. Rate selection still uses configured steps. See the
+backoff. A fixed timeout can span many RTTs and delay loss detection.
+See the
 [Type 12 review](draft-asymmetrical-pkts.md#udp-congestion-control) for
 the effects of partial bursts, concurrent sessions and retries. In particular,
 using ECT(1) does not establish compliance with the L4S architecture in

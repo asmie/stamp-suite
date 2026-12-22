@@ -2,6 +2,58 @@
 
 use super::*;
 
+/// Last 64 completed probes in observation order. One bit per outcome,
+/// newest at the low end. A set bit means the first reply timed out.
+#[derive(Default)]
+struct PathEstimate {
+    timeouts: u64,
+    samples: u32,
+    srtt_ns: u64,
+}
+
+impl PathEstimate {
+    fn answered(&mut self, rtt: Duration) {
+        self.timeouts <<= 1;
+        self.samples = (self.samples + 1).min(u64::BITS);
+        // Only samples below the configured timeout (at most 255 s)
+        // enter this filter. Use 1/8 weight and round to nearest ns.
+        // Reserve zero for no estimate, even on a coarse local clock.
+        let sample = (rtt.as_nanos() as u64).max(1);
+        self.srtt_ns = if self.srtt_ns == 0 {
+            sample
+        } else {
+            (7 * self.srtt_ns + sample + 4) / 8
+        };
+    }
+
+    fn expired(&mut self, count: u32) {
+        // A sweep can retire more than the entire window at once.
+        if count >= u64::BITS {
+            self.timeouts = u64::MAX;
+            self.samples = u64::BITS;
+        } else {
+            self.timeouts = (self.timeouts << count) | ((1u64 << count) - 1);
+            self.samples = (self.samples + count).min(u64::BITS);
+        }
+    }
+
+    /// A local pacing heuristic, in seconds per probe. With a timeout
+    /// fraction p, target at most 1/sqrt(p) probes per smoothed RTT.
+    /// No square root on clean traffic or before the first RTT sample.
+    fn interval_floor(&self) -> Duration {
+        if self.timeouts == 0 || self.srtt_ns == 0 {
+            return Duration::ZERO;
+        }
+        let fraction = f64::from(self.timeouts.count_ones()) / f64::from(self.samples);
+        Duration::from_nanos((self.srtt_ns as f64 * fraction.sqrt()).ceil() as u64)
+    }
+}
+
+enum Signal {
+    Ce,
+    Timeout,
+}
+
 /// A flight covers all probes sent through the instant feedback arrived.
 /// Use monotonic timestamps already recorded for RTT, independent of wire
 /// sequence wrap, T1 corrections and eviction from measurement history.
@@ -12,6 +64,7 @@ struct ClassicWindow {
     /// Recovery needs feedback from a probe sent after the last rate decision.
     last_change: Option<Instant>,
     timeout: Duration,
+    path: PathEstimate,
 }
 
 impl ClassicWindow {
@@ -25,6 +78,45 @@ impl ClassicWindow {
         self.last_backoff = Some(now);
         self.last_change = Some(now);
         true
+    }
+
+    fn back_off(
+        &mut self,
+        controller: &mut AimdController,
+        signal: Signal,
+        sent: Instant,
+        now: Instant,
+    ) {
+        let admitted = self.admit_backoff(sent, now);
+        let before = controller.current_interval();
+        if admitted {
+            controller.back_off(self.path.interval_floor());
+        }
+        let (name, at) = match signal {
+            Signal::Ce => ("ce", now),
+            Signal::Timeout => ("timeout", sent + self.timeout),
+        };
+        // Keep the extra clock read inside the opt-in event. Measure from
+        // socket receipt or the newest expired deadline to the rate decision.
+        tracing::debug!(
+            target: "stamp_suite::congestion",
+            signal = name,
+            admitted,
+            decision_ns = at.elapsed().as_nanos() as u64,
+            probe_age_ns = at.duration_since(sent).as_nanos() as u64,
+            srtt_ns = self.path.srtt_ns,
+            recent_probes = self.path.samples,
+            recent_timeouts = self.path.timeouts.count_ones(),
+            before_ns = before.as_nanos() as u64,
+            after_ns = controller.current_interval().as_nanos() as u64,
+            "classic_backoff"
+        );
+        if admitted && matches!(signal, Signal::Timeout) {
+            log::info!(
+                "Classic ECN reply timeout, current send interval {:?}",
+                controller.current_interval()
+            );
+        }
     }
 }
 
@@ -52,48 +144,38 @@ impl CongestionState {
         }
     }
 
+    pub(super) fn on_first_reply(&mut self, sent: Instant, received: Instant) {
+        let Some(window) = &mut self.classic else {
+            return;
+        };
+        if let Some(rtt) = received
+            .checked_duration_since(sent)
+            .filter(|rtt| *rtt < window.timeout)
+        {
+            window.path.answered(rtt);
+        }
+    }
+
     pub(super) fn on_ce(&mut self, sent: Instant, received: Instant) {
         let Some(window) = &mut self.classic else {
             self.controller.on_ce_observed();
             return;
         };
-        let admitted = window.admit_backoff(sent, received);
         self.controller.count_ce();
-        self.classic_backoff("ce", sent, received, admitted);
+        window.back_off(&mut self.controller, Signal::Ce, sent, received);
     }
 
-    pub(super) fn on_timeout(&mut self, newest_sent: Instant, now: Instant) {
-        let Some(window) = &mut self.classic else {
-            return;
-        };
-        let admitted = window.admit_backoff(newest_sent, now);
-        let deadline = newest_sent + window.timeout;
-        self.classic_backoff("timeout", newest_sent, deadline, admitted);
-        if admitted {
-            log::info!(
-                "Classic ECN reply timeout, current send interval {:?}",
-                self.controller.current_interval()
+    pub(super) fn on_timeout(&mut self, expired: pending::Expired, now: Instant) {
+        if let Some(window) = &mut self.classic {
+            // Group rate decisions by flight, but count every real expiry.
+            window.path.expired(expired.count);
+            window.back_off(
+                &mut self.controller,
+                Signal::Timeout,
+                expired.newest_sent,
+                now,
             );
         }
-    }
-
-    fn classic_backoff(&mut self, signal: &str, sent: Instant, at: Instant, admitted: bool) {
-        let before = self.controller.current_interval();
-        if admitted {
-            self.controller.back_off();
-        }
-        // Keep the extra clock read inside the opt-in event. Measure from
-        // socket receipt or the newest expired deadline to the rate decision.
-        tracing::debug!(
-            target: "stamp_suite::congestion",
-            signal,
-            admitted,
-            decision_ns = at.elapsed().as_nanos() as u64,
-            probe_age_ns = at.duration_since(sent).as_nanos() as u64,
-            before_ns = before.as_nanos() as u64,
-            after_ns = self.controller.current_interval().as_nanos() as u64,
-            "classic_backoff"
-        );
     }
 
     pub(super) fn on_clean(&mut self, sent: Instant, received: Instant, pending: bool) {
@@ -145,6 +227,92 @@ mod tests {
             },
             Duration::from_millis(100),
         )
+    }
+
+    #[test]
+    fn recent_timeouts_roll_out_and_large_sweeps_saturate() {
+        let mut path = PathEstimate::default();
+        path.expired(1);
+        assert_eq!(path.interval_floor(), Duration::ZERO); // No RTT yet.
+        for _ in 0..3 {
+            path.answered(Duration::from_millis(80));
+        }
+        assert_eq!(path.interval_floor(), Duration::from_millis(40));
+        path.expired(u32::MAX);
+        assert_eq!(path.interval_floor(), Duration::from_millis(80));
+        path.expired(64);
+        for _ in 0..63 {
+            path.answered(Duration::from_millis(80));
+        }
+        assert_eq!(path.interval_floor(), Duration::from_millis(10));
+        path.answered(Duration::from_millis(80));
+        assert_eq!(path.interval_floor(), Duration::ZERO);
+    }
+
+    #[test]
+    fn measured_backoff_counts_grouped_losses_and_caps_a_single_change() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut state = CongestionState::classic(
+            AimdParams {
+                base_interval: Duration::from_millis(1),
+                backoff_factor: 2.0,
+                max_interval: Duration::from_millis(60),
+                recovery_step: Duration::from_millis(1),
+            },
+            Duration::from_secs(1),
+        );
+        // One 64 ms sample, then 128 ms twice yields 79 ms.
+        state.on_first_reply(at(0), at(64));
+        state.on_first_reply(at(1), at(129));
+        state.on_first_reply(at(2), at(130));
+        state.on_first_reply(at(5), at(4)); // invalid local timing
+        state.on_first_reply(at(6), at(1006)); // exactly at expiry
+        let expired = |ms, count| pending::Expired {
+            newest_sent: at(ms),
+            count,
+        };
+        state.on_timeout(expired(3, 1), at(1003));
+        assert_eq!(
+            state.controller.current_interval(),
+            Duration::from_micros(39_500)
+        );
+        state.on_timeout(expired(5, 2), at(1005));
+        let path = &state.classic.as_ref().unwrap().path;
+        assert_eq!((path.timeouts.count_ones(), path.samples), (3, 6));
+        assert_eq!(
+            state.controller.current_interval(),
+            Duration::from_micros(39_500)
+        );
+        state.on_ce(at(1006), at(1007));
+        assert_eq!(state.summary().current_interval_ms, 60.0);
+        assert_eq!(state.summary().max_interval_reached_ms, 60.0);
+        assert_eq!(state.summary().backoffs_applied, 2);
+    }
+
+    #[test]
+    fn classic_ce_uses_current_rtt_and_recent_timeouts_without_weakening_aimd() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for (rtt, expected_ms) in [(80, 400.0), (800, 600.0)] {
+            let mut state = classic(600);
+            state.classic.as_mut().unwrap().timeout = Duration::from_secs(1);
+            state.on_timeout(
+                pending::Expired {
+                    newest_sent: start,
+                    count: 3,
+                },
+                at(1000),
+            );
+            // With no RTT yet, only the configured multiplication applies.
+            assert_eq!(state.summary().current_interval_ms, 200.0);
+            state.on_first_reply(at(1001), at(1001 + rtt));
+            state.on_ce(at(1001), at(1001 + rtt));
+            // Short RTT leaves AIMD in charge. The longer RTT takes
+            // the interval above the doubled 400 ms and up to the cap.
+            assert_eq!(state.summary().current_interval_ms, expected_ms);
+            assert_eq!(state.summary().backoffs_applied, 2);
+        }
     }
 
     #[test]

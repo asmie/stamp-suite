@@ -833,7 +833,8 @@ pub struct Configuration {
     pub ecn: u8,
 
     /// Multiply the send interval up to `--ecn-max-delay`. ECT(0) backs
-    /// off once on CE or reply timeout for probes in flight. ECT(1) backs
+    /// off once on CE or reply timeout for probes in flight. Smoothed RTT
+    /// and recent timeouts can increase this delay up to the cap. ECT(1) backs
     /// off per marked reply (draft-ietf-bpm-stamp-cos-ecn-00 §3.4).
     /// Must exceed 1.0. Active with `--cos` and `--ecn` ECT0 (2) or ECT1 (1).
     /// See `--ecn-recovery-step` for recovery pacing.

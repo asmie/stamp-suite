@@ -1494,7 +1494,7 @@ impl SenderRun {
             self.packets_lost += u64::from(expired.count);
             self.observers.probes_lost(expired.count);
             if let Some(state) = self.congestion.as_mut().filter(|_| self.respond_to_loss) {
-                state.on_timeout(expired.newest_sent, now);
+                state.on_timeout(expired, now);
             }
         }
     }

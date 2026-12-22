@@ -711,7 +711,7 @@ On Windows, the reflector requires qWAVE to confirm the selected DSCP.
 Unrelated requests and opaque echoes keep their usual handling.
 
 **ECN response.** `--cos` with `--ecn 1` or `--ecn 2` turns on AIMD pacing.
-A backoff multiplies the send interval by `--ecn-backoff-factor`, up to
+Backoff starts by multiplying the send interval by `--ecn-backoff-factor`, up to
 `--ecn-max-delay` milliseconds. If the multiplication would round back to the
 same interval, the sender adds 1 ns instead (the resolution of the duration
 type), still without going past the cap. This keeps factors very close to 1
@@ -723,7 +723,22 @@ processes it. Later timeouts and CE marks from those probes still count
 in the statistics. Only a probe sent after that response can trigger
 another backoff. For example, at a 100 ms base interval, a mark followed
 by two timeouts from the same group raises the interval to 200 ms with
-the default factor.
+the default factor when there were no earlier timeouts.
+
+With a nonzero timeout, ECT(0) also considers the fraction of recent
+probes that timed out and the smoothed first-reply RTT. At each backoff
+it takes the larger of the multiplied interval and
+`smoothed RTT × sqrt(timeout fraction)`, then applies `--ecn-max-delay`.
+For example, if one in four probes times out and smoothed RTT is 80 ms,
+the measured interval is 40 ms. A 10 ms interval with the default factor
+therefore grows to 40 ms. A 30 ms interval grows to 60 ms.
+
+The sender uses up to 64 recent outcomes per session. A timely first
+reply counts once, even when marked CE. Each expired first-reply deadline
+counts once, including expirations grouped into a previous backoff.
+Without a timely RTT sample or a recent timeout, only the configured
+multiplier applies. The estimate affects backoff decisions. It does
+not change the timeout or prevent later recovery.
 
 Choose `--timeout` above the expected round-trip delay. An expected first
 reply must arrive strictly before the deadline. A timeout can reflect delay,

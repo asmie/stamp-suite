@@ -129,8 +129,9 @@ The test checks that the shaper throttles both samples and that each
 session sees CE only in the shaped direction, backs off and receives
 additional replies. After stopping TCP and allowing 750 ms for recovery,
 the fixture replaces the queue with 100% netem loss. Each sender must
-increase its interval on at least two timeouts. The test checks the
-doubling rule, 64 ms cap and controller counters.
+increase its interval on at least two timeouts. The test recomputes
+each expected interval from the doubling rule and measured delay,
+then checks the 64 ms cap and controller counters.
 
 Set `STAMP_NETNS_CAPTURE_DIR` to retain `classic-forward.json` and
 `classic-reverse.json` with matching sender-side pcaps. Read each report
@@ -149,8 +150,12 @@ as follows.
   `stamp_suite::congestion=debug` events time each Classic backoff decision
   from socket receipt or the newest expired deadline. The report expresses
   this delay in units of median RTT and, for CE, the individual probe's
-  elapsed time including any copy spacing. An admitted event can leave
-  the interval unchanged at the cap.
+  elapsed time including any copy spacing. `recent_probes` and
+  `recent_timeouts` give the denominator and numerator of the timeout
+  fraction. `srtt_ns` is the smoothed first-reply RTT, or zero before
+  a sample is available. Compare `before_ns` and `after_ns` using the
+  [Classic ECN rule](usage.md#cos-profiles). An admitted event can
+  leave the interval unchanged at the cap.
 
 Decision latency excludes the wait until the next packet goes on the wire.
 Throughput ratios describe one short transfer on a virtual link. They have

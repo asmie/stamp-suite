@@ -114,11 +114,12 @@ impl AimdController {
     /// §3.4 (observe EC2 and be capable of reducing the rate on CE).
     pub fn on_ce_observed(&mut self) {
         self.count_ce();
-        self.back_off();
+        self.back_off(Duration::ZERO);
     }
 
-    /// Apply the same rate reduction for an admitted CE or loss signal.
-    pub(crate) fn back_off(&mut self) {
+    /// Apply a single bounded change, even if the Classic path estimate
+    /// calls for a longer interval than the configured multiplication.
+    pub(crate) fn back_off(&mut self, measured_floor: Duration) {
         // Multiplying zero cannot grow it; bump to a floor first so backoff
         // from "as fast as possible" is real.
         let floor = if self.current.is_zero() {
@@ -141,6 +142,7 @@ impl AimdController {
         // Require one nanosecond of progress, the Duration resolution, while
         // respecting the cap even when it is already reached.
         let next = next
+            .max(measured_floor)
             .max(self.current.saturating_add(Duration::from_nanos(1)))
             .min(max);
         if next > self.current {

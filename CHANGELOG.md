@@ -11,6 +11,12 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
   to pace probes and Access Report retries according to the total number
   of packets requested per destination IP, including reflected copies.
 
+### Changed
+
+- Classic ECN senders (`--cos --ecn 2`) can [back off further](doc/usage.md#cos-profiles)
+  after congestion when recent probes have timed out. The calculation
+  uses smoothed RTT and still respects `--ecn-max-delay`.
+
 ## [1.2.0] - In preparation
 
 ### Breaking changes

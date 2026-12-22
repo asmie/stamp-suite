@@ -1899,6 +1899,52 @@ fn sender_reports_ipv6_ext_control_only_for_admitted_unique_replies() {
 }
 
 #[test]
+fn classic_backoff_uses_first_reply_rtt_and_expired_probe_fraction() {
+    let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let sender = Sender::start_profile(
+        &peer,
+        true,
+        2,
+        1,
+        false,
+        &[
+            "--cos",
+            "--ecn",
+            "2",
+            "--timeout",
+            "1",
+            "--send-delay",
+            "10",
+        ],
+    );
+    let mut request = [0; 512];
+    let (len, from) = peer.recv_from(&mut request).unwrap();
+    // A valid base reply without CoS still answers the probe. Send a
+    // duplicate and a distinct later copy, then let probe two expire.
+    let first = reply_with_extensions(&request[..len], true, &[]);
+    let later = build_reply(&request[..len], true, 11, |_| {}).0;
+    peer.recv_from(&mut request).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    peer.send_to(&first, from).unwrap();
+    peer.send_to(&first, from).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    peer.send_to(&later, from).unwrap();
+    let stats = sender.finish();
+    assert_eq!(stats["packets_received"], 1);
+    assert_eq!(stats["packets_lost"], 1);
+    assert_eq!(stats["measurements"]["duplicate_replies"], 1);
+    assert_eq!(stats["measurements"]["additional_replies"], 1);
+    let rtt = stats["median_rtt_ms"].as_f64().unwrap();
+    let congestion = &stats["congestion"];
+    assert_eq!(congestion["backoffs_applied"], 1);
+    let actual = congestion["current_interval_ms"].as_f64().unwrap();
+    // One of two probes timed out. The measured floor exceeds 2 x 10 ms.
+    assert!(actual > 20.0);
+    assert!((actual - rtt / 2f64.sqrt()).abs() < 0.000002, "{stats}");
+}
+
+#[test]
 fn classic_timeout_delays_the_next_probe_and_counts_only_actual_losses() {
     for (ip, answer_second) in [("127.0.0.1", true), ("::1", false)] {
         let peer = UdpSocket::bind((ip, 0)).unwrap();

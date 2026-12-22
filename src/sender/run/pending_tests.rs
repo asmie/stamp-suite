@@ -155,8 +155,12 @@ async fn classic_loss_requires_an_expected_reply_and_a_real_deadline() {
         assert_eq!(state.backoffs_applied, 0, "{args:?}");
         assert_eq!(state.ce_replies, 0);
     }
-    let (mut sender, _peer) = run_with(1, 1, &["--cos", "--ecn", "2"]).await;
+    let (mut sender, _peer) = run_with(1, 1, &["--cos", "--ecn", "2", "--send-delay", "1"]).await;
     let start = Instant::now();
+    let state = sender.congestion.as_mut().unwrap();
+    for _ in 0..3 {
+        state.on_first_reply(start - Duration::from_millis(80), start);
+    }
     record(&mut sender, 0, start);
     record(&mut sender, 0, start); // sequence reuse
     record(&mut sender, 1, start); // local cap
@@ -167,6 +171,8 @@ async fn classic_loss_requires_an_expected_reply_and_a_real_deadline() {
     sender.expire_at(start + Duration::from_secs(1));
     assert_eq!(sender.packets_lost, 3);
     assert_eq!(sender.snapshot().congestion.unwrap().backoffs_applied, 1);
+    // Only the real expiry enters the rate estimate (80 ms × sqrt(1/4)).
+    assert_eq!(sender.send_interval(), Duration::from_millis(40));
 }
 
 #[tokio::test]

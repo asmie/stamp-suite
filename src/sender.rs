@@ -777,6 +777,11 @@ fn process_response_at(
     // (draft-ietf-bpm-stamp-cos-ecn-00 §3.4). Reverse ECN is mutable IP metadata outside TLV integrity.
     // Congestion feedback does not require a pending RTT sample.
     if let Some(state) = ctx.congestion.as_mut() {
+        // Count the first admitted base reply even when CoS cannot
+        // earn recovery. Late and additional copies can still report CE.
+        if pending.is_some() {
+            state.on_first_reply(sent, recv_time);
+        }
         let forward_ce = telemetry.as_ref().is_some_and(|info| info.forward_ce);
         let reverse_ce = reply_ecn == Some(0b11);
         if forward_ce || reverse_ce {

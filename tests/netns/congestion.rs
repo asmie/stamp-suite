@@ -280,8 +280,14 @@ fn verify(flow: &Value, direction: &str, opposite: &str) {
         let before = event["before_ns"].as_u64().unwrap();
         let after = event["after_ns"].as_u64().unwrap();
         assert!((BASE_NS..=CAP_NS).contains(&before));
+        let probes = event["recent_probes"].as_u64().unwrap();
+        let timeouts = event["recent_timeouts"].as_u64().unwrap();
+        let srtt = event["srtt_ns"].as_u64().unwrap();
+        assert!((1..=64).contains(&probes) && timeouts <= probes);
+        assert!(srtt < 1_000_000_000);
+        let floor = (srtt as f64 * (timeouts as f64 / probes as f64).sqrt()).ceil() as u64;
         let expected = if event["admitted"].as_bool().unwrap() {
-            (2 * before).min(CAP_NS)
+            (2 * before).max(floor).min(CAP_NS)
         } else {
             before
         };
@@ -292,6 +298,7 @@ fn verify(flow: &Value, direction: &str, opposite: &str) {
                 ce_changes += u64::from(after > before);
             }
             "timeout" => {
+                assert!(timeouts > 0);
                 assert_eq!(event["probe_age_ns"], 1_000_000_000);
                 loss_changes += u64::from(after > before);
             }

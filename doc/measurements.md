@@ -515,6 +515,14 @@ when `ce_replies` is zero. Local evictions and unresolved probes at
 early shutdown do not trigger backoff. At the interval cap, further CE
 marks increase only the observation count.
 
+The [Classic ECN backoff](usage.md#cos-profiles) calculation uses a
+per-session window of up to 64 completed probes. Its timeout fraction
+can differ from the final loss percentage because that percentage also
+includes local retirements and unanswered probes at shutdown. To inspect
+each decision, enable `RUST_LOG=stamp_suite::congestion=debug` with
+`--log-format json`. The [decision fields](testing-netns.md#classic-ecn-bottleneck)
+include the sample count, timeouts, smoothed RTT and interval change.
+
 `cos_profile` records the [CoS profile](usage.md#cos-profiles).
 `requested_ecn` is the configured probe marking and, in the default `draft`
 profile, the EC1 request. With `rfc8972`, the sender ignores both reserved

@@ -316,8 +316,13 @@ and BER. Run hardware checks as soon as the relevant code is ready.
 
     **25i implemented.** The opt-in [destination packet budget](usage.md#destination-packet-budget)
     counts probes, requested replies and retries across sessions to one
-    IP in a sender group. Rate selection using measured loss and RTT
-    remains open.
+    IP in a sender group.
+
+    **25j implemented.** [Classic ECN backoff](conformance/draft-stamp-cos-ecn.md#sender-rate-response)
+    uses smoothed first-reply RTT and the recent timeout fraction.
+    The [bottleneck test](testing-netns.md#classic-ecn-bottleneck) checks
+    the selected interval from the recorded inputs. Sustained fairness
+    remains unverified. Reflectors still use fixed limits.
 
 26. **Implement and qualify L4S separately.** Specify scalable response,
     feedback accuracy and fallback conditions before enabling ECT(1) operation
