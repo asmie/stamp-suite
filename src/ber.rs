@@ -246,8 +246,8 @@ impl DirectionSummary {
             self.max_burst_bits = Some(self.max_burst_bits.unwrap_or(0).max(burst));
             self.average_max_burst_bits = Some(self.burst_sum as f64 / self.burst_samples as f64);
         }
-        self.bit_error_ratio =
-            (self.padding_bits != 0).then(|| self.bit_errors as f64 / self.padding_bits as f64);
+        self.bit_error_ratio = std::num::NonZeroU64::new(self.padding_bits)
+            .map(|bits| self.bit_errors as f64 / bits.get() as f64);
         self.bit_errors_per_million = self.bit_error_ratio.map(|v| v * 1_000_000.0);
         self.packet_error_ratio = Some(self.packets_with_errors as f64 / self.valid_samples as f64);
         self.packets_with_errors_per_million = self.packet_error_ratio.map(|v| v * 1_000_000.0);

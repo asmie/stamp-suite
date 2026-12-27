@@ -431,27 +431,49 @@ compares the four EC2 outcomes with captures. These are cumulative
 observations. They cannot reconstruct individual feedback windows,
 prove support at a bottleneck or drive a scalable response on their own.
 
-The next experiment will replay fixed-size probes with known send and
-arrival times, one expected reply per probe and a finite deadline.
-The following are proposed test criteria for that experiment.
-
-* Group probes by send time over one reference RTT. Close each group
-  after its last first reply or deadline. Accept a marking fraction
-  only if every probe has an unchanged ECT(1) or CE observation. Compare
-  `ce_marked / (unchanged + ce_marked)` with the injected fraction.
-  Empty groups provide no recovery signal.
-* Test a proportional response using the [RFC 8257 §3.3 estimator](https://www.rfc-editor.org/rfc/rfc8257.html#section-3.3)
-  on complete groups. For equal-size probes the byte and packet
-  fractions coincide. Compare sparse and sustained marking at multiple
-  rates. Check recovery time as rate increases at fixed RTT, then vary
-  RTT and check coexistence with Classic traffic.
-* Treat loss as a congestion signal. Missing or unusable feedback,
-  bleaching, ECT swaps and evidence of a shared Classic queue must
-  prevent scalable growth. Test replacement by Classic control with
-  ECT(0), including the ability to select it administratively. Keep
-  reverse bursts and variable sizes outside this initial experiment.
-
 [RFC 9331 §4.3](https://www.rfc-editor.org/rfc/rfc9331.html#section-4.3)
 also calls for Classic compatibility, loss response and detection of
 problematic queues in uncontrolled environments. These checks and live
 fallback remain open. The current ECT(1) sender retains per-reply AIMD.
+
+### Offline L4S replay
+
+Run `cargo test --locked --lib ecn::tests::replay` to reproduce the
+[test-only model](../../src/sender/ecn/tests/replay.rs). It takes a fixed
+trace of equal-size probes with one expected reply each. Proposed intervals
+do not change the trace or the live sender.
+
+The replay groups send times in half-open intervals of one reference RTT.
+It closes each group after the end of the interval and the last first
+reply or one-second deadline, whichever comes later. Groups retire in
+send order even if replies reorder. Idle intervals have no effect.
+Every probe must have confirmed local ECT(1) and a timely, usable EC2
+of ECT(1) or CE. Only then is the marked fraction `M` defined.
+
+The model applies the [RFC 8257 §3.3 estimator](https://www.rfc-editor.org/rfc/rfc8257.html#section-3.3)
+to equal-size probes. Starting at one, `alpha` moves 1/16 of the way
+toward `M` per complete group. A marked group divides the send interval
+by `1 - alpha / 2` once. A clean group adds one probe per reference RTT
+to the proposed rate, up to the initial rate. The interval cap is one
+second. These are experimental pacing choices.
+
+`cold_start_recovery_depends_on_rate` injects one mark in the first
+group, followed by clean replies. At a 16 ms reference RTT, the time
+from the first reduction to the original proposed rate was as follows.
+
+| Initial probes per RTT | Initial interval | Clean groups to recover | Simulated time |
+|---:|---:|---:|---:|
+| 8 | 2 ms | 4 | 64 ms |
+| 64 | 250 µs | 31 | 496 ms |
+
+After 128 clean groups, a single mark took one clean group to recover
+at both rates and at 16 ms and 64 ms RTT. Sustained marking reached
+the cap. Startup therefore needs separate evaluation from steady state.
+
+Loss, late replies, unavailable evidence, bleaching and changes to
+ECT(0) all trigger replacement. Administrative replacement uses the
+same transition. The model selects ECT(0) and hands the current gap
+to the Classic controller for one capped doubling. Outstanding ECT(1)
+groups cannot undo that decision. The replay does not test actual
+socket remarking, shared-queue detection, variable sizes, reverse bursts
+or fairness under competing traffic.

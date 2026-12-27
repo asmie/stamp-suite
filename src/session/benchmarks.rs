@@ -197,8 +197,8 @@ impl ProbeSamples {
     }
 
     fn cycles_per_second(&self) -> Option<f64> {
-        let ns = self.window_ns();
-        (ns > 0).then(|| self.cycle.count as f64 * 1_000_000_000.0 / ns as f64)
+        let ns = std::num::NonZeroU64::new(self.window_ns())?;
+        Some(self.cycle.count as f64 * 1_000_000_000.0 / ns.get() as f64)
     }
 }
 

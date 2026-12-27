@@ -40,7 +40,8 @@ impl Delays {
         DelaySummary {
             samples: self.count,
             min_ms: self.min.map(|x| x as f64 / 1e6),
-            avg_ms: (self.count != 0).then(|| self.sum as f64 / self.count as f64 / 1e6),
+            avg_ms: std::num::NonZeroU64::new(self.count)
+                .map(|count| self.sum as f64 / count.get() as f64 / 1e6),
             max_ms: self.max.map(|x| x as f64 / 1e6),
         }
     }

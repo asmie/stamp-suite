@@ -397,8 +397,8 @@ impl OwdDirection {
     }
 
     fn mean_ns(&self) -> Option<f64> {
-        let n = self.quantiles.count();
-        (n > 0).then(|| self.sum_ns as f64 / n as f64)
+        let n = std::num::NonZeroU64::new(self.quantiles.count())?;
+        Some(self.sum_ns as f64 / n.get() as f64)
     }
 
     /// Median uses the same rounded zero-based rank as [`RttCollector::percentile_ns`].

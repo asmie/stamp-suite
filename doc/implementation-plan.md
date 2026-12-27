@@ -334,13 +334,17 @@ and BER. Run hardware checks as soon as the relevant code is ready.
 
     **26a implemented.** [ECT(1) feedback per probe](measurements.md#ect1-feedback-per-probe)
     separates first-reply EC2 from repeated copies, reverse CE and gaps.
-    The [L4S qualification criteria](conformance/draft-stamp-cos-ecn.md#l4s-qualification)
-    define the next experiment. Scalable pacing remains disabled.
+    Scalable pacing remains disabled.
 
-    **26b planned.** Replay per-probe feedback in deterministic observation
-    windows. Compare sparse and sustained marking at the same RTT and
-    exercise loss, incomplete feedback and Classic fallback before
-    considering a live controller.
+    **26b implemented.** [Offline replay](conformance/draft-stamp-cos-ecn.md#offline-l4s-replay)
+    covers sparse and sustained marking, loss, incomplete feedback and
+    Classic replacement. Cold-start recovery after a single mark took
+    4 or 31 clean windows depending on the starting rate.
+
+    **26c planned.** Feed the candidate interval back into simulated
+    send times. Measure startup and steady-state recovery separately,
+    vary RTT and load, and check stability and coexistence with Classic
+    traffic before considering live control.
 
 ## F. Residual BER and packet-size distributions
 

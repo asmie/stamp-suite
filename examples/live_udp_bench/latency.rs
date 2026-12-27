@@ -88,7 +88,8 @@ impl Samples {
             samples: self.count,
             min_ns: self.min,
             max_ns: self.max,
-            mean_ns: (self.count > 0).then(|| self.sum as f64 / self.count as f64),
+            mean_ns: std::num::NonZeroU64::new(self.count)
+                .map(|count| self.sum as f64 / count.get() as f64),
             p50_ns: self.collector.percentile_ns(50.0),
             p95_ns: self.collector.percentile_ns(95.0),
             p99_ns: self.collector.percentile_ns(99.0),

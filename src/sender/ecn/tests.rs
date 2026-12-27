@@ -2,6 +2,8 @@ use super::*;
 use crate::sender::validate::validate_reflected_tlvs;
 use crate::{crypto::HmacKey, tlv::TlvList};
 
+mod replay;
+
 fn decode(bytes: &[u8], key: Option<&HmacKey>) -> Option<CosObservation> {
     let (tlvs, _) = TlvList::parse_lenient(bytes);
     let mut data = vec![0; 44];
