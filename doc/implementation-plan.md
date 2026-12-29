@@ -347,10 +347,15 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     suppressed Classic traffic at 16 ms RTT. At 64 ms the Classic flow
     dominated. Keep the candidate offline.
 
-    **26d planned.** Test detection of a shared Classic queue and a
-    conservative fallback against the same traces. Investigate the
-    two-Classic imbalance under severe overload separately. Include
-    delay changes, loss and false positives on an uncongested path.
+    **26d implemented.** The [offline fallback tests](conformance/draft-stamp-cos-ecn.md#shared-queue-detection-and-fallback)
+    compare two Classic replacement intervals. Neither shared the queue
+    consistently. Correlated return delay can falsely trigger replacement.
+    At severe overload even two Classic flows depend on start timing.
+
+    **26e planned.** Isolate the Classic imbalance in the simulator.
+    Compare interval-based recovery with additive rate recovery under
+    the same load, varying start times and RTT. Measure queue delay,
+    delivery and time spent at the cap before changing live pacing.
 
 ## F. Residual BER and packet-size distributions
 

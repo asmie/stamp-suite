@@ -524,5 +524,52 @@ At four times capacity, the first of two Classic flows delivered only
 from 993 or 1,170 probes in the first period to 5 or 6 in the second.
 The tests preserve these counterexamples so a change in behavior triggers
 review. The candidate fails the coexistence check and remains offline.
-This model excludes drops, reverse congestion, TCP, dual queues and
+These FIFO runs exclude drops, reverse congestion, TCP, dual queues and
 hardware timing. Live fairness and stable long-run behavior remain open.
+
+### Shared queue detection and fallback
+
+The [detection tests](../../src/sender/ecn/tests/replay/closed_loop/detection.rs)
+run with the same closed-loop command. They use a local heuristic for
+the shared-queue problem described in [RFC 9331 §4.3.1](https://www.rfc-editor.org/rfc/rfc9331.html#section-4.3.1).
+The detector sees only completed probe feedback. It has no access to the
+simulated queue or the other sender's rate.
+
+In each complete window the detector keeps the minimum RTT and the two
+longest RTTs with forward CE. Both marked RTTs must be at least 4 ms
+above that window's minimum. Two adjacent qualifying windows trigger
+replacement. The threshold and confirmation period are experimental.
+The model switches once to Classic ECT(0), discards outstanding ECT(1)
+feedback and extends the pending send deadline if needed.
+
+Both policies double the current interval up to the one-second cap.
+The second also sets a minimum of one reference RTT for the first
+Classic interval. Normal Classic feedback governs subsequent sends.
+At twice capacity, ranges cover both start orders and both five-second
+measurement periods. Time to first ECT(0) send is measured from the
+start of the simulation.
+
+| RTT | Transition | First ECT(0) send | Switching flow deliveries | Classic peer deliveries |
+|---:|---|---:|---:|---:|
+| 16 ms | Double | 76.3–76.8 ms | 4,018–4,541 | 94–199 |
+| 16 ms | Double with RTT minimum | 88.3–88.8 ms | 198–199 | 4,016–4,048 |
+| 64 ms | Double | 292.3–292.8 ms | 1,709–1,759 | 1,710–1,758 |
+| 64 ms | Double with RTT minimum | 352.3–352.8 ms | 51–53 | 4,300–4,321 |
+
+Neither policy consistently shared the queue. At four times capacity
+the RTT minimum left the switching flow with only five departures per
+period. At half capacity neither policy switched.
+
+**Controls and limitations.** Unmarked jitter, an isolated delay spike
+and a single step in propagation delay did not trigger the detector.
+In a separate trace with forward CE, adding 5 ms to two return trips
+per window triggered replacement despite zero forward queue delay.
+The RTT observations cannot locate the delay. A lost probe triggered
+the existing timeout fallback independently of the detector.
+
+**Classic-only control.** With two Classic flows at four times capacity,
+starting together or 1 ms apart produced delivery counts within one
+packet of each other. At offsets of 125, 250 and 375 µs the first flow
+reached the one-second cap. At 500 µs the second flow reached it. This
+sensitivity to starting phase also occurred without scalable control.
+All results are simulated. Live ECT(1) behavior remains unchanged.

@@ -23,6 +23,8 @@ struct Window {
     closed: Duration,
     sent: u64,
     feedback: Ect1FeedbackSummary,
+    min_rtt: Duration,
+    longest_marked: [Duration; 2],
 }
 
 impl Window {
@@ -33,6 +35,8 @@ impl Window {
             end,
             closed: end,
             sent: 0,
+            min_rtt: Duration::MAX,
+            longest_marked: [Duration::ZERO; 2],
             feedback: Ect1FeedbackSummary {
                 timeout_secs: TIMEOUT.as_secs() as u8,
                 ..Default::default()
@@ -46,7 +50,14 @@ impl Window {
         let deadline = probe.sent + TIMEOUT;
         if let Some((at, cos)) = probe.first {
             self.closed = self.closed.max(at.min(deadline));
-            self.feedback.record(at - probe.sent, probe.local, cos);
+            let rtt = at - probe.sent;
+            let before = self.feedback.ce_marked;
+            self.feedback.record(rtt, probe.local, cos);
+            self.min_rtt = self.min_rtt.min(rtt);
+            if self.feedback.ce_marked > before {
+                let [longest, second] = self.longest_marked;
+                self.longest_marked = [longest.max(rtt), second.max(longest.min(rtt))];
+            }
         } else {
             self.closed = self.closed.max(deadline);
         }
@@ -140,11 +151,15 @@ impl Model {
     // Both administrative replacement and incomplete feedback take one
     // conservative step from the current interval. Never restart at base.
     fn replace(&mut self) {
+        self.replace_with_floor(Duration::ZERO);
+    }
+
+    fn replace_with_floor(&mut self, floor: Duration) {
         if let Mode::Scalable { gap, .. } = self.mode {
             let mut classic = CongestionState::classic(self.params, TIMEOUT);
             classic
                 .controller
-                .back_off(gap.mul_f64(self.params.backoff_factor));
+                .back_off(gap.mul_f64(self.params.backoff_factor).max(floor));
             self.mode = Mode::Classic(classic);
         }
     }
