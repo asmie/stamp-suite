@@ -257,6 +257,9 @@ STAMP_PARENT_NETNS="$(readlink /proc/self/ns/net)" STAMP_PNET_HEADER_TESTS=1 uns
 - `route_mtu_test` starts a reflector in a second namespace joined by a veth
   pair and changes interface and route MTUs there. See
   [Reply-route MTU regression](../doc/testing-netns.md#reply-route-mtu-regression).
+  The [independent BER peer](../doc/testing-interop.md#automatic-ber-padding-on-a-virtual-link)
+  also captures automatic sender probes on a veth pair with distinct
+  link and route MTUs. CI runs its 24 cases on both build profiles.
 - `scoped_ipv6_test` creates a veth pair and a nested namespace and uses
   independently built base, Type 12 and HMAC bytes; only the Return Address TLV
   uses the production encoder. The nix build checks wildcard and concrete

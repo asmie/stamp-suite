@@ -14,7 +14,7 @@ it spans independent changes. Keep each intermediate revision buildable.
 | [RFC 10052](conformance/draft-asymmetrical-pkts.md) | 4 partial. Exact MTU sizing, copy spacing, in-service impact and congestion response | 9–12, 24–26 |
 | [IP header reflection -26](conformance/draft-stamp-ext-hdr.md) | 5 partial. Capture, reverse headers and selector ambiguity | 1–2, 21–23 |
 | [CoS/ECN -00](conformance/draft-stamp-cos-ecn.md) | 3 partial. Reverse feedback, Classic ECN and L4S behavior | 24–26 |
-| [Residual BER -02](conformance/draft-stamp-ber.md) | 5 partial. Validation, sizing, Type 12 and per-member operation | 9–12, 16–20, 27–29 |
+| [Residual BER -02](conformance/draft-stamp-ber.md) | 4 partial. Validation, platform MTU support, Type 12 and per-member operation | 9–12, 16–20, 27–29 |
 
 Target complete behavior first on Linux with explicitly verified backend and
 hardware capabilities. Track macOS, Windows, nix and pnet separately. Preserve
@@ -401,9 +401,10 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     exercise route changes, optional headers, HMAC, refusal when a pattern
     cannot fit and reordered replies in both address families.
 
-    **28b planned.** Exercise a path ceiling below the outgoing link MTU.
-    Extend the independent BER peer to check the requested budget, actual
-    wire lengths, pattern bytes and directional denominators.
+    **28b implemented.** The [independent BER peer](testing-interop.md#automatic-ber-padding-on-a-virtual-link)
+    captures IPv4 and IPv6 probes on a 1,500-byte Linux veth with and
+    without a 1,301-byte route MTU. It checks the complete IP and UDP
+    lengths, pattern bytes, signatures and directional denominators.
 
 29. **Qualify combined BER operation.** Exercise Type 12 sizing and pacing,
     physical LAG members, pattern changes, burst length and independent

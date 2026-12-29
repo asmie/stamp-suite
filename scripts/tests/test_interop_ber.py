@@ -4,6 +4,8 @@ import copy
 import importlib.util
 import io
 import json
+import socket
+import struct
 from pathlib import Path
 import sys
 import tempfile
@@ -30,6 +32,59 @@ class BerOracleChecks(unittest.TestCase):
         cases = list(wire.configurations())
         self.assertEqual(len(cases), 60)
         self.assertEqual(len({json.dumps(c, sort_keys=True) for c in cases}), 60)
+
+    def test_mtu_profiles_account_for_headers_signatures_and_complete_patterns(self):
+        cases = list(wire.mtu_configurations())
+        self.assertEqual(len(cases), 24)
+        self.assertEqual(len({json.dumps(c, sort_keys=True) for c in cases}), 24)
+        # Expected padding bytes for default and explicit five-byte patterns.
+        expected = {
+            '192.0.2.2': [(1412, 1400), (1392, 1380), (1324, 1315)],
+            '192.0.2.3': [(1212, 1200), (1192, 1180), (1124, 1115)],
+            '2001:db8::2': [(1392, 1380), (1372, 1360), (1304, 1295)],
+            '2001:db8::3': [(1192, 1180), (1172, 1160), (1104, 1095)],
+        }
+        for case in cases:
+            with self.subTest(case=case):
+                pattern = b'12345' if case['explicit'] else wire.DEFAULT
+                budget = wire.mtu_budget(case, pattern)
+                mode = ('open', 'keyed', 'auth').index(case['mode'])
+                self.assertEqual(budget['padding_bytes'], expected[case['ip']][mode][case['explicit']])
+                self.assertLess(budget['unused_bytes'], len(pattern))
+        with self.assertRaises(wire.WireError):
+            wire.mtu_budget(dict(cases[0], route_mtu=91), wire.DEFAULT)
+
+    def test_mtu_capture_rejects_wrong_headers_fragments_and_payload(self):
+        for ipv6 in (False, True):
+            family = socket.AF_INET6 if ipv6 else socket.AF_INET
+            src = ('2001:db8::1' if ipv6 else '192.0.2.1', 12345)
+            dst = ('2001:db8::3' if ipv6 else '192.0.2.3', 862)
+            addresses = socket.inet_pton(family, src[0]) + socket.inet_pton(family, dst[0])
+            header = 40 if ipv6 else 20
+            payload = bytes(1300 - header - 8)
+            udp = struct.pack('!HHHH', src[1], dst[1], 1300 - header, 0) + payload
+            ip = (struct.pack('!IHBB', 6 << 28, len(udp), 17, 64) if ipv6 else
+                  struct.pack('!BBHHHBBH', 0x45, 0, 1300, 0, 0, 64, 17, 0))
+            datagram = ip + addresses + udp
+            budget = dict(ip_limit=1301, unused_bytes=1, udp_payload_bytes=len(payload))
+            observed = wire.verify_mtu_datagram(datagram, payload, src, dst, budget)
+            self.assertEqual(observed['ip_bytes'], 1300)
+            for offset in [0, 5 if ipv6 else 3, 6 if ipv6 else 7, header - 1,
+                           header, header + 2, header + 5, -1]:
+                damaged = bytearray(datagram)
+                damaged[offset] ^= 0x10
+                with self.subTest(ipv6=ipv6, offset=offset), self.assertRaises(wire.WireError):
+                    wire.verify_mtu_datagram(damaged, payload, src, dst, budget)
+            with self.assertRaises(wire.WireError):
+                wire.verify_mtu_datagram(datagram, payload, src, dst, dict(budget, ip_limit=1500))
+
+    def test_mtu_profile_refuses_parent_namespace_before_starting_processes(self):
+        with mock.patch.dict(wire.os.environ, STAMP_PARENT_NETNS='net:[123]'), \
+                mock.patch.object(wire.os, 'readlink', return_value='net:[123]'), \
+                mock.patch.object(wire.subprocess, 'Popen') as launch:
+            with self.assertRaisesRegex(wire.WireError, 'fresh network namespace'), wire.mtu_network():
+                self.fail('accepted parent network namespace')
+            launch.assert_not_called()
 
     def test_hmac_rfc4231_and_bit_reference(self):
         self.assertEqual(wire.digest(b'Hi There', bytes([11]) * 20).hex(),
@@ -143,7 +198,8 @@ class BerOracleChecks(unittest.TestCase):
             if case['mode'] != 'auth' or case['ip'] != '::1' or not case['explicit']:
                 continue
             for path in (('packets_received',), ('ber', 'disabled_by_peer'),
-                         ('ber', 'forward', 'packets_received'), ('ber', 'reverse', 'padding_bits'),
+                         ('ber', 'forward', 'packets_received'), ('ber', 'forward', 'padding_bits'),
+                         ('ber', 'reverse', 'padding_bits'),
                          ('ber', 'forward', 'bit_errors'), ('ber', 'reverse', 'bit_errors'),
                          ('ber', 'forward', 'burst_samples'), ('ber', 'reverse', 'packets_with_errors')):
                 value = copy.deepcopy(case['summary'])

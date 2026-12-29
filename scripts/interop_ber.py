@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent successor BER wire peer (Python standard library, Linux loopback)."""
+"""Independent successor BER wire peer (Linux loopback or isolated veth)."""
 import argparse
 import contextlib
 from datetime import datetime, timezone
@@ -355,9 +355,9 @@ def verify_sender_request(packet, mode, pattern, padding_size, expect_ber=True, 
     return pads[0]
 
 
-def peer_reply(request, mode, pattern, fault='valid', expect_ber=True, explicit=False):
+def peer_reply(request, mode, pattern, fault='valid', expect_ber=True, explicit=False, padding_size=60):
     value = metadata(4, 4, pattern if explicit else None)
-    padding = bytearray(pattern * (60 // len(pattern)))
+    padding = bytearray(pattern * (padding_size // len(pattern)))
     # Controlled reverse-path payload transform, outside TLV HMAC coverage.
     padding[0] ^= 1
     items = [(0, BER, value)] if expect_ber else []
@@ -384,7 +384,7 @@ def peer_reply(request, mode, pattern, fault='valid', expect_ber=True, explicit=
         items[0] = (0, BER, metadata(4, 4, pattern) + tlv(PATTERN, pattern, 0))
     elif fault == 'unavailable':
         items[0] = (0, BER, metadata(2, 0, pattern if explicit else None))
-        padding = bytearray(pattern * (60 // len(pattern)))
+        padding = bytearray(pattern * (padding_size // len(pattern)))
     items.append((0, 1, bytes(padding)))
     result = bytearray(encode_packet(mode, items, request=request))
     if fault == 'bad-mac':
@@ -468,15 +468,141 @@ def verify_sample_accounting(ber, behavior):
                     require(values[metric] is None, f'unavailable {direction} {metric} reported')
 
 
-def sender_case(binary, ip, mode, explicit, behavior, result):
+# The sender has one connected route and one more specific, MTU-limited
+# route per family. Both leave over the same veth with the same link MTU.
+LINK_MTU, PATH_MTU = 1500, 1301
+NETWORKS = (('192.0.2.1', '192.0.2.2', '192.0.2.3', 24),
+            ('2001:db8::1', '2001:db8::2', '2001:db8::3', 64))
+
+
+def mtu_configurations():
+    for source, direct, limited, _ in NETWORKS:
+        for ip, mode, explicit in itertools.product((direct, limited), MODES, (False, True)):
+            yield dict(role='sender', ip=ip, source=source, mode=mode, explicit=explicit,
+                       behavior='baseline', link_mtu=LINK_MTU,
+                       route_mtu=PATH_MTU if ip == limited else None)
+
+
+@contextlib.contextmanager
+def mtu_network():
+    """Create the peer and sender in separate private network namespaces."""
+    parent = os.getenv('STAMP_PARENT_NETNS')
+    current = os.readlink('/proc/self/ns/net')
+    require(parent and parent != current and socket.if_nameindex() == [(1, 'lo')],
+            '--mtu-netns requires a fresh network namespace and STAMP_PARENT_NETNS')
+    with subprocess.Popen(['unshare', '--net', 'cat'], stdin=subprocess.PIPE) as holder:
+        try:
+            ns = f'/proc/{holder.pid}/ns/net'
+            deadline = time.monotonic() + 3
+            while os.readlink(ns) == current:
+                require(holder.poll() is None and time.monotonic() < deadline,
+                        'sender namespace did not start')
+                time.sleep(.01)
+            prefix = ['nsenter', f'--net={ns}']
+
+            def ip(*args, sender=False):
+                command = [*(prefix if sender else []), 'ip', *args]
+                return subprocess.check_output(command, timeout=5)
+
+            # The pair disappears with the sender namespace, including on failure.
+            ip('link', 'add', 'ber-rx', 'type', 'veth', 'peer', 'name', 'ber-tx',
+               'netns', str(holder.pid))
+            ip('link', 'set', 'ber-rx', 'mtu', str(LINK_MTU), 'up')
+            ip('link', 'set', 'ber-tx', 'mtu', str(LINK_MTU), 'up', sender=True)
+            link, = json.loads(ip('-j', 'link', 'show', 'dev', 'ber-tx', sender=True))
+            require(link['mtu'] == LINK_MTU, 'wrong sender link MTU')
+            routes = {}
+            for source, direct, limited, mask in NETWORKS:
+                flags = ['nodad'] if ':' in source else []
+                ip('addr', 'add', f'{source}/{mask}', 'dev', 'ber-tx', *flags, sender=True)
+                for address in (direct, limited):
+                    ip('addr', 'add', f'{address}/{mask}', 'dev', 'ber-rx', *flags)
+                ip('route', 'add', limited, 'dev', 'ber-tx', 'mtu', str(PATH_MTU), sender=True)
+                for address in (direct, limited):
+                    route, = json.loads(ip('-j', 'route', 'get', address, sender=True))
+                    require(route['dev'] == 'ber-tx', 'unexpected sender interface')
+                    routes[address] = route
+            yield prefix, dict(link=link, routes=routes)
+        finally:
+            holder.terminate()
+
+
+def mtu_budget(case, pattern):
+    """Derive the maximum legal padding independently of the sender."""
+    ip_header = 40 if ':' in case['ip'] else 20
+    base = 112 if case['mode'] == 'auth' else 44
+    mac = 0 if case['mode'] == 'open' else 20
+    metadata_size = 12 + (4 + len(pattern) if case['explicit'] else 0)
+    fixed = base + mac + metadata_size + 4  # Extra Padding header
+    limit = case['link_mtu']
+    if case['route_mtu'] is not None:
+        limit = min(limit, case['route_mtu'])
+    available = limit - ip_header - 8 - fixed
+    require(pattern and available >= len(pattern), 'budget cannot hold one BER pattern')
+    padding = available // len(pattern) * len(pattern)
+    return dict(ip_limit=limit, udp_payload_bytes=fixed + padding,
+                padding_bytes=padding, unused_bytes=available - padding)
+
+
+def verify_mtu_datagram(datagram, payload, source, destination, budget):
+    """Match the captured IP packet to the UDP delivery, including length fields."""
+    ipv6 = ':' in destination[0]
+    family, header, address = (socket.AF_INET6, 40, 8) if ipv6 else (socket.AF_INET, 20, 12)
+    require(len(datagram) >= header + 8, 'short captured IP/UDP header')
+    if ipv6:
+        require(datagram[0] >> 4 == 6 and datagram[6] == 17, 'expected direct IPv6 UDP')
+        ip_bytes = header + int.from_bytes(datagram[4:6], 'big')
+    else:
+        require(datagram[0] == 0x45 and datagram[9] == 17, 'expected direct IPv4 UDP')
+        require(int.from_bytes(datagram[6:8], 'big') & 0x3fff == 0, 'fragmented IPv4 probe')
+        ip_bytes = int.from_bytes(datagram[2:4], 'big')
+    require(datagram[address:header] == socket.inet_pton(family, source[0]) +
+            socket.inet_pton(family, destination[0]), 'wrong IP endpoints')
+    sport, dport, udp_bytes = struct.unpack_from('!HHH', datagram, header)
+    require((sport, dport) == (source[1], destination[1]), 'wrong UDP ports')
+    require(ip_bytes == len(datagram) == budget['ip_limit'] - budget['unused_bytes'],
+            'wrong IP length for route budget')
+    require(udp_bytes == len(payload) + 8 == budget['udp_payload_bytes'] + 8,
+            'wrong UDP length for route budget')
+    require(datagram[header + 8:] == payload, 'capture differs from delivered payload')
+    return dict(ip_bytes=ip_bytes, udp_bytes=udp_bytes, udp_payload_bytes=len(payload))
+
+
+def capture_probe(capture, payload, source, destination, budget, record):
+    # SOCK_DGRAM strips Ethernet framing. Ignore IPv6 neighbor discovery.
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        capture.settimeout(max(.001, deadline - time.monotonic()))
+        data = capture.recv(65535)
+        if ':' in destination[0] and data[6:7] == b'\x3a':
+            continue
+        record['ip_hex'] = data.hex()
+        record['observed'] = verify_mtu_datagram(data, payload, source, destination, budget)
+        return
+    raise WireError('missing probe capture')
+
+
+def sender_case(binary, case, result, prefix):
+    ip, mode = case['ip'], case['mode']
+    explicit, behavior = case['explicit'], case['behavior']
     pattern = bytes.fromhex('aa55cc330f') if explicit else DEFAULT
-    with tempfile.TemporaryDirectory(prefix='stamp-ber-peer-') as temporary, socket_for(ip) as peer:
-        directory = Path(temporary)
+    with contextlib.ExitStack() as stack:
+        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='stamp-ber-peer-')))
+        peer = stack.enter_context(socket_for(ip))
         count = 12 if behavior == 'gates' else 3
-        command = [str(binary), '--local-addr', ip, '--local-port', '0', '--remote-addr', ip,
-                   '--remote-port', str(peer.getsockname()[1]), '--count', str(count),
+        padding_size = 60
+        sizing = ['--ber-padding-size', str(padding_size)]
+        capture = None
+        if 'link_mtu' in case:
+            result['budget'] = mtu_budget(case, pattern)
+            padding_size = result['budget']['padding_bytes']
+            sizing = ['--ber-fill-mtu']
+            capture = stack.enter_context(socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM))
+            capture.bind(('ber-rx', 0x86dd if ':' in ip else 0x0800))
+        command = [*prefix, str(binary), '--local-addr', case.get('source', ip), '--local-port', '0',
+                   '--remote-addr', ip, '--remote-port', str(peer.getsockname()[1]), '--count', str(count),
                    '--send-delay', '100', '--timeout', '1', '--hwtstamp', 'off', '--ssid', '42',
-                   '--ber', '--ber-padding-size', '60', '--ber-interval', '1', '--output-format', 'json',
+                   '--ber', *sizing, '--ber-interval', '1', '--output-format', 'json',
                    '--auth-mode', 'A' if mode == 'auth' else 'O']
         command += key_args(directory, mode)
         if explicit:
@@ -492,8 +618,12 @@ def sender_case(binary, ip, mode, explicit, behavior, result):
             for ordinal, fault in enumerate(faults):
                 packet, source = receive(peer, result)
                 present = not (behavior in ('parent-u', 'child-u') and ordinal > 0)
-                verify_sender_request(packet, mode, pattern, 60, present, explicit)
-                reply = peer_reply(packet, mode, pattern, fault, present, explicit)
+                if capture is not None:
+                    require(source[0] == case['source'], 'wrong sender address')
+                    capture_probe(capture, packet, source, peer.getsockname(),
+                                  result['budget'], result['wire'][-1])
+                verify_sender_request(packet, mode, pattern, padding_size, present, explicit)
+                reply = peer_reply(packet, mode, pattern, fault, present, explicit, padding_size)
                 send(peer, reply, source, result)
                 if behavior == 'baseline':
                     send(peer, reply, source, result)  # same-sequence duplicates add no BER sample
@@ -503,7 +633,10 @@ def sender_case(binary, ip, mode, explicit, behavior, result):
                          if (value := json.loads(line)).get('type') == 'summary']
             require(len(summaries) == 1, 'missing/duplicate sender summary')
             result['summary'] = summaries[0]
-            verify_summary(summaries[0], behavior, 60)
+            if capture is not None:
+                require(summaries[0]['ber']['padding_bytes'] == padding_size,
+                        'reported padding differs from captured size')
+            verify_summary(summaries[0], behavior, padding_size)
             verify_sample_accounting(summaries[0]['ber'], behavior)
 
 
@@ -515,11 +648,11 @@ def configurations():
             yield dict(role='sender', ip=ip, mode=mode, explicit=explicit, behavior=behavior)
 
 
-def exercise(binary, vectors, case, result):
+def exercise(binary, vectors, case, result, prefix):
     if case['role'] == 'reflector':
         reflector_case(binary, case['ip'], case['mode'], case['stateful'], vectors, result)
     else:
-        sender_case(binary, case['ip'], case['mode'], case['explicit'], case['behavior'], result)
+        sender_case(binary, case, result, prefix)
 
 
 def main():
@@ -527,30 +660,44 @@ def main():
     parser.add_argument('--binary', type=Path)
     parser.add_argument('--report', type=Path)
     parser.add_argument('--write-vectors', action='store_true')
+    parser.add_argument('--mtu-netns', action='store_true',
+                        help='test automatic BER sizing in a fresh Linux network namespace')
     args = parser.parse_args()
     if args.write_vectors:
-        require(args.binary is None and args.report is None, 'vector generation is separate')
+        require(args.binary is None and args.report is None and not args.mtu_netns, 'vector generation is separate')
         VECTORS.write_text(json.dumps(make_vectors(), indent=2) + '\n')
         return 0
     if args.binary is None or args.report is None:
         parser.error('--binary and --report are required')
-    require(sys.platform == 'linux', 'Linux loopback profile required')
+    require(sys.platform == 'linux', 'Linux required')
     binary = args.binary.resolve(strict=True)
     fixture_bytes = VECTORS.read_bytes()
     fixture = json.loads(fixture_bytes)
     require(fixture == make_vectors(), 'frozen BER vectors differ; review before regenerating')
-    cases = list(configurations())
-    report = dict(schema_version=1, profile=fixture['profile'], started_utc=datetime.now(timezone.utc).isoformat(),
+    cases = list(mtu_configurations() if args.mtu_netns else configurations())
+    profile = 'successor-ber-mtu-v1' if args.mtu_netns else fixture['profile']
+    required = 24 if args.mtu_netns else 60
+    require(len(cases) == len({json.dumps(c, sort_keys=True) for c in cases}) == required,
+            'incomplete or duplicated BER case matrix')
+    report = dict(schema_version=1, profile=profile, started_utc=datetime.now(timezone.utc).isoformat(),
                   platform=platform.platform(), python=platform.python_version(), binary=str(binary),
                   binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
                   runner_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                   fixtures_sha256=hashlib.sha256(fixture_bytes).hexdigest(), expected_cases=len(cases),
                   completed=False, passed=0, failed=0, cases=[])
+    if args.mtu_netns:
+        with mtu_network() as (prefix, network):
+            report['network'] = network
+            return run_cases(args, binary, fixture, cases, report, prefix)
+    return run_cases(args, binary, fixture, cases, report, [])
+
+
+def run_cases(args, binary, fixture, cases, report, prefix):
     for case in cases:
         result = {**case, 'wire': [], 'passed': False}
         report['cases'].append(result)
         try:
-            exercise(binary, fixture['vectors'], case, result)
+            exercise(binary, fixture['vectors'], case, result, prefix)
             result['passed'] = True
         except (WireError, OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
             result['error'] = str(error)

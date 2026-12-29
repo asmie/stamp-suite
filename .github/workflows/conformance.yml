@@ -143,6 +143,11 @@ jobs:
           python3 scripts/run_privileged_test.py pnet-artifacts.json pnet_nested_headers_test 1
           sudo -n unshare --net --fork env STAMP_PARENT_NETNS="$(readlink /proc/self/ns/net)"
           STAMP_PNET_HEADER_TESTS=1 TOKIO_WORKER_THREADS=2
+      - name: Check default BER probe sizes against link and route MTUs
+        run: |
+          cargo build --locked
+          sudo -n unshare --net --fork env STAMP_PARENT_NETNS="$(readlink /proc/self/ns/net)" \
+            python3 -I scripts/interop_ber.py --mtu-netns --binary target/debug/stamp-suite --report ber-mtu-default.json
       - name: Require default-profile IPv4 zero-checksum ingress
         run: |
           cargo test --locked --test zero_checksum_test --test sender_zero_checksum_test --no-run --message-format=json > zero-udp-artifacts.json
@@ -159,6 +164,11 @@ jobs:
           STAMP_ZERO_UDP_TESTS=1 TOKIO_WORKER_THREADS=2
       - name: Build all-feature namespace tests without root
         run: cargo test --locked --all-features --test netns_conformance --test route_mtu_test --test header_request_wire_test --test header_reflection_wire_test --test pnet_nested_headers_test --test zero_checksum_test --test sender_zero_checksum_test --test ecn_path_test --no-run --message-format=json > netns-artifacts.json
+      - name: Check all-features BER probe sizes against link and route MTUs
+        run: |
+          cargo build --locked --all-features
+          sudo -n unshare --net --fork env STAMP_PARENT_NETNS="$(readlink /proc/self/ns/net)" \
+            python3 -I scripts/interop_ber.py --mtu-netns --binary target/debug/stamp-suite --report ber-mtu-all-features.json
       - name: Require all-features directional ECN rewrites
         run: >-
           python3 scripts/run_privileged_test.py netns-artifacts.json ecn_path_test 1
@@ -232,3 +242,4 @@ jobs:
             netns-captures/
             lag-*.json
             ecn-captures/
+            ber-mtu-*.json

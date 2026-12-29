@@ -429,6 +429,44 @@ works. Black-box captures against Teaparty showed BER layouts incompatible
 with the successor profile, and no successor-profile exchange with another
 maintained application has been shown yet.
 
+### Automatic BER padding on a virtual link
+
+The `successor-ber-mtu-v1` profile runs the CLI sender with
+[`--ber-fill-mtu`](usage.md#automatic-ber-padding). It uses a fresh Linux
+network namespace for the Python peer and a second one for the sender.
+The two ends of the veth pair have an MTU of 1,500 bytes. For each address
+family, one destination uses that link MTU. A more specific route to the
+other destination has a configured MTU of 1,301 bytes. This tests a known
+route limit without relying on path discovery or changing any host routes.
+
+Build the binary first. On Linux with user namespaces enabled, `iproute2`
+and `util-linux`, run
+
+```sh
+cargo build --locked
+unshare -Urn --fork env STAMP_PARENT_NETNS="$(readlink /proc/self/ns/net)" \
+  python3 -I scripts/interop_ber.py --mtu-netns \
+  --binary target/debug/stamp-suite --report /tmp/ber-mtu.json
+```
+
+The 24 cases cover IPv4 and IPv6, both routes, open, keyed-open and
+authenticated packets, and default four-byte and advertised five-byte
+patterns. Each case sends three probes. The peer calculates the largest
+whole number of repetitions from the IP budget, the STAMP layout and the
+actual extension set. It compares each captured IP packet with the UDP
+delivery, checks both lengths and endpoints, and verifies the pattern,
+metadata and applicable HMACs. Each reply reports four forward errors
+and carries one reverse error. Duplicate replies must leave the sample
+counts, bit denominators and error totals unchanged.
+
+The report includes the sender's kernel link and route records, the
+expected budget for each case and each received probe's IP bytes and
+observed lengths. The privileged conformance job archives
+`ber-mtu-default.json` and `ber-mtu-all-features.json` in
+`privileged-test-artifacts`. The two routes are stable during each run.
+The [route MTU tests](testing-netns.md#reply-route-mtu-regression) cover
+changes between probes. Neither test measures physical link errors.
+
 ## Protocol sources and complementary coverage
 
 The encoder and checker are built from the frozen sources below, not from
