@@ -1263,6 +1263,17 @@ pub struct Configuration {
     )]
     pub ber_padding_size: usize,
 
+    /// Sender only. With --ber, fill each probe to the known route MTU
+    /// using as many whole pattern repetitions as fit. Requires room for
+    /// at least one repetition. Replaces the default 64-byte padding.
+    #[clap(
+        long,
+        conflicts_with = "ber_padding_size",
+        help_heading = "Bit Error Rate",
+        hide_short_help = true
+    )]
+    pub ber_fill_mtu: bool,
+
     /// BER computation interval in multiples of --send-delay (must be positive).
     /// On a reflector, set --send-delay to the expected probe interval.
     #[clap(
@@ -2043,8 +2054,9 @@ impl Configuration {
             if let Some(hex) = &self.ber_pattern {
                 pattern = BerPattern::Explicit(checked_ber_pattern("--ber-pattern", hex)?.into());
             }
-            if self.ber_padding_size == 0
-                || !self.ber_padding_size.is_multiple_of(pattern.bytes().len())
+            if !self.ber_fill_mtu
+                && (self.ber_padding_size == 0
+                    || !self.ber_padding_size.is_multiple_of(pattern.bytes().len()))
             {
                 return Err(invalid(
                     "ber_padding_size must be positive and a multiple of the pattern length",
@@ -2056,6 +2068,9 @@ impl Configuration {
 
     /// Extra Padding and BER (padding sizes, pattern, intervals, thresholds).
     fn validate_padding(&self) -> Result<(), ConfigurationError> {
+        if self.ber_fill_mtu && (!self.ber || self.is_reflector) {
+            return Err(invalid("--ber-fill-mtu requires --ber on a sender"));
+        }
         // clap's `conflicts_with` covers the CLI; a config file can set both.
         // BER owns the padding TLV when enabled: its pattern is what the
         // reflector XOR-compares, so a second, pseudorandom padding TLV would
@@ -2677,6 +2692,9 @@ impl Configuration {
                     path.display()
                 ))
             })?;
+            if file.ber_fill_mtu == Some(true) && file.ber_padding_size.is_some() {
+                return Err(invalid("ber_fill_mtu conflicts with ber_padding_size"));
+            }
             local_port_configured |= file.local_port.is_some();
             local_addr_configured |= file.local_addr.is_some();
             conf.merge_file(file, &matches);
@@ -2808,6 +2826,7 @@ impl Configuration {
             ber_pattern,
             ber_provisioned_pattern,
             ber_padding_size,
+            ber_fill_mtu,
             ber_interval,
             ber_bit_threshold,
             ber_packet_threshold,
@@ -2951,7 +2970,12 @@ impl Configuration {
         merge!(zero_udp_checksum);
         merge_opt!(ber_pattern);
         merge_opt!(ber_provisioned_pattern);
-        merge!(ber_padding_size);
+        // The two options select one padding policy. Either CLI choice
+        // overrides the other policy in the file.
+        if !user_set("ber_fill_mtu") && !user_set("ber_padding_size") {
+            merge!(ber_padding_size);
+            merge!(ber_fill_mtu);
+        }
         merge!(ber_interval);
         merge_opt!(ber_bit_threshold);
         merge_opt!(ber_packet_threshold);
@@ -3167,6 +3191,7 @@ pub struct FileConfiguration {
     pub ber_pattern: Option<String>,
     pub ber_provisioned_pattern: Option<String>,
     pub ber_padding_size: Option<usize>,
+    pub ber_fill_mtu: Option<bool>,
     pub ber_interval: Option<u32>,
     pub ber_bit_threshold: Option<f64>,
     pub ber_packet_threshold: Option<f64>,
@@ -3311,6 +3336,7 @@ pub const CONFIG_JSON_SCHEMA: &str = r##"{
     "zero_udp_checksum": { "type": "boolean" },
     "ber_pattern": { "type": "string", "pattern": "^(0x)?([0-9a-fA-F]{2}){4,}$" },
     "ber_provisioned_pattern": { "type": "string", "pattern": "^(0x)?([0-9a-fA-F]{2}){4,}$" },
+    "ber_fill_mtu": { "type": "boolean" },
     "ber_padding_size": { "type": "integer", "minimum": 0, "maximum": 65347 },
     "extra_padding": { "type": "integer", "minimum": 0, "maximum": 65347 },
     "ber_interval": { "type": "integer", "minimum": 1, "maximum": 4294967295 },

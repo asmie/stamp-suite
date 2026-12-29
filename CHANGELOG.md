@@ -7,6 +7,11 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Added
 
+- Senders can [fill BER probes to the route MTU](doc/usage.md#automatic-ber-padding)
+  with `--ber-fill-mtu`. Padding grows and shrinks in whole patterns as
+  the route changes. Rust callers constructing configuration literals
+  can set `ber_fill_mtu` to `false` in `Configuration` and `None` in
+  `FileConfiguration` to keep fixed padding.
 - Reflectors can enable [strict replay admission](doc/usage.md#strict-replay-admission)
   to reject ordinary duplicates and packets outside the replay window before
   they refresh a session or change its receive count. For Rust struct

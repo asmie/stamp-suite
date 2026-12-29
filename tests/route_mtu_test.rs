@@ -643,7 +643,7 @@ fn ber_reply(request: &[u8], mode: u8, tlvs: &[(u8, Vec<u8>)]) -> Vec<u8> {
     reply
 }
 
-async fn sender_ber_tracks_route_mtu(output: &StatsOutput) {
+async fn sender_ber_tracks_route_mtu(output: &StatsOutput, fill: bool) {
     for ip in ["127.0.0.1", "::1"] {
         for mode in 0..4 {
             for headers in [false, true] {
@@ -655,7 +655,11 @@ async fn sender_ber_tracks_route_mtu(output: &StatsOutput) {
                 conf.extra_padding = None;
                 conf.ber = true;
                 conf.ber_pattern = Some("123456789a".into());
-                conf.ber_padding_size = 2000;
+                if fill {
+                    conf.ber_fill_mtu = true;
+                } else {
+                    conf.ber_padding_size = 2000;
+                }
                 conf.timeout = 1;
                 // This case needs four outstanding probes for reordering.
                 // Type 12 warm-up waits for the preceding base reply.
@@ -735,7 +739,7 @@ async fn sender_ber_tracks_route_mtu(output: &StatsOutput) {
                     );
                     assert_eq!(direction.bit_errors, 0);
                 }
-                eprintln!("PASS sender BER ip={ip} mode={mode} headers={headers}: grow/shrink/restore, signatures, reordered denominators");
+                eprintln!("PASS sender BER ip={ip} mode={mode} headers={headers} fill={fill}: grow/shrink/restore, signatures, reordered denominators");
             }
 
             // A full pattern and its metadata fit at 1500 but not at 1280.
@@ -752,7 +756,11 @@ async fn sender_ber_tracks_route_mtu(output: &StatsOutput) {
                 conf.reflected_control_count = 1;
                 conf.ber = true;
                 conf.ber_pattern = Some("12".repeat(600));
-                conf.ber_padding_size = 1200;
+                if fill {
+                    conf.ber_fill_mtu = true;
+                } else {
+                    conf.ber_padding_size = 1200;
+                }
                 conf.validate().unwrap();
                 let changes = Arc::new(SenderMtuSteps {
                     next: vec![1280],
@@ -846,7 +854,9 @@ async fn live_sender_trims_restores_and_refuses_oversized_probes() {
     assert_eq!(unsafe { libc::geteuid() }, 0, "run inside unshare -Urn");
     loopback_mtu(1500);
     let output = StatsOutput::new(OutputFormat::Json).unwrap();
-    sender_ber_tracks_route_mtu(&output).await;
+    for fill in [false, true] {
+        sender_ber_tracks_route_mtu(&output, fill).await;
+    }
     sender_ber_drops_headers_before_refusing_the_last_pattern(&output).await;
     for ip in ["127.0.0.1", "::1"] {
         for mode in 0..4 {

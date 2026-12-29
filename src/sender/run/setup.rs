@@ -71,6 +71,7 @@ pub(super) async fn open_socket(
         .map_err(|e| crate::StartupError::io("Cannot register the socket", e))?;
 
     if conf.ber
+        || conf.ber_fill_mtu
         || !conf.attach_ext_hdr.is_empty()
         || !conf.reflected_fixed_hdr.is_empty()
         || !conf.reflected_ipv6_ext_hdr.is_empty()
@@ -437,19 +438,30 @@ pub(super) fn static_tlvs(
         .map_err(crate::StartupError::config)?;
     if conf.ber {
         let pattern = ber_pattern.bytes();
-        let padding = (0..conf.ber_padding_size)
-            .map(|i| pattern[i % pattern.len()])
-            .collect();
-        extra_tlvs.push(ExtraPaddingTlv { padding }.to_raw());
+        // Keep only one repetition in the automatic template. Materialize
+        // the full value once the actual IP and UDP budgets are known.
+        let repetitions = if conf.ber_fill_mtu {
+            1
+        } else {
+            conf.ber_padding_size / pattern.len()
+        };
+        extra_tlvs.push(RawTlv::new(
+            TlvType::ExtraPadding,
+            pattern.repeat(repetitions),
+        ));
         // Only explicit patterns travel on the wire (§5.3.1).
         let value = ResidualBerValue::request(RESIDUAL_BER_PATTERN_SUBTLV_TYPE, ber_pattern.wire())
             .and_then(|v| v.to_raw())
             .map_err(|e| crate::StartupError::config(format!("Invalid BER value: {e}")))?;
         extra_tlvs.push(value);
         log::info!(
-            "Residual BER enabled (Type {}, padding_size={}, pattern={})",
+            "Residual BER enabled (Type {}, padding={}, pattern={})",
             crate::tlv::RESIDUAL_BER_TLV_TYPE,
-            conf.ber_padding_size,
+            if conf.ber_fill_mtu {
+                "route MTU".to_owned()
+            } else {
+                conf.ber_padding_size.to_string()
+            },
             hex::encode(pattern)
         );
     }
@@ -470,6 +482,9 @@ pub(super) struct ProbeSize {
     pub(super) layout: crate::sizing::UdpLayout,
     /// STAMP base, generated HMAC and worst-case per-probe fields (UDP payload bytes).
     fixed: usize,
+    /// Included in `fixed`, reclaimed on automatic probes without a report.
+    report_bytes: usize,
+    fill_mtu: bool,
 }
 
 pub(super) fn probe_size(
@@ -507,12 +522,18 @@ pub(super) fn probe_size(
     let malformed = conf
         .malformed
         .map_or(0, |mode| malformed_tlv_bytes(mode).len());
+    let report_bytes = tlv(access_report, ACCESS_REPORT_TLV_VALUE_SIZE);
     let dynamic = tlv(conf.direct_measurement, DIRECT_MEASUREMENT_TLV_VALUE_SIZE)
-        + tlv(access_report, ACCESS_REPORT_TLV_VALUE_SIZE)
+        + report_bytes
         + control
         + malformed;
     let fixed = crate::sizing::stamp_len(base, dynamic, hmac_tlv_sent).ok_or_else(overflow)?;
-    Ok(ProbeSize { layout, fixed })
+    Ok(ProbeSize {
+        layout,
+        fixed,
+        report_bytes,
+        fill_mtu: conf.ber_fill_mtu,
+    })
 }
 
 impl ProbeSize {
@@ -523,30 +544,75 @@ impl ProbeSize {
         tlvs: &mut Vec<RawTlv>,
         mtu: usize,
         ber: Option<&crate::ber::Pattern>,
+        attach_access_report: bool,
     ) -> Result<usize, crate::StartupError> {
         let cap = self.layout.payload_cap(mtu);
+        let fixed = if self.fill_mtu && !attach_access_report {
+            self.fixed - self.report_bytes
+        } else {
+            self.fixed
+        };
         let flexible = ber
             .and_then(|pattern| {
                 let pad = tlvs.iter().find(|t| t.tlv_type == TlvType::ExtraPadding)?;
                 pad.value.len().checked_sub(pattern.bytes().len())
             })
             .unwrap_or(0);
-        let removed = enforce_egress_mtu(tlvs, cap, self.fixed, flexible);
+        let removed = enforce_egress_mtu(tlvs, cap, fixed, flexible);
         if let Some(pattern) = ber {
-            crate::ber::fit_padding(tlvs, cap, self.fixed, pattern)
-                .map_err(|e| crate::StartupError::io("Cannot fit the BER padding", e))?;
+            if self.fill_mtu {
+                fill_ber_padding(tlvs, cap, fixed, pattern.bytes())?;
+            } else {
+                crate::ber::fit_padding(tlvs, cap, fixed, pattern)
+                    .map_err(|e| crate::StartupError::io("Cannot fit the BER padding", e))?;
+            }
         }
         Ok(removed)
     }
 }
 
+/// Only the sender builds this template. Its validated pattern is already
+/// known, so sizing does not need to decode the BER metadata again.
+fn fill_ber_padding(
+    tlvs: &mut [RawTlv],
+    cap: usize,
+    fixed: usize,
+    pattern: &[u8],
+) -> Result<(), crate::StartupError> {
+    let total = crate::sizing::tlv_bytes(tlvs)
+        .and_then(|len| fixed.checked_add(len))
+        .ok_or_else(|| crate::StartupError::config("BER probe length overflow"))?;
+    let padding = tlvs
+        .iter_mut()
+        .find(|t| t.tlv_type == TlvType::ExtraPadding)
+        .ok_or_else(|| crate::StartupError::config("Missing BER padding TLV"))?;
+    let mandatory = total - padding.value.len();
+    let len = crate::sizing::whole_patterns(cap.saturating_sub(mandatory), pattern.len())
+        .filter(|&n| n > 0)
+        .ok_or_else(|| {
+            crate::StartupError::config(format!(
+                "Cannot fit the BER padding: UDP payload limit {cap} bytes, \
+                 mandatory fields {mandatory} bytes, pattern {} bytes",
+                pattern.len()
+            ))
+        })?;
+    if len != padding.value.len() {
+        padding.value = pattern.repeat(len / pattern.len());
+    }
+    Ok(())
+}
+
 fn startup_mtu(
     route: Option<u32>,
     header_requests: bool,
+    fill_mtu: bool,
     ipv6: bool,
 ) -> Result<usize, crate::StartupError> {
     match route {
         Some(mtu) => Ok(mtu as usize),
+        None if fill_mtu => Err(crate::StartupError::config(
+            "--ber-fill-mtu requires a known egress route MTU",
+        )),
         None if header_requests => Err(crate::StartupError::config(
             "Header reflection requires a known egress route MTU",
         )),
@@ -554,11 +620,16 @@ fn startup_mtu(
     }
 }
 
-/// Fits the static TLVs to the egress route MTU at startup: BER padding in
-/// whole pattern repetitions, then optional header requests. Returns the
-/// untrimmed TLVs to refit before each probe, when the route MTU is tracked,
-/// and how many header requests were removed. Header requests need a known
-/// MTU. Standalone BER retains the configured family fallback.
+/// Keep the startup budget with the TLVs fitted to it. This lets the
+/// sender validate the actual packet without a second lookup or refit.
+pub(super) struct InitialFit {
+    pub(super) template: Option<Vec<RawTlv>>,
+    pub(super) header_trimmed: usize,
+    pub(super) tracked_mtu: Option<u32>,
+}
+
+/// Header requests and automatic BER require a known route MTU. Fixed
+/// BER retains the family fallback when no kernel estimate is available.
 pub(super) fn fit_to_route(
     conf: &Configuration,
     socket: &UdpSocket,
@@ -566,18 +637,23 @@ pub(super) fn fit_to_route(
     size: ProbeSize,
     header_requests: bool,
     pattern: &crate::ber::Pattern,
-) -> Result<(Option<Vec<RawTlv>>, usize), crate::StartupError> {
+) -> Result<InitialFit, crate::StartupError> {
     let route_mtu = egress_mtu(socket);
     let mtu = startup_mtu(
         route_mtu,
         header_requests,
+        conf.ber_fill_mtu,
         conf.remote_ip().to_canonical().is_ipv6(),
     )?;
-    let template =
-        (header_requests || (conf.ber && route_mtu.is_some())).then(|| extra_tlvs.clone());
-    let removed = size.fit(extra_tlvs, mtu, conf.ber.then_some(pattern))?;
-    log_header_trim(removed, mtu);
-    Ok((template, removed))
+    let tracked_mtu = route_mtu.filter(|_| header_requests || conf.ber);
+    let template = tracked_mtu.map(|_| extra_tlvs.clone());
+    let header_trimmed = size.fit(extra_tlvs, mtu, conf.ber.then_some(pattern), true)?;
+    log_header_trim(header_trimmed, mtu);
+    Ok(InitialFit {
+        template,
+        header_trimmed,
+        tracked_mtu,
+    })
 }
 
 #[cfg(test)]
@@ -590,14 +666,49 @@ mod tests {
     };
 
     #[test]
-    fn unknown_mtu_requires_a_route_for_headers_only() {
+    fn unknown_mtu_rejects_header_requests_and_automatic_ber() {
         for ipv6 in [false, true] {
-            assert!(startup_mtu(None, true, ipv6).is_err());
+            assert!(startup_mtu(None, true, false, ipv6).is_err());
+            assert!(startup_mtu(None, false, true, ipv6).is_err());
             assert_eq!(
-                startup_mtu(None, false, ipv6).unwrap(),
+                startup_mtu(None, false, false, ipv6).unwrap(),
                 if ipv6 { 1280 } else { 1500 }
             );
-            assert_eq!(startup_mtu(Some(1170), true, ipv6).unwrap(), 1170);
+            assert_eq!(startup_mtu(Some(1170), true, true, ipv6).unwrap(), 1170);
+        }
+    }
+
+    #[test]
+    fn ber_fill_mtu_obeys_udp_limits_and_never_splits_a_pattern() {
+        for (ipv6, options, max_payload) in [(false, 0, 65_507), (true, 16, 65_511)] {
+            let size = ProbeSize {
+                layout: UdpLayout::new(ipv6, options).unwrap(),
+                fixed: 112 + 20,
+                report_bytes: 0,
+                fill_mtu: true,
+            };
+            for pattern in [Pattern::Default, Pattern::Explicit([1, 2, 3, 4, 5].into())] {
+                let bytes = pattern.bytes();
+                let mut probe = vec![
+                    ResidualBerValue::request(RESIDUAL_BER_PATTERN_SUBTLV_TYPE, pattern.wire())
+                        .unwrap()
+                        .to_raw()
+                        .unwrap(),
+                    RawTlv::new(TlvType::ExtraPadding, bytes.to_vec()),
+                ];
+                let mandatory = 112 + 20 + probe[0].wire_size() + 4;
+                let headers = if ipv6 { 48 + options } else { 28 };
+                let minimum = headers + mandatory + bytes.len();
+                for mtu in [minimum, minimum + 1, 1500, usize::MAX, minimum] {
+                    assert_eq!(size.fit(&mut probe, mtu, Some(&pattern), false).unwrap(), 0);
+                    let available = (mtu - headers).min(max_payload) - mandatory;
+                    assert_eq!(probe[1].value, bytes.repeat(available / bytes.len()));
+                }
+                assert!(size
+                    .fit(&mut probe, minimum - 1, Some(&pattern), false)
+                    .is_err());
+                assert!(fill_ber_padding(&mut probe, usize::MAX, usize::MAX, bytes).is_err());
+            }
         }
     }
 
@@ -618,13 +729,15 @@ mod tests {
         ];
         let size = ProbeSize {
             layout: UdpLayout::new(true, 16).unwrap(),
+            report_bytes: 0,
+            fill_mtu: false,
             fixed: crate::sizing::stamp_len(AUTH_BASE_SIZE, 0, true).unwrap(),
         };
         let minimum = 40 + 16 + 8 + 112 + 20 + template[0].wire_size() + 4 + bytes.len();
         for (extra, removed, repetitions) in [(0, 1, 1), (23, 1, 5), (24, 0, 1), (69, 0, 10)] {
             let mut probe = template.clone();
             assert_eq!(
-                size.fit(&mut probe, minimum + extra, Some(&pattern))
+                size.fit(&mut probe, minimum + extra, Some(&pattern), false)
                     .unwrap(),
                 removed
             );
@@ -633,6 +746,8 @@ mod tests {
             assert_eq!(probe[1].value, bytes.repeat(repetitions));
         }
         let mut probe = template;
-        assert!(size.fit(&mut probe, minimum - 1, Some(&pattern)).is_err());
+        assert!(size
+            .fit(&mut probe, minimum - 1, Some(&pattern), false)
+            .is_err());
     }
 }

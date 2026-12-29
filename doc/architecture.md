@@ -1006,9 +1006,14 @@ a completed interval that goes above a threshold raises an alarm. Empty
 windows are left out, and the current partial window never raises alarms. See
 [retention](statistics.md#memory-and-ber-history).
 
-On Linux, Windows and macOS (native IPv6) the sender shrinks its padding by
-whole pattern repetitions to fit the connected route MTU, and refits it when
-the MTU changes. If keeping every header request would leave less than
+On Linux, Windows and supported macOS IPv6 sockets the sender fits whole
+pattern repetitions to the connected route MTU. Fixed padding can shrink
+and return to the configured size. [Automatic padding](usage.md#automatic-ber-padding)
+keeps one repetition in the original template and fills the available
+space after header selection. The startup check uses the same MTU as the
+initial fit. Each send reads the route MTU again. When that value and
+the presence of an Access Report are unchanged, the sender reuses the
+fitted automatic padding. If keeping every header request would leave less than
 one full pattern, the sender drops header requests from the end until
 one pattern fits. The reflector removes optional reflected headers before
 shrinking padding. Standalone BER replies need room for at least one full

@@ -174,6 +174,47 @@ fn example_configs_load_and_cli_overrides_file_values() {
 }
 
 #[test]
+fn ber_fill_mtu_selects_one_sender_padding_policy() {
+    let auto = "--ber-fill-mtu";
+    assert!(!Configuration::parse_from(["test", "--ber"]).ber_fill_mtu);
+    for args in [
+        vec!["test", auto],
+        vec!["test", "--is-reflector", "--ber", auto],
+        vec!["test", "--ber", auto, "--extra-padding", "4"],
+        vec!["test", "--ber", auto, "--ber-padding-size", "64"],
+    ] {
+        assert!(load_from_args(&args).is_err());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("ber.toml");
+    let path = file.to_str().unwrap();
+    let config = "ber = true\nber_pattern = '0123456789'\n";
+    std::fs::write(&file, format!("{config}ber_fill_mtu = true\n")).unwrap();
+    assert!(
+        load_from_args(&["test", "--config", path])
+            .unwrap()
+            .ber_fill_mtu
+    );
+    let fixed = load_from_args(&["test", "--config", path, "--ber-padding-size", "15"]).unwrap();
+    assert!(!fixed.ber_fill_mtu);
+    assert_eq!(fixed.ber_padding_size, 15);
+    std::fs::write(&file, format!("{config}ber_padding_size = 15\n")).unwrap();
+    assert!(
+        load_from_args(&["test", "--config", path, auto])
+            .unwrap()
+            .ber_fill_mtu
+    );
+    std::fs::write(
+        &file,
+        "ber = true\nber_padding_size = 64\nber_fill_mtu = true\n",
+    )
+    .unwrap();
+    assert!(load_from_args(&["test", "--config", path]).is_err());
+    let schema: serde_json::Value = serde_json::from_str(CONFIG_JSON_SCHEMA).unwrap();
+    assert_eq!(schema["properties"]["ber_fill_mtu"]["type"], "boolean");
+}
+
+#[test]
 fn ber_configuration_rejects_invalid_patterns_and_intervals() {
     use clap::Parser;
     for extra in [

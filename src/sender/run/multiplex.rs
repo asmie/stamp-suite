@@ -109,8 +109,7 @@ async fn run_members(
             mode.clone(),
             transport.clone(),
             Some(rx),
-        )
-        .await?;
+        )?;
         #[cfg(target_os = "linux")]
         {
             run.egress = member.egress;

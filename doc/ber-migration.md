@@ -100,7 +100,10 @@ in padding size also drops the sample for symmetric probes. When you set
 both directions unavailable for that reply. An impossible forward count
 or burst alone leaves usable reverse padding eligible for measurement.
 The sender fits whole pattern repetitions to the route MTU after
-accounting for the BER TLV itself.
+accounting for the BER TLV itself. Fixed padding still defaults to 64 bytes.
+Use [automatic padding](usage.md#automatic-ber-padding) to let the sender
+grow the padding to the available route budget. This requires a kernel
+MTU estimate even when no reflected headers are requested.
 
 With Type 12, the sender accepts a reply with resized, empty or omitted
 padding if the reflector acknowledges the control and reports no conformance
@@ -255,5 +258,5 @@ other implementation the draft names, was not available for testing.
   signing defect in stateful BER error replies, since fixed.
 - The [BER conformance matrix](conformance/draft-stamp-ber.md), which records
   five Partial rows covering zero-checksum validation, platform MTU support,
-  Type 12 sizing and pacing, physical LAG members and automatic padding to
-  the link MTU.
+  Type 12 sizing and pacing, physical LAG members and verification of
+  automatic padding against link and path limits.

@@ -451,8 +451,12 @@ off) and authenticated modes. It checks exact size budgets, that Types 13/14
 are removed and restored in order, that mandatory padding is kept, the dynamic
 Direct Measurement and Type 12 fields, and the final base and TLV signatures.
 The peer returns a matching base reply between Type 12 probes. The separate
-BER reordering case omits Type 12 to keep four probes outstanding, then
-checks each reply against the padding length sent at its original MTU.
+BER reordering case runs with both fixed and automatic padding. It omits
+Type 12 to keep four probes outstanding, alternates between MTUs of 1280
+and 1500 bytes and checks each reply against its original padding length.
+Each probe leaves fewer than five bytes unused with the five-byte pattern.
+Both policies also exercise a 600-byte pattern that cannot fit alongside
+its metadata at 1280 bytes.
 The IPv6 cases attach a real default Hop-by-Hop header and count it in the full
 packet budget. Extra IPv4 cases remove every request at startup and check that
 requests come back when the MTU increases. Mandatory fields that are one byte

@@ -395,6 +395,16 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     positive whole patterns and no-fit errors. Check exact bytes, requested
     versus observed size and denominator accounting with the independent
     [BER peer](../scripts/interop_ber.py).
+
+    **28a implemented.** [Automatic BER padding](usage.md#automatic-ber-padding)
+    fills the connected route MTU in whole patterns. Linux namespace tests
+    exercise route changes, optional headers, HMAC, refusal when a pattern
+    cannot fit and reordered replies in both address families.
+
+    **28b planned.** Exercise a path ceiling below the outgoing link MTU.
+    Extend the independent BER peer to check the requested budget, actual
+    wire lengths, pattern bytes and directional denominators.
+
 29. **Qualify combined BER operation.** Exercise Type 12 sizing and pacing,
     physical LAG members, pattern changes, burst length and independent
     directional exclusions. Inject known payload errors on one member and

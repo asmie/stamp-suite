@@ -106,3 +106,63 @@ async fn refused_probes_share_the_send_failure_budget_without_pending_state() {
     sender.send_probe(false).await.unwrap();
     assert_eq!(sender.consecutive_send_errors, 0);
 }
+
+#[tokio::test]
+async fn ber_fill_mtu_refits_for_access_reports_and_reuses_stable_padding() {
+    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let conf = Configuration::parse_from([
+        "test",
+        "--local-addr",
+        "127.0.0.1",
+        "--local-port",
+        "0",
+        "--remote-addr",
+        "127.0.0.1",
+        "--remote-port",
+        &peer.local_addr().unwrap().port().to_string(),
+        "--hwtstamp",
+        "off",
+        "--ber",
+        "--ber-fill-mtu",
+        "--ber-provisioned-pattern",
+        "0102030405",
+        "--access-report",
+        "1",
+    ]);
+    let mut run = SenderRun::open(
+        Arc::new(conf),
+        SenderObservers::default(),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    let padding = |run: &SenderRun| {
+        let value = &run
+            .extra_tlvs
+            .iter()
+            .find(|t| t.tlv_type == TlvType::ExtraPadding)
+            .unwrap()
+            .value;
+        (value.as_ptr(), value.len())
+    };
+    let mut previous = None;
+    for report in [true, false, false, true] {
+        let mtu = run.prepare_probe_tlvs(report).await.unwrap().unwrap();
+        let cap = (mtu - 28).min(65_507);
+        // Open base, BER without a sub-TLV, Extra Padding header and
+        // the optional eight-octet Access Report.
+        let overhead = 44 + 12 + 4 + usize::from(report) * 8;
+        let expected = (cap - overhead) / 5 * 5;
+        let (buffer, len) = padding(&run);
+        assert_eq!(len, expected);
+        let packet = run.build_probe(0, report);
+        assert_eq!(packet.len(), overhead + expected);
+        assert_eq!(&packet[48..48 + len], [1, 2, 3, 4, 5].repeat(len / 5));
+        if let Some((false, old_buffer)) = previous {
+            if !report {
+                assert_eq!(buffer, old_buffer);
+            }
+        }
+        previous = Some((report, buffer));
+    }
+}

@@ -2099,6 +2099,41 @@ See [measurement semantics](measurements.md#integrity-and-ber)
 and [migration details](ber-migration.md). Upgrade both endpoints when
 moving from 1.0.x or 1.1.x.
 
+### Automatic BER padding
+
+To fill a probe with as many complete patterns as the connected route
+allows, add `--ber-fill-mtu` to a BER sender. For example, to advertise
+a five-byte pattern and send ten probes, run
+
+```sh
+stamp-suite --remote-addr 192.0.2.20 --count 10 --ber --ber-fill-mtu --ber-pattern 0123456789
+```
+
+In TOML, set `ber = true` and `ber_fill_mtu = true`. Choose either
+automatic padding or an explicit `--ber-padding-size` (`ber_padding_size`)
+in each configuration source. A CLI choice overrides the file's choice.
+Without either setting, the sender requests 64 bytes of padding.
+
+The sender reads the kernel route MTU before each send. It accounts for
+IP and UDP headers, attached IPv6 extension headers, the STAMP base, all
+transmitted TLVs and any HMAC. It reserves one full pattern before
+choosing optional header requests. Any remaining space smaller than a
+pattern stays unused. The UDP payload limit also applies.
+
+For example, with a 1,500-byte IPv4 MTU, an open probe using the default
+pattern and no other options has 1,412 bytes of padding. IP and UDP use
+28 bytes, the base uses 44, the BER TLV uses 12 and the padding header
+uses four. The reported `ber.padding_bytes` is the latest successfully
+sent BER padding length, or the startup length before the first send.
+Each sample uses the [original probe's padding length](measurements.md#reading-sender-ber-counters).
+
+Automatic sizing requires a known route MTU and space for at least one
+pattern at startup. A missing or insufficient budget during a run skips
+that probe. Eight consecutive skips or send errors stop the run. The
+kernel estimate can differ from the actual path MTU or the return route.
+This option controls the sender's request size. Type 12 reply sizing
+remains independent.
+
 ### Reflector BER reporting
 
 The reflector automatically reports forward results for Type 15 requests.

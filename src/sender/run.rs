@@ -259,6 +259,9 @@ pub(super) struct SenderRun {
     /// probe fits this template to the current MTU, including after growth.
     probe_template: Option<Vec<RawTlv>>,
     probe_size: setup::ProbeSize,
+    /// Reuse automatic padding only after confirming the current route MTU
+    /// and whether the probe carries an Access Report.
+    last_fill: Option<(u32, bool)>,
     header_trimmed: usize,
     ber: Option<BerCollector>,
     report_timer: Option<tokio::time::Interval>,
@@ -305,10 +308,9 @@ impl SenderRun {
             transport,
             None,
         )
-        .await
     }
 
-    async fn from_transport(
+    fn from_transport(
         shared_conf: Arc<Configuration>,
         observers: SenderObservers,
         shutdown: CancellationToken,
@@ -420,7 +422,7 @@ impl SenderRun {
             access_report_state.is_some(),
             dynamic_control,
         )?;
-        let (probe_template, header_trimmed) = setup::fit_to_route(
+        let initial = setup::fit_to_route(
             conf,
             &socket,
             &mut extra_tlvs,
@@ -462,7 +464,7 @@ impl SenderRun {
             tokio::time::interval_at(tokio::time::Instant::now() + period, period)
         });
 
-        let mut run = Self {
+        let run = Self {
             conf: Arc::clone(&shared_conf),
             label: None,
             #[cfg(windows)]
@@ -520,9 +522,13 @@ impl SenderRun {
             budget_until: None,
             destination: None,
             extra_tlvs,
-            probe_template,
+            probe_template: initial.template,
             probe_size,
-            header_trimmed,
+            last_fill: initial
+                .tracked_mtu
+                .filter(|_| conf.ber_fill_mtu)
+                .map(|mtu| (mtu, conf.access_report.is_some())),
+            header_trimmed: initial.header_trimmed,
             ber,
             report_timer,
             observers,
@@ -531,8 +537,10 @@ impl SenderRun {
         };
         // At startup a probe that cannot fit the route is a configuration
         // error; during the run the same checks only skip probes.
-        let route_mtu = run.prepare_probe_tlvs().await?;
-        run.validate_probe_size(run.build_probe(0, true).len(), route_mtu)??;
+        run.validate_probe_size(
+            run.build_probe(0, true).len(),
+            initial.tracked_mtu.map(|mtu| mtu as usize),
+        )??;
         Ok(run)
     }
 
@@ -998,7 +1006,7 @@ impl SenderRun {
         &mut self,
         attach_access_report: bool,
     ) -> Result<(), crate::StartupError> {
-        let route_mtu = match self.prepare_probe_tlvs().await {
+        let route_mtu = match self.prepare_probe_tlvs(attach_access_report).await {
             Ok(mtu) => mtu,
             Err(refusal) => return self.refuse_probe(refusal, attach_access_report),
         };
@@ -1500,10 +1508,13 @@ impl SenderRun {
     }
 
     /// Fits BER padding and Type 13/14 requests to the current route MTU.
-    /// Each probe starts from the original TLVs, allowing padding and header
-    /// requests to return after a temporary decrease in the route budget.
+    /// Refit from the original TLVs when the budget changes so padding and
+    /// header requests can return after a temporary decrease.
     /// A failed lookup refuses the probe; a stale budget cannot authorize it.
-    async fn prepare_probe_tlvs(&mut self) -> Result<Option<usize>, crate::StartupError> {
+    async fn prepare_probe_tlvs(
+        &mut self,
+        attach_access_report: bool,
+    ) -> Result<Option<usize>, crate::StartupError> {
         if self.probe_template.is_none() {
             return Ok(None);
         }
@@ -1519,12 +1530,24 @@ impl SenderRun {
         };
         match mtu {
             Some(mtu) => {
+                let fill = self
+                    .conf
+                    .ber_fill_mtu
+                    .then_some((mtu, attach_access_report));
+                if fill.is_some() && self.last_fill == fill {
+                    return Ok(Some(mtu as usize));
+                }
+                // A failed refit must not leave the previous budget cached
+                // against a partially rebuilt TLV list.
+                self.last_fill = None;
                 self.extra_tlvs.clone_from(template);
                 let removed = self.probe_size.fit(
                     &mut self.extra_tlvs,
                     mtu as usize,
                     self.ber.as_ref().map(|ber| &ber.pattern),
+                    attach_access_report,
                 )?;
+                self.last_fill = fill;
                 if removed != self.header_trimmed {
                     log_header_trim(removed, mtu as usize);
                     self.header_trimmed = removed;
