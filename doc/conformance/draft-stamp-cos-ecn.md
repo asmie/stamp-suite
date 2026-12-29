@@ -626,3 +626,49 @@ against 3,538 in the second period. Reversing the start order gave it
 probes per period across all offsets and orders. These results rule out
 assuming that changing one peer fixes starvation. The rate policy stays
 in the simulator.
+
+### Reverse bursts and reordered replies
+
+The [reverse burst tests](../../src/sender/ecn/tests/replay/closed_loop/reverse.rs)
+extend the closed-loop simulation to multiple distinct copies per probe.
+Run the tests and print the phase and first ECT(0) send time for each
+false switch with
+
+```sh
+cargo test --locked --lib ecn::tests::replay::closed_loop::reverse -- --nocapture --test-threads=1
+```
+
+The ECT(1) candidate takes one forward EC2 outcome from the earliest
+arriving copy. A later send window that finishes first waits for the
+older window before either decision takes effect. Classic processes
+copies in arrival order, breaking ties in transmission order. A CE mark
+in either direction counts once per copy, including on a later copy.
+Only the first arrival updates the RTT estimate and can earn recovery.
+
+**False switches.** Each trial starts at 16 probes per reference RTT.
+Three replies leave 1 ms apart. During the first two RTTs the simulator
+applies forward CE in slots 0 and 1 without adding forward queue delay.
+It adds return delay to replies for probes sent in four consecutive
+slots, wrapping around the 16-slot period. The tests sweep all 16
+starting positions. Each trial runs until the first Classic send or
+eight RTTs. The table shows results with all three copies delayed.
+
+| RTT | Extra return delay | Phases with a false switch | First ECT(0) send |
+|---:|---:|---:|---:|
+| 16 ms | 0 or 3 ms | 0 of 16 each | None |
+| 16 ms | 4 ms | 3 of 16 | 50.86–52.96 ms |
+| 16 ms | 8 ms | 3 of 16 | 50.86–56.96 ms |
+| 64 ms | 0 or 3 ms | 0 of 16 each | None |
+| 64 ms | 4 ms | 3 of 16 | 199.85–203.44 ms |
+| 64 ms | 8 ms | 3 of 16 | 203.44–203.85 ms |
+
+Only starting positions 0, 14 and 15 covered both marked slots.
+Delaying just the first two copies caused no switches. The third copy
+could overtake them and limit the extra delay to 2 ms. Adding reverse
+CE to the selected bursts left switch times unchanged. With reverse CE
+alone the candidate kept its initial rate in every trial.
+
+These are deterministic counterexamples to locating a queue from RTT
+and forward CE. The phase counts do not estimate a live false-positive
+rate. The simulation assumes admitted copies, fixed spacing and no
+loss in the burst sweep. Scalable pacing remains disabled.

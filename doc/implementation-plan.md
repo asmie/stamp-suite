@@ -358,10 +358,12 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     in the measured periods when both senders used it. Mixed policies
     still starved a sender. Live Classic pacing remains unchanged.
 
-    **26f planned.** Test reverse bursts in the closed-loop simulation.
-    Separate forward marks from return-path delay and marks, check
-    reordered feedback and measure false switches to Classic. Keep
-    scalable pacing disabled while coexistence remains unresolved.
+    **26f implemented.** The [reverse burst tests](conformance/draft-stamp-cos-ecn.md#reverse-bursts-and-reordered-replies)
+    separate forward CE, return delay and reverse CE across reordered
+    copies. Delaying all copies by 4 or 8 ms triggered false switches
+    in three of 16 phases at each RTT. Reverse CE alone caused none.
+    Keep scalable pacing disabled. Shared-queue detection, coexistence
+    and full response qualification remain open.
 
 ## F. Residual BER and packet-size distributions
 

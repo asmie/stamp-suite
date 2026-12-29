@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 
 mod detection;
 mod recovery;
+mod reverse;
 
 const PERIOD: Duration = Duration::from_secs(5);
 
@@ -39,10 +40,17 @@ impl QueueDetector {
     }
 }
 
+struct ReplyCopy {
+    // From probe send to arrival, including any reflector spacing.
+    delay: Duration,
+    reverse_ce: bool,
+}
+
 struct Receipt {
     sent: Duration,
     at: Duration,
     marked: bool,
+    first: bool,
 }
 
 struct Flow {
@@ -85,30 +93,64 @@ impl Flow {
     }
 
     fn send(&mut self, reply: Option<(Duration, bool)>, cos: &[CosObservation; 2]) {
+        match reply {
+            Some((delay, forward_ce)) => self.send_burst(
+                forward_ce,
+                &[ReplyCopy {
+                    delay,
+                    reverse_ce: false,
+                }],
+                cos,
+            ),
+            None => self.send_burst(false, &[], cos),
+        }
+    }
+
+    // Distinct, admitted copies in reflector transmission order. A tie
+    // in arrival time goes to the earlier transmission.
+    fn send_burst(&mut self, forward_ce: bool, copies: &[ReplyCopy], cos: &[CosObservation; 2]) {
         let sent = self.due;
         self.last = sent;
         self.due += self.model.next_probe().1;
+        let first = copies.iter().enumerate().min_by_key(|(_, c)| c.delay);
         match self.model.mode {
             Mode::Scalable { .. } => {
                 if self.windows.back().is_none_or(|w| sent >= w.end) {
-                    self.windows.push_back(Window::new(sent, self.model.rtt));
+                    let mut window = Window::new(sent, self.model.rtt);
+                    // A later group can finish first but cannot take
+                    // effect before the previous group retires.
+                    if let Some(previous) = self.windows.back() {
+                        window.closed = window.closed.max(previous.closed);
+                    }
+                    self.windows.push_back(window);
                 }
+                // Reverse CE is outside the candidate's forward EC2 fraction.
                 self.windows.back_mut().unwrap().record(Probe {
                     sent,
                     local: Some(1),
-                    first: reply
-                        .map(|(delay, marked)| (sent + delay, Some(cos[usize::from(marked)]))),
+                    first: first.map(|(_, c)| (sent + c.delay, Some(cos[usize::from(forward_ce)]))),
                 });
             }
             Mode::Classic(_) => {
                 self.first_classic_send.get_or_insert(sent);
-                let (delay, marked) = reply.expect("Classic FIFO cases deliver every packet");
-                assert!(delay < TIMEOUT);
-                self.receipts.push_back(Receipt {
-                    sent,
-                    at: sent + delay,
-                    marked,
-                });
+                let (first, _) = first.expect("Classic cases deliver at least one reply");
+                for (i, copy) in copies.iter().enumerate() {
+                    assert!(copy.delay < TIMEOUT);
+                    let receipt = Receipt {
+                        sent,
+                        at: sent + copy.delay,
+                        marked: forward_ce || copy.reverse_ce,
+                        first: i == first,
+                    };
+                    // Keep the FIFO path O(1). Insert overtaking replies
+                    // after existing ties, preserving send order.
+                    if self.receipts.back().is_none_or(|r| r.at <= receipt.at) {
+                        self.receipts.push_back(receipt);
+                    } else {
+                        let index = self.receipts.partition_point(|r| r.at <= receipt.at);
+                        self.receipts.insert(index, receipt);
+                    }
+                }
             }
         }
     }
@@ -139,10 +181,12 @@ impl Flow {
                 unreachable!()
             };
             let (sent, received) = (origin + r.sent, origin + r.at);
-            classic.on_first_reply(sent, received);
+            if r.first {
+                classic.on_first_reply(sent, received);
+            }
             if r.marked {
                 classic.on_ce(sent, received);
-            } else {
+            } else if r.first {
                 if self.rate_recovery {
                     let gap = classic.controller.current_interval();
                     let next = super::additive_rate_gap(self.model.rtt, gap);
