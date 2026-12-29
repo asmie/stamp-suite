@@ -477,3 +477,52 @@ to the Classic controller for one capped doubling. Outstanding ECT(1)
 groups cannot undo that decision. The replay does not test actual
 socket remarking, shared-queue detection, variable sizes, reverse bursts
 or fairness under competing traffic.
+
+### Closed-loop simulation
+
+The [closed-loop tests](../../src/sender/ecn/tests/replay/closed_loop.rs)
+use the same observation windows and candidate controller. Each interval
+now determines the next simulated send. Feedback arriving at a send
+deadline applies first. Backoff can extend that deadline and recovery
+can shorten subsequent gaps. Run the tests and print the measurements with
+
+```sh
+cargo test --locked --lib ecn::tests::replay::closed_loop -- --nocapture --test-threads=1
+```
+
+**Recovery after one mark.** With a fixed return delay, measure from the
+first send after an extended gap to the first send after a gap back at
+the initial interval. The warm run starts with 128 clean windows. Times
+below are simulated milliseconds, rounded to two decimal places.
+
+| RTT | Probes per RTT | Cold start | After warm-up |
+|---:|---:|---:|---:|
+| 16 ms | 8 | 66.75 | 18.06 |
+| 16 ms | 64 | 496.13 | 16.26 |
+| 64 ms | 8 | 267.01 | 72.26 |
+| 64 ms | 64 | 1984.53 | 65.04 |
+
+**Shared queue.** Two flows send equal-size probes into a FIFO serving
+one packet per millisecond. Waiting at least 2 ms on entry causes a CE
+mark. Queue wait adds to the reference RTT. The second flow starts half
+an initial interval later. The test reverses start order and repeats
+each case with two instances of the sender's Classic controller. It
+counts departures in two consecutive five-second periods after a
+five-second warm-up.
+
+At half capacity each flow delivered 1,250 probes per period with no
+marks. At twice capacity each flow initially requested 1,000 probes/s.
+The table gives ranges across both start orders and both periods.
+
+| RTT | Classic peer with Classic | Classic peer with candidate | Candidate |
+|---:|---:|---:|---:|
+| 16 ms | 1,686–1,690 | 25–34 | 4,883–4,922 |
+| 64 ms | 1,722–1,764 | 2,632–2,643 | 666–732 |
+
+At four times capacity, the first of two Classic flows delivered only
+5–6 probes per period. In the mixed 16 ms case the Classic peer dropped
+from 993 or 1,170 probes in the first period to 5 or 6 in the second.
+The tests preserve these counterexamples so a change in behavior triggers
+review. The candidate fails the coexistence check and remains offline.
+This model excludes drops, reverse congestion, TCP, dual queues and
+hardware timing. Live fairness and stable long-run behavior remain open.

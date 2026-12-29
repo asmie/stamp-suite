@@ -5,6 +5,8 @@ use super::{decode, CosObservation, Ect1FeedbackSummary};
 use crate::{rate_control::AimdParams, sender::CongestionState};
 use std::time::{Duration, Instant};
 
+mod closed_loop;
+
 const TIMEOUT: Duration = Duration::from_secs(1);
 
 // Input is in send order. Admission and duplicate suppression have already
@@ -17,11 +19,40 @@ struct Probe {
 }
 
 struct Window {
+    end: Duration,
     closed: Duration,
+    sent: u64,
     feedback: Ect1FeedbackSummary,
 }
 
 impl Window {
+    fn new(sent: Duration, rtt: Duration) -> Self {
+        let index = u32::try_from(sent.as_nanos() / rtt.as_nanos()).unwrap();
+        let end = rtt * (index + 1);
+        Self {
+            end,
+            closed: end,
+            sent: 0,
+            feedback: Ect1FeedbackSummary {
+                timeout_secs: TIMEOUT.as_secs() as u8,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn record(&mut self, probe: Probe) {
+        assert!(probe.sent < self.end);
+        self.sent += 1;
+        let deadline = probe.sent + TIMEOUT;
+        if let Some((at, cos)) = probe.first {
+            self.closed = self.closed.max(at.min(deadline));
+            self.feedback.record(at - probe.sent, probe.local, cos);
+        } else {
+            self.closed = self.closed.max(deadline);
+        }
+        self.feedback.snapshot_missing(self.sent);
+    }
+
     fn fraction(&self) -> Option<f64> {
         let f = &self.feedback;
         let eligible = f.unchanged + f.ce_marked;
@@ -37,31 +68,17 @@ impl Window {
 fn windows(probes: &[Probe], rtt: Duration) -> impl Iterator<Item = Window> + '_ {
     assert!(!rtt.is_zero());
     assert!(probes.is_sorted_by_key(|p| p.sent));
-    let index = move |p: &Probe| u32::try_from(p.sent.as_nanos() / rtt.as_nanos()).unwrap();
-    probes.chunk_by(move |a, b| index(a) == index(b)).scan(
-        Duration::ZERO,
-        move |previous, group| {
-            let mut closed = (*previous).max(rtt * (index(&group[0]) + 1));
-            let mut feedback = Ect1FeedbackSummary {
-                timeout_secs: TIMEOUT.as_secs() as u8,
-                ..Default::default()
-            };
-            for probe in group {
-                let deadline = probe.sent + TIMEOUT;
-                let resolved = match probe.first {
-                    Some((at, cos)) => {
-                        feedback.record(at - probe.sent, probe.local, cos);
-                        at.min(deadline)
-                    }
-                    None => deadline,
-                };
-                closed = closed.max(resolved);
-            }
-            feedback.snapshot_missing(group.len() as u64);
-            *previous = closed;
-            Some(Window { closed, feedback })
-        },
-    )
+    let mut probes = probes.iter().copied().peekable();
+    let mut previous = Duration::ZERO;
+    std::iter::from_fn(move || {
+        let mut window = Window::new(probes.peek()?.sent, rtt);
+        while let Some(p) = probes.next_if(|p| p.sent < window.end) {
+            window.record(p);
+        }
+        window.closed = window.closed.max(previous);
+        previous = window.closed;
+        Some(window)
+    })
 }
 
 enum Mode {

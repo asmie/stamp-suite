@@ -341,10 +341,16 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     Classic replacement. Cold-start recovery after a single mark took
     4 or 31 clean windows depending on the starting rate.
 
-    **26c planned.** Feed the candidate interval back into simulated
-    send times. Measure startup and steady-state recovery separately,
-    vary RTT and load, and check stability and coexistence with Classic
-    traffic before considering live control.
+    **26c implemented.** The [closed-loop simulation](conformance/draft-stamp-cos-ecn.md#closed-loop-simulation)
+    schedules probes from feedback and compares the candidate with the
+    Classic STAMP sender. At twice the simulated capacity the candidate
+    suppressed Classic traffic at 16 ms RTT. At 64 ms the Classic flow
+    dominated. Keep the candidate offline.
+
+    **26d planned.** Test detection of a shared Classic queue and a
+    conservative fallback against the same traces. Investigate the
+    two-Classic imbalance under severe overload separately. Include
+    delay changes, loss and false positives on an uncongested path.
 
 ## F. Residual BER and packet-size distributions
 
