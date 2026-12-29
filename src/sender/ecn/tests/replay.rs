@@ -103,6 +103,12 @@ struct Model {
     mode: Mode,
 }
 
+// Model one additional probe per reference RTT.
+fn additive_rate_gap(rtt: Duration, gap: Duration) -> Duration {
+    let rate = rtt.as_secs_f64() / gap.as_secs_f64();
+    rtt.div_f64(rate + 1.0)
+}
+
 impl Model {
     fn new(rtt: Duration, probes_per_rtt: u32) -> Self {
         let gap = rtt / probes_per_rtt;
@@ -142,9 +148,7 @@ impl Model {
                 .max(*gap + Duration::from_nanos(1))
                 .min(self.params.max_interval)
         } else {
-            // Model one additional probe per RTT on a clean window.
-            let rate = self.rtt.as_secs_f64() / gap.as_secs_f64();
-            self.rtt.div_f64(rate + 1.0).max(self.params.base_interval)
+            additive_rate_gap(self.rtt, *gap).max(self.params.base_interval)
         };
     }
 

@@ -573,3 +573,56 @@ packet of each other. At offsets of 125, 250 and 375 µs the first flow
 reached the one-second cap. At 500 µs the second flow reached it. This
 sensitivity to starting phase also occurred without scalable control.
 All results are simulated. Live ECT(1) behavior remains unchanged.
+
+### Classic recovery comparison
+
+The [recovery tests](../../src/sender/ecn/tests/replay/closed_loop/recovery.rs)
+use the same FIFO and measurement periods. Both Classic senders start
+with the same reference RTT and offered rate. The second starts 0, 125,
+250, 375, 500 or 1,000 µs later. Run the comparison with
+
+```sh
+cargo test --locked --lib ecn::tests::replay::closed_loop::recovery -- --nocapture --test-threads=1
+```
+
+The interval policy subtracts 1 ms on each admitted clean reply. The
+experimental rate policy adds one probe per reference RTT. For a gap
+`g` and reference RTT `R`, the next gap is `R / (R / g + 1)`, bounded by
+the configured base interval. Both use the sender's Classic flight
+rules, double the interval on admitted CE and cap it at one second.
+A clean reply can reduce the next gap while a longer wait is already
+scheduled. The simulator therefore tracks time at the cap from feedback
+timestamps and splits it across measurement periods.
+
+Each row covers six start offsets and two five-second periods with both
+senders using the indicated policy. Delivery counts are FIFO departures.
+Peak wait is the longest queue delay. Time at cap is the largest total
+for one sender in a single period.
+At half capacity both policies delivered 1,250 probes per sender per
+period without marks.
+
+| RTT | Load | Recovery | Per sender | Combined | Peak wait | Time at cap |
+|---:|---:|---|---:|---:|---:|---:|
+| 16 ms | 2× | Interval | 1,674–1,692 | 3,349–3,383 | 20 ms | 0 s |
+| 16 ms | 2× | Rate | 1,869–1,879 | 3,739–3,757 | 6.30 ms | 0 s |
+| 16 ms | 4× | Interval | 5–3,935 | 2,891–3,940 | 62.5 ms | 5 s |
+| 16 ms | 4× | Rate | 1,869–1,878 | 3,738–3,756 | 6.39 ms | 0 s |
+| 64 ms | 2× | Interval | 1,717–1,764 | 3,434–3,527 | 68 ms | 0 s |
+| 64 ms | 2× | Rate | 1,424–2,140 | 3,287–3,564 | 5.74 ms | 0 s |
+| 64 ms | 4× | Interval | 5–3,977 | 2,950–3,983 | 206.5 ms | 2.93 s |
+| 64 ms | 4× | Rate | 1,528–1,989 | 3,257–3,594 | 5.73 ms | 0 s |
+
+With two rate-based senders each delivered over a third of all departures
+in every measured period. Peak waits fell, though combined delivery
+sometimes fell too. At the one-second cap a single clean recovery step
+leaves the interval policy waiting 999 ms between probes. The rate
+policy recovers to about 15.75 ms at 16 ms RTT or 60.15 ms at 64 ms RTT.
+
+**Mixed recovery.** At four times capacity the tests also pair one
+sender of each kind in both start orders. At 16 ms RTT and a 250 µs
+offset, starting the interval sender first left it with 5 departures
+against 3,538 in the second period. Reversing the start order gave it
+2,234 against 1,234. At 64 ms RTT the rate sender delivered only 81–140
+probes per period across all offsets and orders. These results rule out
+assuming that changing one peer fixes starvation. The rate policy stays
+in the simulator.

@@ -81,6 +81,13 @@ impl AimdController {
         self.current
     }
 
+    // Let the offline replay vary recovery without duplicating Classic
+    // flight admission, backoff or interval bounds.
+    #[cfg(test)]
+    pub(crate) fn set_replay_recovery_step(&mut self, step: Duration) {
+        self.params.recovery_step = step;
+    }
+
     /// Whether CE still holds the interval above the configured base. The
     /// scale factor alone cannot tell: with a zero base, a positive interval
     /// at or below MIN_BACKOFF_FLOOR has a scale factor of one.

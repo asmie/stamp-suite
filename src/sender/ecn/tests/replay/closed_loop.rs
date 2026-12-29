@@ -7,10 +7,14 @@ use super::{
 use std::collections::VecDeque;
 
 mod detection;
+mod recovery;
+
+const PERIOD: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Policy {
     Classic,
+    ClassicRate,
     Candidate,
     Guarded,
     GuardedSparse,
@@ -43,6 +47,8 @@ struct Receipt {
 
 struct Flow {
     model: Model,
+    rate_recovery: bool,
+    cap: recovery::CapTime,
     detector: Option<QueueDetector>,
     first_classic_send: Option<Duration>,
     last: Duration,
@@ -54,14 +60,16 @@ struct Flow {
 impl Flow {
     fn new(rtt: Duration, count: u32, policy: Policy) -> Self {
         let mut model = Model::new(rtt, count);
-        if policy == Policy::Classic {
+        if matches!(policy, Policy::Classic | Policy::ClassicRate) {
             // Start the control flow at the same rate, without a fallback penalty.
             model.mode = Mode::Classic(CongestionState::classic(model.params, TIMEOUT));
         }
         Self {
             model,
+            rate_recovery: policy == Policy::ClassicRate,
+            cap: recovery::CapTime::default(),
             detector: match policy {
-                Policy::Classic | Policy::Candidate => None,
+                Policy::Classic | Policy::ClassicRate | Policy::Candidate => None,
                 Policy::Guarded => Some(QueueDetector::default()),
                 Policy::GuardedSparse => Some(QueueDetector {
                     floor: rtt,
@@ -123,7 +131,7 @@ impl Flow {
                 // Pre-switch feedback must never earn Classic recovery.
                 self.windows.clear();
             }
-            self.extend_wait();
+            self.extend_wait(w.closed);
         }
         while self.receipts.front().is_some_and(|r| r.at <= now) {
             let r = self.receipts.pop_front().unwrap();
@@ -135,16 +143,23 @@ impl Flow {
             if r.marked {
                 classic.on_ce(sent, received);
             } else {
+                if self.rate_recovery {
+                    let gap = classic.controller.current_interval();
+                    let next = super::additive_rate_gap(self.model.rtt, gap);
+                    classic.controller.set_replay_recovery_step(gap - next);
+                }
                 classic.on_clean(sent, received, true);
             }
-            self.extend_wait();
+            self.extend_wait(r.at);
         }
     }
 
-    fn extend_wait(&mut self) {
+    fn extend_wait(&mut self, at: Duration) {
         // As in the sender, backoff can extend the current gap. Recovery
         // changes only the next gap, even if several replies became ready.
-        self.due = self.due.max(self.last + self.model.next_probe().1);
+        let gap = self.model.next_probe().1;
+        self.cap.update(at, gap == self.model.params.max_interval);
+        self.due = self.due.max(self.last + gap);
     }
 }
 
@@ -206,6 +221,7 @@ struct Sample {
     marked: [u32; 2],
     peak_wait: Duration,
     peak_gap: [Duration; 2],
+    at_cap: [Duration; 2],
 }
 
 fn compete(
@@ -214,7 +230,13 @@ fn compete(
     policy: Policy,
     first: usize,
 ) -> ([Sample; 2], Option<Duration>) {
-    fifo(rtt, count, policy, first, rtt / count / 2)
+    fifo(
+        rtt,
+        count,
+        [policy, Policy::Classic],
+        first,
+        rtt / count / 2,
+    )
 }
 
 // Each packet takes one millisecond to transmit. Mark on admission
@@ -222,24 +244,20 @@ fn compete(
 fn fifo(
     rtt: Duration,
     count: u32,
-    policy: Policy,
+    policies: [Policy; 2],
     first: usize,
     offset: Duration,
 ) -> ([Sample; 2], Option<Duration>) {
     let service = Duration::from_millis(1);
-    let period = Duration::from_secs(5);
     let origin = Instant::now();
     let cos = observations();
-    let mut flows = [
-        Flow::new(rtt, count, policy),
-        Flow::new(rtt, count, Policy::Classic),
-    ];
+    let mut flows = policies.map(|policy| Flow::new(rtt, count, policy));
     flows[1 - first].due = offset;
     let mut samples = [Sample::default(), Sample::default()];
     let mut free = Duration::ZERO;
     loop {
         let now = flows[0].due.min(flows[1].due);
-        if now >= period * 3 {
+        if now >= PERIOD * 3 {
             break;
         }
         for i in [first, 1 - first] {
@@ -254,8 +272,8 @@ fn fifo(
             let gap = now - flow.last;
             flow.send(Some((rtt + wait, marked)), &cos);
             // Count departures, excluding warm-up and queued tail packets.
-            if (period..period * 3).contains(&free) {
-                let s = &mut samples[usize::from(free >= period * 2)];
+            if (PERIOD..PERIOD * 3).contains(&free) {
+                let s = &mut samples[usize::from(free >= PERIOD * 2)];
                 s.delivered[i] += 1;
                 s.marked[i] += u32::from(marked);
                 s.peak_wait = s.peak_wait.max(wait);
@@ -263,37 +281,15 @@ fn fifo(
             }
         }
     }
-    (samples, flows[0].first_classic_send)
-}
-
-#[test]
-fn classic_overload_with_different_offsets() {
-    for ms in [16u32, 64] {
-        let rtt = Duration::from_millis(u64::from(ms));
-        for offset in [0, 125, 250, 375, 500, 1000] {
-            let (samples, _) = fifo(
-                rtt,
-                ms * 2,
-                Policy::Classic,
-                0,
-                Duration::from_micros(offset),
-            );
-            eprintln!("ms={ms} offset={offset} {samples:?}");
-            for sample in samples {
-                let [a, b] = sample.delivered;
-                if matches!(offset, 0 | 1000) {
-                    assert!(a.abs_diff(b) <= 1);
-                    assert!(sample.peak_gap.iter().all(|&gap| gap < TIMEOUT));
-                } else {
-                    // A whole 500 µs send interval flips which flow
-                    // reaches the cap compared with a fractional offset.
-                    let slow = usize::from(offset == 500);
-                    assert_eq!(sample.peak_gap[slow], TIMEOUT);
-                    assert!(sample.delivered[slow] * 100 < sample.delivered[1 - slow]);
-                }
-            }
+    // Feedback can change the interval even after the last send.
+    for (i, flow) in flows.iter_mut().enumerate() {
+        flow.advance(PERIOD * 3, origin);
+        flow.cap.update(PERIOD * 3, false);
+        for (sample, elapsed) in samples.iter_mut().zip(flow.cap.elapsed) {
+            sample.at_cap[i] = elapsed;
         }
     }
+    (samples, flows[0].first_classic_send)
 }
 
 #[test]

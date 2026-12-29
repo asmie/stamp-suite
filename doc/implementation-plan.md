@@ -352,10 +352,16 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     consistently. Correlated return delay can falsely trigger replacement.
     At severe overload even two Classic flows depend on start timing.
 
-    **26e planned.** Isolate the Classic imbalance in the simulator.
-    Compare interval-based recovery with additive rate recovery under
-    the same load, varying start times and RTT. Measure queue delay,
-    delivery and time spent at the cap before changing live pacing.
+    **26e implemented.** The [Classic recovery comparison](conformance/draft-stamp-cos-ecn.md#classic-recovery-comparison)
+    measured delivery, peak wait and time at the cap across six start
+    offsets and two RTTs. Additive rate recovery prevented starvation
+    in the measured periods when both senders used it. Mixed policies
+    still starved a sender. Live Classic pacing remains unchanged.
+
+    **26f planned.** Test reverse bursts in the closed-loop simulation.
+    Separate forward marks from return-path delay and marks, check
+    reordered feedback and measure false switches to Classic. Keep
+    scalable pacing disabled while coexistence remains unresolved.
 
 ## F. Residual BER and packet-size distributions
 
