@@ -384,10 +384,11 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     updates. Damaged padding remains measurable. Default listeners retain
     ordinary M and I replies.
 
-    **27c planned.** Check replay before refreshing session activity or
-    counting a rejected request in the strict ingress profile. Test
-    duplicates, out-of-window packets, wrap and legitimate reordering.
-    Preserve the Type 12 ordering-error reply and default accounting.
+    **27c implemented.** [Strict replay admission](usage.md#strict-replay-admission)
+    checks and records validated sequences atomically before refreshing
+    activity or counting a receipt. Raw IPv4 tests cover duplicates,
+    reordering, wrap and the window boundary. Shared receiver tests cover
+    concurrent copies, Type 12 ordering replies and default accounting.
 
 28. **Fill available space automatically.** Add opt-in symmetric and link-MTU
     BER sizing using checkpoint 9. Include path limits, changing routes, HMAC,

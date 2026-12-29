@@ -766,6 +766,13 @@ pub struct Configuration {
     #[clap(long, help_heading = "Reflector", hide_short_help = true)]
     pub drop_replayed: bool,
 
+    /// Reject duplicates and packets more than 31 behind the highest sequence
+    /// before refreshing session activity or counting a receipt. Handled Type 12
+    /// requests still get one ordering-error reply. Includes base-field and
+    /// strict TLV validation. Off by default.
+    #[clap(long, help_heading = "Reflector", hide_short_help = true)]
+    pub strict_replay_admission: bool,
+
     /// Location TLV fields the reflector may report (RFC 8972 §4.2.2).
     /// Comma-separated: `all` (default), `none`, or `src-port`, `dst-port`,
     /// `ports`, `src-ip`, `dst-ip`, `ips`, `src-mac`. Withheld fields are
@@ -1891,6 +1898,9 @@ impl Configuration {
             self.reflected_control_max_duration_ms,
         )
         .map_err(invalid)?;
+        if self.strict_replay_admission && !self.is_reflector {
+            return Err(invalid("--strict-replay-admission requires --is-reflector"));
+        }
         if self.strict_tlv_admission && !self.is_reflector {
             return Err(invalid("--strict-tlv-admission requires --is-reflector"));
         }
@@ -2739,6 +2749,7 @@ impl Configuration {
             session_timeout,
             location_disclose,
             drop_replayed,
+            strict_replay_admission,
             allowed_dscp,
             allowed_ecn,
             allowed_dscp_for,
@@ -2882,6 +2893,7 @@ impl Configuration {
         merge!(session_timeout);
         merge!(location_disclose);
         merge!(drop_replayed);
+        merge!(strict_replay_admission);
         merge!(allowed_dscp);
         merge!(allowed_ecn);
         merge!(allowed_dscp_for);
@@ -3096,6 +3108,7 @@ pub struct FileConfiguration {
     pub session_timeout: Option<u64>,
     pub location_disclose: Option<String>,
     pub drop_replayed: Option<bool>,
+    pub strict_replay_admission: Option<bool>,
     pub allowed_dscp: Option<String>,
     pub allowed_ecn: Option<String>,
     pub allowed_dscp_for: Option<Vec<String>>,
@@ -3240,6 +3253,7 @@ pub const CONFIG_JSON_SCHEMA: &str = r##"{
     "session_timeout": { "type": "integer", "minimum": 0 },
     "location_disclose": { "type": "string" },
     "drop_replayed": { "type": "boolean" },
+    "strict_replay_admission": { "type": "boolean" },
     "allowed_dscp": { "type": "string" },
     "allowed_ecn": { "type": "string" },
     "allowed_dscp_for": { "type": "array", "items": { "type": "string" } },

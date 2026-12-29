@@ -7,6 +7,11 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Added
 
+- Reflectors can enable [strict replay admission](doc/usage.md#strict-replay-admission)
+  to reject ordinary duplicates and packets outside the replay window before
+  they refresh a session or change its receive count. For Rust struct
+  literals, set `strict_replay_admission` to `false` in `Configuration` and
+  `None` in `FileConfiguration` to keep the default behavior.
 - Reflectors can enable [strict TLV admission](doc/usage.md#strict-tlv-admission)
   to reject malformed extensions and failed TLV signatures before session
   updates while retaining measurable BER padding errors. Rust callers

@@ -111,6 +111,21 @@ impl Peer {
         packet
     }
 
+    fn timed_request(&self, seq: u32, offset: i64) -> Vec<u8> {
+        let mut packet = self.packet(seq, true);
+        // Encode NTP seconds independently. The 10 s tolerance covers
+        // truncation and scheduling while the rejected probes miss by 60 s.
+        let unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let timestamp = ((unix + 2_208_988_800 + offset) as u64) << 32;
+        let start = self.mode.timestamp();
+        packet[start..start + 8].copy_from_slice(&timestamp.to_be_bytes());
+        self.mode.seal(&mut packet);
+        packet
+    }
+
     fn wait(&self, ready: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(3);
         while !ready() {
@@ -513,23 +528,9 @@ fn timestamp_skew_precedes_session_mutation_with_zero_and_nonzero_checksums() {
             mode,
             &["--max-timestamp-skew-ms", "10000", "--validate-tlv-framing"],
         );
-        let request = |seq, offset: i64| {
-            let mut packet = peer.packet(seq, true);
-            // Encode NTP seconds independently. The 10 s tolerance covers
-            // truncation and scheduling while the rejected probes miss by 60 s.
-            let unix = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_secs() as i64;
-            let timestamp = ((unix + 2_208_988_800 + offset) as u64) << 32;
-            let start = mode.timestamp();
-            packet[start..start + 8].copy_from_slice(&timestamp.to_be_bytes());
-            mode.seal(&mut packet);
-            packet
-        };
         for (seq, offset) in [(1, -60), (3, 60)] {
             let before = (seq != 1).then(|| peer.summary());
-            let invalid = request(seq, offset);
+            let invalid = peer.timed_request(seq, offset);
             for checksum in [None, Some(invalid.as_slice())] {
                 peer.reject_with_checksum(&peer.socket, &invalid, checksum);
                 if let Some(before) = &before {
@@ -538,10 +539,10 @@ fn timestamp_skew_precedes_session_mutation_with_zero_and_nonzero_checksums() {
                     assert_eq!(peer.receiver.shared.session_manager.session_count(), 0);
                 }
             }
-            peer.exchange(&request(seq, 0));
+            peer.exchange(&peer.timed_request(seq, 0));
         }
         // A timely reordered probe remains eligible.
-        peer.exchange(&request(2, -1));
+        peer.exchange(&peer.timed_request(2, -1));
         assert_eq!(peer.summary().packets_received, 3);
         let counters = &peer.receiver.shared.counters;
         assert_eq!(counters.packets_reordered.load(Ordering::Relaxed), 1);
@@ -614,6 +615,58 @@ fn strict_tlv_admission_preserves_replay_and_measures_damaged_padding() {
         assert_eq!(summary.requests_received, 2);
         assert_eq!(summary.forward.valid_samples, 2);
         assert_eq!(summary.forward.bit_errors, 8);
+        peer.receiver.stop().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires a private network namespace and CAP_NET_RAW"]
+fn strict_replay_admission_preserves_activity_and_ber_samples() {
+    let _namespace = namespace();
+    for mode in Mode::ALL {
+        let _case = Case::new(format!("{mode:?}"));
+        let peer = Peer::start_with_policies(
+            mode,
+            &[
+                "--max-timestamp-skew-ms",
+                "10000",
+                "--strict-replay-admission",
+            ],
+        );
+        // A failed integrity or framing check must not claim the first sequence.
+        let mut bad = peer.timed_request(u32::MAX, 0);
+        if mode.keyed() {
+            bad[mode.base() + 16] ^= 1;
+        } else {
+            bad.pop();
+        }
+        peer.reject(&peer.socket, &bad);
+        assert_eq!(peer.receiver.shared.session_manager.session_count(), 0);
+
+        for seq in [u32::MAX, 1, 0, 1u32.wrapping_sub(31)] {
+            let packet = peer.timed_request(seq, 0);
+            mode.assert_sealed(&peer.exchange(&packet));
+        }
+        let before = peer.summary();
+        assert_eq!(before.packets_received, 4);
+        // Replay the high mark, both reordered slots, and a pre-wrap packet.
+        // Offset 32 falls just outside the remembered window.
+        for offset in [0, 1, 2, 31, 32] {
+            let packet = peer.timed_request(1u32.wrapping_sub(offset), 0);
+            for checksum in [None, Some(packet.as_slice())] {
+                peer.reject_with_checksum(&peer.socket, &packet, checksum);
+                peer.unchanged(&before);
+            }
+        }
+        peer.exchange(&peer.timed_request(2, 0));
+        assert_eq!(peer.summary().packets_received, 5);
+        let counters = &peer.receiver.shared.counters;
+        assert_eq!(counters.packets_replayed.load(Ordering::Relaxed), 8);
+        // Two legitimate late probes and two out-of-window diagnostics.
+        assert_eq!(counters.packets_reordered.load(Ordering::Relaxed), 4);
+        let summary = counters.ber_summary().unwrap();
+        assert_eq!(summary.requests_received, 5);
+        assert_eq!(summary.forward.valid_samples, 5);
         peer.receiver.stop().unwrap();
     }
 }

@@ -33,7 +33,7 @@ pub(crate) struct ReflectorSettings {
     pub strict_tlv_admission: bool,
     #[cfg(feature = "metrics")]
     pub metrics_enabled: bool,
-    pub drop_replayed: bool,
+    replay: ReplayPolicy,
     pub location_disclosure: LocationDisclosure,
     pub cos_policy: CosAdmissionPolicy,
     pub reflect_fixed_header_from: Vec<std::net::IpAddr>,
@@ -126,13 +126,13 @@ impl ReflectorSettings {
             verify_tlv_hmac: conf.verify_tlv_hmac,
             always_sign_tlv_replies: conf.tlv_hmac == crate::configuration::TlvHmacMode::On,
             strict_packets: conf.strict_packets,
-            validate_base_fields: conf.validate_base_fields,
+            validate_base_fields: conf.validate_base_fields || conf.strict_replay_admission,
             max_timestamp_skew_ms: conf.max_timestamp_skew_ms,
             validate_tlv_framing: conf.validate_tlv_framing,
-            strict_tlv_admission: conf.strict_tlv_admission,
+            strict_tlv_admission: conf.strict_tlv_admission || conf.strict_replay_admission,
             #[cfg(feature = "metrics")]
             metrics_enabled: conf.metrics,
-            drop_replayed: conf.drop_replayed,
+            replay: ReplayPolicy::new(conf.drop_replayed, conf.strict_replay_admission),
             location_disclosure,
             cos_policy,
             reflect_fixed_header_from: conf
@@ -244,7 +244,7 @@ impl ReflectorCore {
         );
         let policy = LivePolicy {
             counters: &self.counters,
-            drop_replayed: settings.drop_replayed,
+            replay: settings.replay,
             #[cfg(all(
                 target_os = "linux",
                 any(feature = "ttl-nix", not(feature = "ttl-pnet"))
@@ -396,6 +396,18 @@ impl<'a> ProcessingContext<'a> {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn strict_replay_admission_enables_packet_checks_without_a_clock_limit() {
+        let conf =
+            Configuration::parse_from(["test", "--is-reflector", "--strict-replay-admission"]);
+        let shared = create_shared_state(&conf).unwrap();
+        let settings = ReflectorSettings::from_config(&conf, &shared, false).unwrap();
+        assert_eq!(settings.replay, ReplayPolicy::Strict);
+        assert!(settings.validate_base_fields);
+        assert!(settings.strict_tlv_admission);
+        assert_eq!(settings.max_timestamp_skew_ms, None);
+    }
 
     #[test]
     fn rfc8972_requires_ingress_metadata_only_for_processed_cos() {

@@ -34,6 +34,12 @@ pub enum ReplayVerdict {
     OutOfWindow,
 }
 
+impl ReplayVerdict {
+    pub(crate) fn is_stale(self) -> bool {
+        matches!(self, Self::Replay | Self::OutOfWindow)
+    }
+}
+
 /// Number of sequence numbers below the high-water mark the replay window
 /// remembers. 31 rather than 32 so the window bitmap and an "initialized"
 /// marker share one `u64` with the high-water mark, keeping the whole check a
@@ -142,14 +148,13 @@ impl Session {
         }
     }
 
-    #[cfg(test)]
     /// Classifies and records `seq` (RFC 10052 §5).
     /// The caller decides whether to drop it; reordering and sender restarts can
     /// also produce non-New verdicts.
     ///
     /// Wrapping differences below 2^31 count as ahead; larger differences count
     /// as behind. Compare-and-swap retries prevent lost concurrent updates.
-    pub fn check_replay(&self, seq: u32) -> ReplayVerdict {
+    pub(crate) fn check_replay(&self, seq: u32) -> ReplayVerdict {
         loop {
             let packed = self.replay_state.load(Ordering::Relaxed);
             let (verdict, next) = Self::replay_step(packed, seq);
@@ -167,29 +172,15 @@ impl Session {
     }
 
     /// Classifies `seq` without advancing the replay window.
-    /// The receive pipeline classifies verified packets before response assembly
+    /// The default pipeline classifies verified packets before response assembly
     /// and commits them afterward.
     pub fn classify_replay(&self, seq: u32) -> ReplayVerdict {
         Self::replay_step(self.replay_state.load(Ordering::Relaxed), seq).0
     }
 
-    /// Record seq in the replay window only after verification and reply
-    /// assembly. See [`Self::check_replay`] for classification.
+    /// Record a verified packet after reply assembly on the default path.
     pub fn commit_replay(&self, seq: u32) {
-        loop {
-            let packed = self.replay_state.load(Ordering::Relaxed);
-            let (_, next) = Self::replay_step(packed, seq);
-            let Some(next) = next else {
-                return; // Replay or out of window: nothing to record.
-            };
-            if self
-                .replay_state
-                .compare_exchange_weak(packed, next, Ordering::Relaxed, Ordering::Relaxed)
-                .is_ok()
-            {
-                return;
-            }
-        }
+        self.check_replay(seq);
     }
 
     /// One classification step against a packed window state: the verdict for
@@ -428,7 +419,15 @@ impl<'a> SessionAdmissionPermit<'a> {
     }
 
     pub(crate) fn acquire(self) -> Option<Arc<Session>> {
-        self.manager.get_or_create_admitted(self.key)
+        self.manager
+            .get_or_create_admitted(self.key, None)
+            .map(|(session, _)| session)
+    }
+
+    /// Claim a validated sequence under the table lock. A stale request can
+    /// still require a Type 12 ordering reply, but cannot extend the session.
+    pub(crate) fn acquire_with_replay(self, seq: u32) -> Option<(Arc<Session>, ReplayVerdict)> {
+        self.manager.get_or_create_admitted(self.key, Some(seq))
     }
 }
 
@@ -660,32 +659,36 @@ impl SessionManager {
         self.epoch + Duration::from_nanos(entry.last_active.load(Ordering::Relaxed))
     }
 
-    fn get_or_create_admitted(&self, client: SessionKey) -> Option<Arc<Session>> {
+    fn get_or_create_admitted(
+        &self,
+        client: SessionKey,
+        sequence: Option<u32>,
+    ) -> Option<(Arc<Session>, ReplayVerdict)> {
         #[cfg(test)]
         self.acquisitions.fetch_add(1, Ordering::Relaxed);
+        let existing = |entry: &SessionEntry| {
+            if !entry.session.is_active() {
+                return None;
+            }
+            let verdict =
+                sequence.map_or(ReplayVerdict::New, |seq| entry.session.check_replay(seq));
+            if !verdict.is_stale() {
+                entry.refresh_activity(self.now_ns());
+            }
+            Some((Arc::clone(&entry.session), verdict))
+        };
         // Known sessions need only the read lock.
         {
             let sessions = self.sessions.read().unwrap_or_else(|e| e.into_inner());
             if let Some(entry) = sessions.get(&client) {
-                if !entry.session.is_active() {
-                    return None;
-                }
-                entry.refresh_activity(self.now_ns());
-                return Some(Arc::clone(&entry.session));
+                return existing(entry);
             }
         }
         let mut sessions = self.sessions.write().unwrap_or_else(|e| e.into_inner());
         let count = sessions.len();
         match sessions.entry(client) {
             // Created by another thread between the two locks.
-            Entry::Occupied(occupied) => {
-                let entry = occupied.get();
-                if !entry.session.is_active() {
-                    return None;
-                }
-                entry.refresh_activity(self.now_ns());
-                Some(Arc::clone(&entry.session))
-            }
+            Entry::Occupied(occupied) => existing(occupied.get()),
             Entry::Vacant(vacant) => {
                 if self.reject_new_entry(count, client.client) {
                     return None;
@@ -697,6 +700,11 @@ impl SessionManager {
                     ber_pattern: self.provisioned.pattern(&client).clone(),
                     ..Session::new(session_id)
                 });
+                // Initialize before publishing so concurrent first packets
+                // cannot both claim the same sequence.
+                if let Some(seq) = sequence {
+                    session.check_replay(seq);
+                }
                 vacant.insert(SessionEntry {
                     session: Arc::clone(&session),
                     last_active: AtomicU64::new(self.now_ns()),
@@ -711,7 +719,7 @@ impl SessionManager {
                     crate::metrics::reflector_metrics::set_active_sessions(count + 1);
                 }
 
-                Some(session)
+                Some((session, ReplayVerdict::New))
             }
         }
     }

@@ -1408,17 +1408,44 @@ cannot move the window.
 A usable Type-12 request with any verdict other than new gets one reply with
 the U flag set on its Type-12 TLV, without the requested burst, padding or
 interval. This applies in both sequencing modes and takes precedence over
-`--drop-replayed`, the Type-12 limits and a zero requested count. The usual
-identity, integrity and address checks still apply, and invalid TLVs get their
-normal M or I flags. A later new request can again receive its burst.
+both replay policies, the Type-12 limits and a zero requested count. The usual
+identity, integrity and address checks still apply. With default TLV
+admission, invalid TLVs get their normal M or I flags. A later new
+request can again receive its burst.
 
 `--drop-replayed` drops duplicated packets that carry no handled Type-12
 request. With `--tlv-mode ignore`, Type 12 is not handled. Reordered and
-out-of-window packets get their normal reply. The `packets_replayed` and
-`packets_reordered` counters appear in `/v1/status`. These verdicts do not
-prove an attack: a sender restarted on the same session identity can produce
-them until its numbering moves past the window or the session expires.
+out-of-window packets get their normal reply. This policy counts duplicates
+as receipts and refreshes the session before dropping them.
+
+The `packets_replayed` and `packets_reordered` counters appear in
+`/v1/status`. A sender restarted on the same session identity can produce
+either verdict until its numbering moves past the window or the session expires.
 Individual events are logged at debug level.
+
+### Strict replay admission
+
+Enable `--strict-replay-admission` (TOML `strict_replay_admission = true`)
+on a reflector to reject ordinary duplicates and packets at least 32
+positions behind the highest sequence. The default is off. This option
+takes precedence over `--drop-replayed` and includes [base-field validation](#base-field-validation)
+and [strict TLV admission](#strict-tlv-admission). Configure [timestamp skew](#timestamp-skew-limit)
+and [session provisioning](#session-provisioning) separately.
+
+The first valid request establishes the window. An unseen sequence up to
+31 positions behind the highest is accepted once, including across wrap.
+Only one concurrent copy can claim a sequence. A replay rejection leaves
+the idle timer, session receive count, Follow-Up state and BER samples
+unchanged. Aggregate receive, drop and replay diagnostics still count it.
+The reflector counts packets outside the window in `packets_reordered`.
+
+A handled Type 12 request still gets the single U-flagged ordering reply
+described above. The reflector counts that request as received but keeps
+the idle timer unchanged for duplicates and packets outside the window.
+In ignore mode the ordinary rejection rules apply.
+
+A sender restart can look like a replay. Use a fresh provisioned session
+identity or allow the old session to expire before reusing its numbers.
 
 ### CoS and Location policy
 

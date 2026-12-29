@@ -253,13 +253,19 @@ and sending, until every copy has been sent or discarded.
    extension signature, check known fields and measure BER on the parsed
    request using the provisioned pattern. A rejected packet cannot create
    or refresh a session.
-3. Acquire the session under the current cap and drain rules. Update receive
-   state and classify replay without advancing the replay window yet.
+3. Acquire the session under the current cap and drain rules. Normally the
+   reflector refreshes activity and counts the receipt before classifying
+   replay. With [strict replay admission](usage.md#strict-replay-admission),
+   it atomically checks and records the sequence under the table lock.
+   Only new or unseen in-window sequences refresh activity. Ordinary
+   duplicates and packets outside the window are dropped before receive
+   accounting. Handled Type 12 requests continue to the ordering-error reply.
 4. Reuse the verified TLVs, selected key and BER result when available.
    Otherwise parse and verify the TLVs here. Apply flag rules, resolve
    routing and CoS requests, and assemble the reply. Default admission
    produces I-flagged echoes for a bad TLV HMAC.
-5. Commit the validated replay sequence after assembly and queue the reply.
+5. Commit the sequence after assembly unless strict replay admission
+   already recorded it. Queue the reply.
 6. At each send attempt, check session lifetime and route MTU, assign the
    stateful sequence, refresh T3 and eligible telemetry, and sign the final
    bytes.
@@ -513,9 +519,9 @@ Provisioned admission needs an exactly matching rule configured at startup.
 reflector counts its own sequence instead of echoing the sender's. See
 [Session provisioning](usage.md#session-provisioning).
 
-Each session entry holds counters, replay state and Follow-Up state. Accepted
-packets reset the idle timer, but outgoing copies do not. The default idle
-timeout is 300 seconds, and 0 turns cleanup off. When the session cap or a
+Each session entry holds counters, replay state and Follow-Up state.
+Only ingress can refresh the idle timer, under the replay policy above.
+The default idle timeout is 300 seconds, and 0 turns cleanup off. When the session cap or a
 drain rejects a packet, no temporary session is created and no ID or sequence
 number is used up. When a session expires, its static provisioning stays in
 place.

@@ -163,10 +163,25 @@ The timestamp test repeats stale and future requests with zero and valid
 nonzero UDP checksums, then reuses each rejected sequence number with a
 fresh timestamp. A timely reordered packet still passes.
 
-This conformance row (`ber-3-zero-udp`) stays Partial. A normal UDP socket
-cannot see the incoming UDP checksum, so these checks apply to every request.
-Replay classification still occurs after acquiring the session and
-counting the request. Sequence gaps, reordering and timestamps inside the tolerance can
+For the combined profile, add
+[`--strict-replay-admission`](usage.md#strict-replay-admission) and
+`--max-timestamp-skew-ms 10000` to the provisioned listener above.
+Choose the tolerance for your actual clocks and path delay. Strict replay
+admission includes base-field and strict TLV checks and takes precedence
+over `--drop-replayed`. A normal UDP socket cannot see the incoming UDP
+checksum, so the checks apply to every request.
+
+The combined test admits sequence wrap and unseen packets up to 31
+positions late. It rejects duplicates and packets 32 positions late with
+zero and valid nonzero checksums. Rejections leave activity, session
+counters, Follow-Up state and BER sample counts unchanged. Separate
+receiver tests verify the single U-flagged reply for Type 12 ordering errors.
+
+The `ber-3-zero-udp` row covers both roles and remains Partial. The raw
+tests cover strict request admission on the Linux IPv4 nix reflector.
+They do not establish equivalent validation of unauthenticated
+zero-checksum replies at the sender. Even with the strict reflector,
+sequence gaps, reordering and timestamps inside the tolerance can
 look valid even after corruption. Received MBZ fields are ignored as
 [RFC 8762](https://www.rfc-editor.org/rfc/rfc8762.html#section-4.2) requires.
 Only Extra Padding produces BER samples; corrupting an authenticated base

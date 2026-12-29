@@ -489,7 +489,7 @@ fn process_session_packet_isolated(
         ctx,
         LivePolicy {
             counters,
-            drop_replayed,
+            replay: ReplayPolicy::new(drop_replayed, false),
             member_id: None,
         },
     )
@@ -498,12 +498,12 @@ fn process_session_packet_isolated(
 #[derive(Clone, Copy)]
 struct LivePolicy<'a> {
     counters: &'a ReflectorCounters,
-    drop_replayed: bool,
+    replay: ReplayPolicy,
     member_id: Option<u16>,
 }
 
-/// Live backend entry: authenticate, then acquire/update session state, classify
-/// replay, and assemble with the resulting counters. The caller holds one keyset
+/// Live backend entry: validate the request, apply the session and replay
+/// policies, then assemble with the resulting counters. The caller holds one keyset
 /// read guard through this call. Return an owned snapshot of the exact key used
 /// for verification/assembly, so backends never resolve a different signing key.
 fn process_live_packet(
@@ -634,7 +634,7 @@ fn process_stamp_packet_inner(
         }
     }
 
-    // Keep all configured admission checks before acquiring runtime state.
+    // Finish packet validation before touching runtime session state.
     let mut ctx = ctx.clone();
     // Select open-mode keys once for both admission and reply assembly.
     let open_keys = match &packet {
@@ -662,7 +662,22 @@ fn process_stamp_packet_inner(
         RequestTlvs::from(ctx.tlv_mode)
     };
     let mut standalone_pattern = None;
-    let acquired_session = if tracking.is_some() || ctx.stateful_reflector {
+    let strict = tracking.filter(|policy| policy.replay == ReplayPolicy::Strict);
+    let acquired_session = if let Some(policy) = strict {
+        // Claim once, after validation. A separate classify and commit would
+        // allow concurrent copies to pass the same replay check.
+        let seq = match &packet {
+            ValidatedBase::Auth(packet, _) => packet.sequence_number,
+            ValidatedBase::Open(packet) => packet.sequence_number,
+        };
+        let (session, verdict) = admission?.acquire_with_replay(seq)?;
+        record_replay(&session, seq, verdict, policy.counters);
+        if verdict.is_stale() && !tlv_input.handles_control() {
+            return None;
+        }
+        ctx.replay_verdict = verdict;
+        Some(session)
+    } else if tracking.is_some() || ctx.stateful_reflector {
         match admission {
             Some(permit) => Some(permit.acquire()?),
             None => None,
@@ -674,16 +689,17 @@ fn process_stamp_packet_inner(
         None
     };
     if let Some(LivePolicy {
-        counters,
-        drop_replayed,
-        ..
+        counters, replay, ..
     }) = tracking
     {
         let session = acquired_session.as_ref()?;
         session.record_received();
-        let verdict = evaluate_replay(session, data, counters);
-        ctx.replay_verdict = verdict;
-        if drop_replayed && verdict == crate::session::ReplayVerdict::Replay {
+        if replay != ReplayPolicy::Strict {
+            ctx.replay_verdict = evaluate_replay(session, data, counters);
+        }
+        if replay == ReplayPolicy::DropDuplicates
+            && ctx.replay_verdict == crate::session::ReplayVerdict::Replay
+        {
             // Type 12 has its own mandatory one-reply ordering failure path
             // (RFC 10052 §5). The optional duplicate
             // drop policy applies only when that TLV is not being handled.
@@ -806,7 +822,7 @@ fn process_stamp_packet_inner(
     }
 
     let counter_session = acquired_session.filter(|_| tracking.is_some());
-    if let Some(session) = &counter_session {
+    if let Some(session) = counter_session.as_ref().filter(|_| strict.is_none()) {
         commit_replay(session, data);
     }
     Some(ProcessedPacket {

@@ -25,7 +25,7 @@ fn lag_admission_rejects_ambiguous_or_unverified_members_before_session_updates(
             &ctx,
             LivePolicy {
                 counters: &counters,
-                drop_replayed: true,
+                replay: ReplayPolicy::DropDuplicates,
                 member_id: Some(501),
             },
         )
@@ -377,7 +377,11 @@ fn non_monotonic_control_gets_one_u_flagged_reply() {
     let key = HmacKey::new(vec![0xAB; 16]).unwrap();
     for (auth, keyed) in [(false, false), (false, true), (true, true)] {
         for stateful in [false, true] {
-            for drop_replayed in [false, true] {
+            for replay in [
+                ReplayPolicy::Observe,
+                ReplayPolicy::DropDuplicates,
+                ReplayPolicy::Strict,
+            ] {
                 for sequences in [
                     vec![
                         (1000, false),
@@ -403,18 +407,23 @@ fn non_monotonic_control_gets_one_u_flagged_reply() {
                         session_manager: Some(&manager),
                         hmac_key: keyed.then_some(&key),
                         stateful_reflector: stateful,
+                        validate_base_fields: replay == ReplayPolicy::Strict,
+                        strict_tlv_admission: replay == ReplayPolicy::Strict,
                         ..test_ctx(0, 0)
                     };
                     for (seq, non_monotonic) in sequences {
                         let data = replay_control_packet(seq, auth, keyed.then_some(&key), true);
-                        let (response, _, _) = process_session_packet_isolated(
+                        let (response, _, _) = process_live_packet(
                             &data,
                             loopback_src(),
                             64,
                             auth,
                             &ctx,
-                            &counters,
-                            drop_replayed,
+                            LivePolicy {
+                                counters: &counters,
+                                replay,
+                                member_id: None,
+                            },
                         )
                         .expect(
                             "Type-12 ordering failures require a reply even with --drop-replayed",
@@ -424,7 +433,7 @@ fn non_monotonic_control_gets_one_u_flagged_reply() {
                         assert_eq!(
                             response.data[base] & 0xC8,
                             if non_monotonic { 0x80 } else { 0 },
-                            "seq={seq} auth={auth} stateful={stateful} drop={drop_replayed}"
+                            "seq={seq} auth={auth} stateful={stateful} replay={replay:?}"
                         );
                         assert_eq!(
                             response.reflected_control.map_or(0, |c| c.extra_copies),
@@ -558,7 +567,99 @@ fn replay_drop_policy_still_controls_ordinary_packets() {
             );
             assert_eq!(response.is_none(), duplicate && drop_replayed);
         }
+
+        // The legacy suppression policy still accounts for duplicates
+        // and admits probes beyond its replay history.
+        let old = replay_control_packet(10, false, None, false);
+        assert!(process_session_packet_isolated(
+            &old,
+            loopback_src(),
+            64,
+            false,
+            &ctx,
+            &counters,
+            drop_replayed,
+        )
+        .is_some());
+        assert_eq!(manager.session_summaries_extended()[0].packets_received, 3);
     }
+}
+
+#[test]
+fn strict_replay_admission_claims_each_sequence_once_under_contention() {
+    use std::sync::{atomic::Ordering, Barrier};
+
+    let manager = Arc::new(SessionManager::new(None, Some(1)));
+    let counters = ReflectorCounters::new();
+    let ctx = ProcessingContext {
+        session_manager: Some(&manager),
+        validate_base_fields: true,
+        strict_tlv_admission: true,
+        ..test_ctx(0, 0)
+    };
+    let policy = LivePolicy {
+        counters: &counters,
+        replay: ReplayPolicy::Strict,
+        member_id: None,
+    };
+    const WORKERS: usize = 8;
+    let barrier = Barrier::new(WORKERS);
+    // Exercise creation, wrap, then a late sequence in a shared bitmap.
+    for seq in [u32::MAX - 1, 0, u32::MAX] {
+        let data = replay_control_packet(seq, false, None, false);
+        let accepted = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..WORKERS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        process_live_packet(&data, loopback_src(), 64, false, &ctx, policy)
+                            .is_some()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| usize::from(worker.join().unwrap()))
+                .sum::<usize>()
+        });
+        assert_eq!(accepted, 1);
+    }
+    assert_eq!(manager.acquisitions.load(Ordering::Relaxed), 3 * WORKERS);
+    assert_eq!(manager.session_summaries_extended()[0].packets_received, 3);
+    assert_eq!(
+        counters.packets_replayed.load(Ordering::Relaxed),
+        (3 * (WORKERS - 1)) as u64
+    );
+    assert_eq!(counters.packets_reordered.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn strict_replay_admission_does_not_exempt_ignored_control() {
+    let manager = Arc::new(SessionManager::new(None, None));
+    let counters = ReflectorCounters::new();
+    let ctx = ProcessingContext {
+        session_manager: Some(&manager),
+        validate_base_fields: true,
+        strict_tlv_admission: true,
+        tlv_mode: TlvHandlingMode::Ignore,
+        ..test_ctx(0, 0)
+    };
+    let policy = LivePolicy {
+        counters: &counters,
+        replay: ReplayPolicy::Strict,
+        member_id: None,
+    };
+    let send = |seq| {
+        let data = replay_control_packet(seq, false, None, true);
+        process_live_packet(&data, loopback_src(), 64, false, &ctx, policy)
+    };
+    assert!(send(32).is_some());
+    let before = manager.session_summaries_extended().pop().unwrap();
+    assert!(send(32).is_none());
+    assert!(send(0).is_none());
+    let after = manager.session_summaries_extended().pop().unwrap();
+    assert_eq!(after.last_active, before.last_active);
+    assert_eq!(after.packets_received, 1);
 }
 
 /// Runs for pnet-only builds too, without requiring a raw capture channel.

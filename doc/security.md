@@ -75,8 +75,11 @@ this.
 Replay detection keeps a window of 31 sequence numbers per session. A Type 12
 request with a sequence number the session has already seen gets one reply
 with the U flag. With `--drop-replayed`, ordinary duplicates are dropped too.
-Reordering and sender restarts also produce sequence numbers that are not
-new. See [Reflector](usage.md#reflector).
+With [strict replay admission](usage.md#strict-replay-admission), duplicates
+and packets outside the window cannot extend the session lifetime. A sender
+restart can trigger either policy. Expiration discards the replay history,
+and an unsigned request can still advance the window. Use authentication
+and a timestamp skew limit where the clocks permit it.
 
 ## HMAC authentication
 

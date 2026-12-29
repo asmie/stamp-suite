@@ -256,6 +256,13 @@ impl From<TlvHandlingMode> for RequestTlvs<'_> {
 }
 
 impl<'a> RequestTlvs<'a> {
+    /// Strict admission has already validated the control and its signature.
+    /// Ignore mode discards the parsed list and never handles Type 12.
+    pub(super) fn handles_control(&self) -> bool {
+        matches!(self, Self::Admitted(tlvs, ..) if tlvs.non_hmac_tlvs().iter().any(|tlv|
+            tlv.tlv_type == TlvType::ReflectedControl && tlv.is_processable()))
+    }
+
     pub(super) fn admit(
         data: &[u8],
         base: usize,

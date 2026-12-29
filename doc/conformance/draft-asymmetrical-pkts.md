@@ -286,10 +286,13 @@ Replay state is kept per session, keyed by both UDP endpoints, the SSID and
 the optional sender Micro-session ID. `ProcessingContext::replay_verdict`
 carries the verdict into Type 12 processing. Both backends send the single
 U-flagged reply through the normal finalization and signing path.
-`--drop-replayed` does not suppress these Type 12 replies.
+Both `--drop-replayed` and `--strict-replay-admission` preserve these
+Type 12 replies. The shared processor test
+`src/receiver/tests.rs::non_monotonic_control_gets_one_u_flagged_reply`
+covers both policies and the default.
 `tests/replay_control_test.rs` checks reply count, size and U flag, both HMACs,
-stateless and stateful sequences, wraparound, SSID isolation and both drop
-policies over IPv4 and IPv6.
+stateless and stateful sequences, wraparound and SSID isolation with
+`--drop-replayed` on and off over IPv4 and IPv6.
 
 ### Identity protection
 

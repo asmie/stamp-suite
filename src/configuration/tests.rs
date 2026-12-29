@@ -4057,31 +4057,36 @@ fn timestamp_skew_is_optional_positive_and_reflector_only() {
     assert_eq!(skew["maximum"], u32::MAX);
 }
 
-#[test]
-fn strict_tlv_admission_is_optional_and_reflector_only() {
-    let flag = "--strict-tlv-admission";
-    assert!(!Configuration::parse_from(["test"]).strict_tlv_admission);
+fn check_strict_admission_option(field: &str, enabled: impl Fn(&Configuration) -> bool) {
+    let flag = format!("--{}", field.replace('_', "-"));
+    let flag = flag.as_str();
+    assert!(!enabled(&Configuration::parse_from(["test"])));
     assert!(Configuration::parse_from(["test", flag])
         .validate()
         .is_err());
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("admission.toml");
     let path = file.to_str().unwrap();
-    std::fs::write(&file, "is_reflector = true\nstrict_tlv_admission = true\n").unwrap();
-    assert!(
-        load_from_args(&["test", "--config", path])
-            .unwrap()
-            .strict_tlv_admission
-    );
-    std::fs::write(&file, "is_reflector = true\nstrict_tlv_admission = false\n").unwrap();
-    assert!(
-        load_from_args(&["test", "--config", path, flag])
-            .unwrap()
-            .strict_tlv_admission
-    );
+    std::fs::write(&file, format!("is_reflector = true\n{field} = true\n")).unwrap();
+    assert!(enabled(
+        &load_from_args(&["test", "--config", path]).unwrap()
+    ));
+    std::fs::write(&file, format!("is_reflector = true\n{field} = false\n")).unwrap();
+    assert!(enabled(
+        &load_from_args(&["test", "--config", path, flag]).unwrap()
+    ));
     let schema: serde_json::Value = serde_json::from_str(CONFIG_JSON_SCHEMA).unwrap();
-    assert_eq!(
-        schema["properties"]["strict_tlv_admission"]["type"],
-        "boolean"
-    );
+    assert_eq!(schema["properties"][field]["type"], "boolean");
+}
+
+#[test]
+fn strict_tlv_admission_is_optional_and_reflector_only() {
+    check_strict_admission_option("strict_tlv_admission", |conf| conf.strict_tlv_admission);
+}
+
+#[test]
+fn strict_replay_admission_is_optional_and_reflector_only() {
+    check_strict_admission_option("strict_replay_admission", |conf| {
+        conf.strict_replay_admission
+    });
 }
