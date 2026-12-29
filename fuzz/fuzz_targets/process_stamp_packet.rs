@@ -54,6 +54,7 @@ fuzz_target!(|data: &[u8]| {
         always_sign_tlv_replies: keyed && mode & 2 != 0,
         strict_packets: mode & 8 != 0,
         validate_base_fields: mode & 64 != 0,
+        max_timestamp_skew_ms: None,
         validate_tlv_framing: mode & 128 != 0,
         received_dscp: 0,
         received_ecn: 0,

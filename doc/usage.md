@@ -922,8 +922,33 @@ responses when its extensions fail validation. The option works with both
 address families and both backends, whatever the UDP checksum handling. It
 does not turn on zero-checksum sending, and on its own it does not provide the
 complete [zero-checksum BER admission profile](ber-migration.md#zero-checksum-ingress-boundary).
-The option is off by default, and the reflector then handles base fields
-leniently.
+Base-field validation is off by default.
+
+### Timestamp skew limit
+
+`--max-timestamp-skew-ms 500` (TOML `max_timestamp_skew_ms = 500`) makes
+the reflector drop requests whose transmit timestamp (T1) is more than
+500 ms before or after its receive timestamp (T2). Equality passes. The
+limit is optional and accepts 1 through 4,294,967,295 milliseconds. It
+enables [base-field validation](#base-field-validation) and applies to
+every request on the listener, including packets with a UDP checksum.
+
+```bash
+stamp-suite --is-reflector --local-addr 192.0.2.10 \
+  --max-timestamp-skew-ms 500 --validate-tlv-framing --drop-replayed
+```
+
+Choose a limit that covers one-way delay and clock error. Both endpoints
+must use a common UTC timescale. The reflector reads the sender's format
+from Z, uses its own format for T2 and compares the nearest timestamps
+across the 32-bit seconds wrap. It uses the same T2 as the reply, including
+the kernel timestamp when available. It does not infer a clock offset or
+require a synchronization flag.
+
+The check runs before session updates. Each probe is compared with its
+own arrival time, so reordering alone cannot cause a rejection. A replay
+within the permitted window can still pass this check. Configure replay
+and session admission separately.
 
 ### TLV framing admission
 
@@ -1006,7 +1031,8 @@ A packet rejected at the base-packet level does not create a session, extend
 its idle timeout, increment its receive count, consume a stateful sequence
 number, or change replay and Follow-Up state. This covers bad base HMACs,
 unknown or revoked per-SSID keys, and short packets rejected by
-`--strict-packets`, plus failures of `--validate-base-fields` or
+`--strict-packets`, plus failures of `--validate-base-fields`,
+`--max-timestamp-skew-ms` or
 `--validate-tlv-framing` when enabled. Such packets still count in the
 aggregate receive and drop counters. A valid base packet with a failed TLV
 HMAC gets the RFC 8972 I-flag reply.

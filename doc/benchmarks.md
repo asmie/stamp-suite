@@ -412,6 +412,7 @@ skipped benchmark.
 ```bash
 cargo bench --locked --bench reflector_hotpath
 cargo bench --locked --bench reflector_hotpath -- unauth_full_chain
+cargo bench --locked --bench reflector_hotpath -- timestamp_skew/
 cargo bench --locked --bench reflector_hotpath -- key_lookup
 cargo bench --locked --bench reflector_hotpath -- rotation/
 cargo bench --locked --bench reflector_hotpath -- mpls/
@@ -424,6 +425,11 @@ predict end-to-end UDP packets per second. The example's unit tests check reply
 validation and the loss, duplicate and reordering accounting without needing
 sockets. Linux CI runs these accounting tests but does not enforce throughput
 thresholds on shared runners.
+
+The `timestamp_skew/` group measures the cost of the optional T1 to T2
+check on an open request with no TLVs. Both cases validate base fields
+and use the same fixed receive timestamp 125 ms after transmission.
+The bounded case also enforces a 500 ms limit. Both include reply assembly.
 
 On Linux, `mpls/` measures parsing and reply assembly for a provisioned
 two-label stack and a request with the labels reversed. Setup checks the

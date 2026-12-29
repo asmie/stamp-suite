@@ -135,12 +135,15 @@ The raw-wire [fixture](../tests/zero_checksum_test.rs) sends checksum-zero
 requests in open, keyed-open and authenticated modes, with valid and invalid
 nonzero-checksum controls.
 
-Two opt-in reflector options drop damaged requests before they touch session
+Three opt-in reflector options drop damaged requests before they touch session
 state (allocation, activity, receive counts or replay):
 
 - `--validate-base-fields` rejects incomplete bases, zero Error Estimate
   multipliers and out-of-range PTP nanoseconds; see
   [base-field validation](usage.md#base-field-validation).
+- [`--max-timestamp-skew-ms`](usage.md#timestamp-skew-limit) includes those
+  checks and bounds the absolute difference between T1 and T2 on listeners
+  where sender and reflector clocks share a UTC timescale.
 - `--validate-tlv-framing` rejects incomplete outer TLVs and incomplete
   children of the known containers (Location, Timestamp Information, Return
   Path, Type 12 and BER); see
@@ -151,12 +154,15 @@ must reject, both before a session exists and after. Requests that are complete
 but semantically invalid, and TLVs that fail their HMAC, still get the normal
 M and I replies of RFC 8972 §4 and §4.8.
 
-This conformance row (`ber-3-zero-udp`) stays Partial. The BER draft wants
-failed open-mode checks discarded, but nothing here validates freshness or
-session-specific timestamp rules, and a normal UDP socket cannot see the
-incoming UDP checksum. Changes that still look valid, such as sequence gaps,
-reordering or an old timestamp, cannot be told apart from corruption, and
-received MBZ fields are ignored as
+The timestamp test repeats stale and future requests with zero and valid
+nonzero UDP checksums, then reuses each rejected sequence number with a
+fresh timestamp. A timely reordered packet still passes.
+
+This conformance row (`ber-3-zero-udp`) stays Partial. A normal UDP socket
+cannot see the incoming UDP checksum, so these checks apply to every request.
+Complete TLVs can still fail semantic or integrity checks after session
+updates. Sequence gaps, reordering and timestamps inside the tolerance can
+look valid even after corruption. Received MBZ fields are ignored as
 [RFC 8762](https://www.rfc-editor.org/rfc/rfc8762.html#section-4.2) requires.
 Only Extra Padding produces BER samples; corrupting an authenticated base
 field is tested as an authentication drop. These loopback tests say nothing

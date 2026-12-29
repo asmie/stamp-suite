@@ -28,6 +28,7 @@ pub(crate) struct ReflectorSettings {
     pub always_sign_tlv_replies: bool,
     pub strict_packets: bool,
     pub validate_base_fields: bool,
+    pub max_timestamp_skew_ms: Option<std::num::NonZeroU32>,
     pub validate_tlv_framing: bool,
     #[cfg(feature = "metrics")]
     pub metrics_enabled: bool,
@@ -125,6 +126,7 @@ impl ReflectorSettings {
             always_sign_tlv_replies: conf.tlv_hmac == crate::configuration::TlvHmacMode::On,
             strict_packets: conf.strict_packets,
             validate_base_fields: conf.validate_base_fields,
+            max_timestamp_skew_ms: conf.max_timestamp_skew_ms,
             validate_tlv_framing: conf.validate_tlv_framing,
             #[cfg(feature = "metrics")]
             metrics_enabled: conf.metrics,
@@ -339,6 +341,7 @@ impl<'a> ProcessingContext<'a> {
             always_sign_tlv_replies: settings.always_sign_tlv_replies,
             strict_packets: settings.strict_packets,
             validate_base_fields: settings.validate_base_fields,
+            max_timestamp_skew_ms: settings.max_timestamp_skew_ms,
             validate_tlv_framing: settings.validate_tlv_framing,
             #[cfg(feature = "metrics")]
             metrics_enabled: settings.metrics_enabled,

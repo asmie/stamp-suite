@@ -373,6 +373,16 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     timestamp plausibility, framing, replay and integrity before mutating state.
     Test corrupted open and signed packets, legitimate reordering and nonzero
     checksum controls. Preserve the IPv6 prohibition and existing TX restrictions.
+
+    **27a implemented.** The opt-in [timestamp skew limit](usage.md#timestamp-skew-limit)
+    checks every request on a reflector listener before session updates.
+    Raw IPv4 tests cover stale and future requests with zero and valid
+    nonzero checksums, sequence reuse and timely reordering.
+
+    **27b planned.** Add opt-in validation of TLV semantics and integrity
+    before session updates. Keep ordinary M and I replies for listeners
+    using the default policy and preserve measurable BER padding errors.
+
 28. **Fill available space automatically.** Add opt-in symmetric and link-MTU
     BER sizing using checkpoint 9. Include path limits, changing routes, HMAC,
     positive whole patterns and no-fit errors. Check exact bytes, requested

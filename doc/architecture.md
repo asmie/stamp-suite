@@ -76,7 +76,7 @@ or the wire format.
 | --- | --- |
 | `receiver/mod.rs` | Backend selection, shared admission, authentication and processing (`process_stamp_packet`). |
 | `receiver/ingest.rs` | Startup settings and the per-packet ingest path shared by both backends. |
-| `receiver/base_validation.rs` | `--validate-base-fields` checks (Error Estimate multiplier, PTP nanoseconds), run before any session state changes. |
+| `receiver/base_validation.rs` | Checks the Error Estimate multiplier, PTP nanoseconds and optional T1 to T2 skew limit before session state changes. |
 | `receiver/nix.rs` | UDP socket backend (`recvmsg` with ancillary data). |
 | `receiver/pnet.rs` | Raw capture backend (pnet datalink) with a separate send worker. |
 | `receiver/assemble.rs` | Reply packet assembly with TLV handling. |
@@ -247,10 +247,9 @@ and sending, until every copy has been sent or discarded.
 ### Processing and transmission
 
 1. Extract the full session identity and check static provisioning.
-2. Parse the base packet and verify configured authentication. With
-   `--validate-base-fields` or `--validate-tlv-framing`, reject bad base fields
-   or incomplete TLV frames here. A rejected packet cannot create or refresh a
-   session.
+2. Parse the base packet and verify configured authentication. Apply the
+   configured base-field, timestamp skew and TLV framing checks here.
+   A rejected packet cannot create or refresh a session.
 3. Acquire the session under the current cap and drain rules. Update receive
    state and classify replay without advancing the replay window yet.
 4. Parse and verify TLVs, apply flag rules, resolve routing and CoS requests,

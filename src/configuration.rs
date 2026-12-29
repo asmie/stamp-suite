@@ -652,6 +652,12 @@ pub struct Configuration {
     #[clap(long, help_heading = "Reflector", hide_short_help = true)]
     pub validate_base_fields: bool,
 
+    /// Reject requests whose transmit timestamp differs from the reflector's
+    /// receive timestamp by more than this many milliseconds. Requires clocks
+    /// on the same UTC timescale and implies --validate-base-fields.
+    #[clap(long, help_heading = "Reflector", hide_short_help = true)]
+    pub max_timestamp_skew_ms: Option<std::num::NonZeroU32>,
+
     /// Reflector: discard incomplete TLV headers/values, including known child
     /// regions, before session updates. Default off; complete TLVs retain normal
     /// semantic and integrity-error replies. Applies even when TLVs are ignored.
@@ -1886,6 +1892,9 @@ impl Configuration {
         if self.validate_base_fields && !self.is_reflector {
             return Err(invalid("--validate-base-fields requires --is-reflector"));
         }
+        if self.max_timestamp_skew_ms.is_some() && !self.is_reflector {
+            return Err(invalid("--max-timestamp-skew-ms requires --is-reflector"));
+        }
         if self.reflector_queue_capacity == 0 {
             return Err(invalid(
                 "reflector_queue_capacity must be greater than zero",
@@ -2713,6 +2722,7 @@ impl Configuration {
             require_hmac,
             strict_packets,
             validate_base_fields,
+            max_timestamp_skew_ms,
             validate_tlv_framing,
             stateful_reflector,
             session_admission,
@@ -2854,6 +2864,7 @@ impl Configuration {
         merge!(require_hmac);
         merge!(strict_packets);
         merge!(validate_base_fields);
+        merge_opt!(max_timestamp_skew_ms);
         merge!(validate_tlv_framing);
         merge!(stateful_reflector);
         merge!(session_admission);
@@ -3066,6 +3077,7 @@ pub struct FileConfiguration {
     pub require_hmac: Option<bool>,
     pub strict_packets: Option<bool>,
     pub validate_base_fields: Option<bool>,
+    pub max_timestamp_skew_ms: Option<std::num::NonZeroU32>,
     pub validate_tlv_framing: Option<bool>,
     pub stateful_reflector: Option<bool>,
     pub session_admission: Option<SessionAdmission>,
@@ -3208,6 +3220,7 @@ pub const CONFIG_JSON_SCHEMA: &str = r##"{
     "require_hmac":  { "type": "boolean" },
     "strict_packets": { "type": "boolean" },
     "validate_base_fields": { "type": "boolean" },
+    "max_timestamp_skew_ms": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
     "validate_tlv_framing": { "type": "boolean" },
     "stateful_reflector": { "type": "boolean" },
     "session_admission": { "type": "string", "enum": ["permissive", "provisioned"] },

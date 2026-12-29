@@ -7,6 +7,10 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Added
 
+- Reflectors can [limit the difference between transmit and receive timestamps](doc/usage.md#timestamp-skew-limit)
+  with `--max-timestamp-skew-ms` before updating session state. Rust callers
+  constructing `Configuration`, `FileConfiguration` or `ProcessingContext`
+  literals should set `max_timestamp_skew_ms` to `None` to keep the default.
 - Senders can set [`--destination-pps`](doc/usage.md#destination-packet-budget)
   to pace probes and Access Report retries according to the total number
   of packets requested per destination IP, including reflected copies.

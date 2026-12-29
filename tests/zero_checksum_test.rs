@@ -51,14 +51,10 @@ struct Peer {
 
 impl Peer {
     fn start(mode: Mode) -> Self {
-        Self::start_with_validation(mode, false)
+        Self::start_with_policies(mode, &[])
     }
 
-    fn start_with_validation(mode: Mode, validate: bool) -> Self {
-        Self::start_with_policies(mode, validate, false)
-    }
-
-    fn start_with_policies(mode: Mode, validate: bool, framing: bool) -> Self {
+    fn start_with_policies(mode: Mode, policies: &[&str]) -> Self {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(2)))
@@ -84,12 +80,7 @@ impl Peer {
                 "off".into(),
             ];
             args.extend(mode.key_args().iter().map(|arg| arg.to_string()));
-            if validate {
-                args.push("--validate-base-fields".into());
-            }
-            if framing {
-                args.push("--validate-tlv-framing".into());
-            }
+            args.extend(policies.iter().map(|arg| arg.to_string()));
             Configuration::parse_from(args)
         });
         Self {
@@ -164,13 +155,17 @@ impl Peer {
     }
 
     fn reject(&self, source: &UdpSocket, packet: &[u8]) {
+        self.reject_with_checksum(source, packet, None);
+    }
+
+    fn reject_with_checksum(&self, source: &UdpSocket, packet: &[u8], original: Option<&[u8]>) {
         let counters = &self.receiver.shared.counters;
         let dropped = counters.packets_dropped.load(Ordering::Relaxed);
         inject(
             source.local_addr().unwrap(),
             self.receiver.address,
             packet,
-            None,
+            original,
         );
         self.wait(|| counters.packets_dropped.load(Ordering::Relaxed) == dropped + 1);
         silence(source);
@@ -202,7 +197,8 @@ fn zero_checksum_framing_admission_preserves_session_state() {
     let _namespace = namespace();
     for mode in Mode::ALL {
         let _case = Case::new(format!("{mode:?}"));
-        let peer = Peer::start_with_policies(mode, true, true);
+        let peer =
+            Peer::start_with_policies(mode, &["--validate-base-fields", "--validate-tlv-framing"]);
         let mut malformed = vec![vec![0x80], vec![0x80, 250, 0, 2, 0]];
         for (kind, prefix) in [(2, 4), (3, 4), (10, 0), (12, 8), (15, 8)] {
             for child in [&[0x80][..], &[0x80, 250, 0, 2, 0][..]] {
@@ -476,7 +472,7 @@ fn zero_checksum_base_field_policy_rejects_validly_signed_invalid_fields() {
     let _namespace = namespace();
     for mode in Mode::ALL {
         let _case = Case::new(format!("{mode:?}"));
-        let peer = Peer::start_with_validation(mode, true);
+        let peer = Peer::start_with_policies(mode, &["--validate-base-fields"]);
         for sequence in [0, 1] {
             let valid = peer.packet(sequence, true);
             for bad_ptp in [false, true] {
@@ -503,6 +499,53 @@ fn zero_checksum_base_field_policy_rejects_validly_signed_invalid_fields() {
             peer.exchange(&valid);
         }
         assert_eq!(peer.summary().packets_received, 2);
+        peer.receiver.stop().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires a private network namespace and CAP_NET_RAW"]
+fn timestamp_skew_precedes_session_mutation_with_zero_and_nonzero_checksums() {
+    let _namespace = namespace();
+    for mode in Mode::ALL {
+        let _case = Case::new(format!("{mode:?}"));
+        let peer = Peer::start_with_policies(
+            mode,
+            &["--max-timestamp-skew-ms", "10000", "--validate-tlv-framing"],
+        );
+        let request = |seq, offset: i64| {
+            let mut packet = peer.packet(seq, true);
+            // Encode NTP seconds independently. The 10 s tolerance covers
+            // truncation and scheduling while the rejected probes miss by 60 s.
+            let unix = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64;
+            let timestamp = ((unix + 2_208_988_800 + offset) as u64) << 32;
+            let start = mode.timestamp();
+            packet[start..start + 8].copy_from_slice(&timestamp.to_be_bytes());
+            mode.seal(&mut packet);
+            packet
+        };
+        for (seq, offset) in [(1, -60), (3, 60)] {
+            let before = (seq != 1).then(|| peer.summary());
+            let invalid = request(seq, offset);
+            for checksum in [None, Some(invalid.as_slice())] {
+                peer.reject_with_checksum(&peer.socket, &invalid, checksum);
+                if let Some(before) = &before {
+                    peer.unchanged(before);
+                } else {
+                    assert_eq!(peer.receiver.shared.session_manager.session_count(), 0);
+                }
+            }
+            peer.exchange(&request(seq, 0));
+        }
+        // A timely reordered probe remains eligible.
+        peer.exchange(&request(2, -1));
+        assert_eq!(peer.summary().packets_received, 3);
+        let counters = &peer.receiver.shared.counters;
+        assert_eq!(counters.packets_reordered.load(Ordering::Relaxed), 1);
+        assert_eq!(counters.packets_replayed.load(Ordering::Relaxed), 0);
         peer.receiver.stop().unwrap();
     }
 }

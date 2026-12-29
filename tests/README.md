@@ -101,7 +101,7 @@ in [release procedures](../doc/releasing.md#procedures).
 | `ecn_path_test.rs` | Real sender/reflector diagnostics under independent forward/reverse kernel ECN rewrites, raw IP/TLV capture, signatures, policy refusals and matching report matrices. | Linux, nix; one ignored namespace test |
 | `session_ssid_validation_test.rs` | Sender SSID checks and zero-SSID policies against an independent peer; IPv4/IPv6, open/authenticated. | always |
 | `sender_zero_checksum_test.rs` | Actual CLI sender capture, zero/nonzero checksum fields, NTP/PTP, default/five-byte BER patterns, independent base/TLV digests and samples, plus kernel rejection of invalid-checksum signed replies. | Linux, any backend profile; one ignored namespace test |
-| `zero_checksum_test.rs` | Captured IPv4 checksum-zero ingress, kernel checksum-drop controls, BER padding repair and signatures, strict/provisioned admission and authenticated base corruption. | Linux, nix; five ignored namespace tests |
+| `zero_checksum_test.rs` | Captured IPv4 checksum-zero ingress, kernel checksum-drop controls, BER padding repair and signatures, strict/provisioned admission and authenticated base corruption. | Linux, nix; six ignored namespace tests |
 | `snmp_lifecycle_test.rs` | CLI exits after finite sends, startup failures, signals and silent initial/reconnect handshakes. | Unix, `snmp`; reflector needs nix |
 | `startup_failure_test.rs` | Startup failures (bind, key file, missing key, bad BER pattern, missing interface, oversized combined TLVs) return errors; total loss and shutdown do not, and a permanent send failure ends a finite run. Retained silent peers and automatic sender ports avoid released-port races; IPv4/IPv6 total loss verifies the probe and distinct source port. | always; some cases Linux only |
 | `tlv_flag_semantics.rs` | U, M, I and C flag rules (RFC 8972, RFC 10052, draft-ietf-ippm-stamp-ext-hdr-26) through `process_stamp_packet`. | always |
@@ -313,7 +313,10 @@ mutations cannot advance an established session. Replay drops follow the
 existing receive-count policy. The opt-in base-field policy also rejects zero
 Error Estimate multipliers and invalid PTP nanoseconds in BER requests whose
 configured digests remain valid, before allocation or established-session
-updates. Portable processing tests cover both families/backends, state modes,
+updates. The timestamp skew test rejects stale and future requests with
+zero and valid nonzero checksums, then accepts fresh requests with those
+same sequence numbers and a reordered probe.
+Portable processing tests cover both families/backends, state modes,
 mixed timestamp formats, sequence wrap/reordering and retained TLV M/I replies.
 This is receive-side characterization, not a
 complete zero-checksum admission claim; see the
@@ -335,7 +338,7 @@ Run the default fixture locally, recording the parent namespace before entry:
 
 ```bash
 cargo test --locked --test zero_checksum_test --no-run --message-format=json > /tmp/zero-udp-artifacts.json
-python3 scripts/run_privileged_test.py /tmp/zero-udp-artifacts.json zero_checksum_test 5 \
+python3 scripts/run_privileged_test.py /tmp/zero-udp-artifacts.json zero_checksum_test 6 \
   unshare -Urn env STAMP_PARENT_NETNS="$(readlink /proc/self/ns/net)" STAMP_ZERO_UDP_TESTS=1 TOKIO_WORKER_THREADS=2
 ```
 
@@ -352,8 +355,8 @@ number of ignored tests per target:
 | Profile | Required targets (ignored tests) |
 | --- | --- |
 | pnet only (`ttl-pnet`) | `pnet_loopback_test` (3), `pnet_endpoint_test` (5), `pnet_nested_headers_test` (1), `header_request_wire_test` (2), `header_reflection_wire_test` (2), `sender_zero_checksum_test` (1) |
-| default | `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1) |
-| all-features (nix default) | `pnet_nested_headers_test` (1), `zero_checksum_test` (5), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (2), `header_reflection_wire_test` (2), `netns_conformance` (19), `route_mtu_test` (2) |
+| default | `zero_checksum_test` (6), `sender_zero_checksum_test` (1), `ecn_path_test` (1) |
+| all-features (nix default) | `pnet_nested_headers_test` (1), `zero_checksum_test` (6), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (2), `header_reflection_wire_test` (2), `netns_conformance` (19), `route_mtu_test` (2) |
 
 The script rejects an executable whose ignored-test count is wrong or zero, so
 a build with the wrong backend cannot pass with an empty suite.

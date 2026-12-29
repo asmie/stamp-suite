@@ -33,6 +33,7 @@ pub fn reflector_context<'a>() -> ProcessingContext<'a> {
         always_sign_tlv_replies: false,
         strict_packets: false,
         validate_base_fields: false,
+        max_timestamp_skew_ms: None,
         validate_tlv_framing: false,
         #[cfg(feature = "metrics")]
         metrics_enabled: false,

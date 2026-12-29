@@ -576,6 +576,7 @@ fn tracked_processing_validates_before_any_session_mutation() {
                 hmac_key: Some(&key),
                 strict_packets: strict,
                 validate_base_fields: false,
+                max_timestamp_skew_ms: None,
                 validate_tlv_framing: false,
                 stateful_reflector: stateful,
                 ..test_ctx(0, 0)
@@ -758,6 +759,7 @@ pub(super) fn test_ctx(received_dscp: u8, received_ecn: u8) -> ProcessingContext
         always_sign_tlv_replies: false,
         strict_packets: false,
         validate_base_fields: false,
+        max_timestamp_skew_ms: None,
         validate_tlv_framing: false,
         #[cfg(feature = "metrics")]
         metrics_enabled: false,

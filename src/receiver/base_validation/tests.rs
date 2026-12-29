@@ -161,3 +161,86 @@ fn valid_base_keeps_malformed_and_integrity_error_tlv_responses() {
         }
     }
 }
+
+#[test]
+fn timestamp_skew_includes_both_limits_across_wire_and_era_wraps() {
+    use crate::time::timestamp_from_parts;
+    let limit = std::num::NonZeroU32::new(500);
+    // NTP seconds wrap, Unix signed seconds boundary and PTP seconds wrap.
+    for seconds in [2_085_978_496, 1 << 31, 1 << 32] {
+        for local in [ClockFormat::PTP, ClockFormat::NTP] {
+            let t2 = timestamp_from_parts(seconds, 0, local);
+            for (remote, estimate) in [(ClockFormat::PTP, 0x4001), (ClockFormat::NTP, 1)] {
+                for (offset, nanos, accepted) in [
+                    (-1, 499_999_999, false),
+                    (-1, 500_000_000, true),
+                    (0, 0, true),
+                    (0, 500_000_000, true),
+                    (0, 500_000_002, false),
+                ] {
+                    let t1 = timestamp_from_parts(seconds + offset, nanos, remote);
+                    assert_eq!(
+                        super::validate(t1, estimate, t2, local, limit).is_ok(),
+                        accepted,
+                        "{local:?} {remote:?} {seconds} {offset} {nanos}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(super::validate(0, 1, 1_000_000_000, ClockFormat::PTP, limit).is_err());
+}
+
+#[test]
+fn timestamp_skew_rejections_precede_session_and_replay_updates() {
+    use crate::time::timestamp_from_parts;
+    let key = HmacKey::new(vec![0xab; 16]).unwrap();
+    let t2 = timestamp_from_parts(100, 0, ClockFormat::NTP);
+    for auth in [false, true] {
+        let manager = Arc::new(SessionManager::new(None, Some(1)));
+        let counters = ReflectorCounters::new();
+        let ctx = ProcessingContext {
+            session_manager: Some(&manager),
+            packet_local_addr: Some("127.0.0.1:862".parse().unwrap()),
+            hmac_key: Some(&key),
+            clock_source: ClockFormat::NTP,
+            rx_timestamp: Some(t2),
+            max_timestamp_skew_ms: std::num::NonZeroU32::new(1000),
+            stateful_reflector: true,
+            ..super::super::tests::test_ctx(0, 0)
+        };
+        let process = |bytes: &[u8]| {
+            process_session_packet_isolated(
+                bytes,
+                "127.0.0.1:4000".parse().unwrap(),
+                64,
+                auth,
+                &ctx,
+                &counters,
+                true,
+            )
+        };
+        let request = |seq, seconds| packet(auth, seq, seconds << 32, 0x4001, &key);
+        let valid = request(u32::MAX, 100u64);
+        let reject = || {
+            assert!(process(&valid[..valid.len() - 1]).is_none());
+            assert!(process(&packet(auth, 1, t2, 0, &key)).is_none());
+            assert!(process(&request(1, 98)).is_none());
+            assert!(process(&request(1, 102)).is_none());
+        };
+        reject();
+        assert_eq!(manager.session_count(), 0);
+        let (_, session, _) = process(&valid).unwrap();
+        let before = manager.session_summaries_extended().pop().unwrap();
+        reject();
+        let after = manager.session_summaries_extended().pop().unwrap();
+        assert_eq!(after.last_active, before.last_active);
+        assert_eq!(session.get_received_count(), 1);
+        assert_eq!(manager.acquisitions.load(Ordering::Relaxed), 1);
+        assert_eq!(session.classify_replay(1), ReplayVerdict::New);
+        assert!(process(&request(1, 101)).is_some());
+        assert!(process(&request(0, 99)).is_some());
+        assert_eq!(counters.packets_reordered.load(Ordering::Relaxed), 1);
+        assert_eq!(counters.packets_replayed.load(Ordering::Relaxed), 0);
+    }
+}

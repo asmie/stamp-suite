@@ -55,6 +55,7 @@ fn make_ctx<'a>(hmac_key: Option<&'a HmacKey>) -> ProcessingContext<'a> {
         always_sign_tlv_replies: false,
         strict_packets: false,
         validate_base_fields: false,
+        max_timestamp_skew_ms: None,
         validate_tlv_framing: false,
         #[cfg(feature = "metrics")]
         metrics_enabled: false,
@@ -158,6 +159,28 @@ fn bench_unauth_no_tlvs(c: &mut Criterion) {
             );
         });
     });
+}
+
+fn bench_timestamp_skew(c: &mut Criterion) {
+    let t1 = 0xeed0_0000_8000_0000u64;
+    let mut packet = build_unauth_base();
+    packet[4..12].copy_from_slice(&t1.to_be_bytes());
+    packet[13] = 1;
+    let mut ctx = make_ctx(None);
+    ctx.rx_timestamp = Some(t1 + (1 << 29)); // 125 ms later, in NTP
+    ctx.validate_base_fields = true;
+    let mut group = c.benchmark_group("timestamp_skew");
+    for (name, limit) in [
+        ("base_only", None),
+        ("bounded", std::num::NonZeroU32::new(500)),
+    ] {
+        ctx.max_timestamp_skew_ms = limit;
+        assert!(process_stamp_packet(&packet, src(), 64, false, &ctx).is_some());
+        group.bench_function(name, |b| {
+            b.iter(|| process_stamp_packet(black_box(&packet), src(), 64, false, black_box(&ctx)));
+        });
+    }
+    group.finish();
 }
 
 fn bench_unauth_one_tlv(c: &mut Criterion) {
@@ -393,6 +416,7 @@ fn bench_unauth_stateful_sessions(c: &mut Criterion) {
 criterion_group!(
     benches,
     bench_unauth_no_tlvs,
+    bench_timestamp_skew,
     bench_unauth_one_tlv,
     bench_unauth_full_chain,
     bench_mpls,

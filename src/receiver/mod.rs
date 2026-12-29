@@ -163,6 +163,10 @@ fn packet_session_key(
 }
 
 impl ProcessingContext<'_> {
+    fn check_base_fields(&self) -> bool {
+        self.validate_base_fields || self.max_timestamp_skew_ms.is_some()
+    }
+
     fn packet_session_key(
         &self,
         data: &[u8],
@@ -284,6 +288,8 @@ pub struct ProcessingContext<'a> {
     pub strict_packets: bool,
     /// Require complete bases and valid Error Estimate/timestamp encodings.
     pub validate_base_fields: bool,
+    /// Maximum absolute T1 to T2 difference in milliseconds. Implies base validation.
+    pub max_timestamp_skew_ms: Option<std::num::NonZeroU32>,
     /// Discard incomplete outer/known child TLV frames before session mutation.
     pub validate_tlv_framing: bool,
     /// Whether metrics recording is enabled.
@@ -602,12 +608,18 @@ fn process_stamp_packet_inner(
         ValidatedBase::Open(process_unauth_packet(data, src, ctx)?)
     };
 
-    if ctx.validate_base_fields {
+    if ctx.check_base_fields() {
         let (timestamp, estimate) = match &packet {
             ValidatedBase::Auth(packet, _) => (packet.timestamp, packet.error_estimate),
             ValidatedBase::Open(packet) => (packet.timestamp, packet.error_estimate),
         };
-        if let Err(reason) = base_validation::validate(timestamp, estimate) {
+        if let Err(reason) = base_validation::validate(
+            timestamp,
+            estimate,
+            rcvt,
+            ctx.clock_source,
+            ctx.max_timestamp_skew_ms,
+        ) {
             crate::warn_throttled!("Dropping invalid base fields from {}: {}", src, reason);
             return None;
         }
@@ -812,7 +824,7 @@ fn process_auth_packet<'a>(
     let padded;
     let (packet, canonical) = match PacketAuthenticated::from_bytes(data) {
         Ok(packet) => (packet, &data[..AUTH_BASE_SIZE]),
-        Err(_) if !ctx.strict_packets && !ctx.validate_base_fields => {
+        Err(_) if !ctx.strict_packets && !ctx.check_base_fields() => {
             let (packet, buf) = PacketAuthenticated::from_bytes_lenient_with_canonical(data);
             padded = buf;
             (packet, &padded[..])
@@ -870,7 +882,7 @@ fn process_unauth_packet(
     src: SocketAddr,
     ctx: &ProcessingContext,
 ) -> Option<PacketUnauthenticated> {
-    let packet_result = if ctx.strict_packets || ctx.validate_base_fields {
+    let packet_result = if ctx.strict_packets || ctx.check_base_fields() {
         PacketUnauthenticated::from_bytes(data)
     } else {
         Ok(PacketUnauthenticated::from_bytes_lenient(data))

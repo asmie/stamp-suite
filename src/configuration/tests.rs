@@ -4020,3 +4020,39 @@ fn reverse_header_policy_is_opt_in_and_requires_native_ipv6_on_linux_reflectors(
         assert!(file.unwrap_err().to_string().contains("requires Linux"));
     }
 }
+
+#[test]
+fn timestamp_skew_is_optional_positive_and_reflector_only() {
+    let flag = "--max-timestamp-skew-ms";
+    assert!(Configuration::parse_from(["test"])
+        .max_timestamp_skew_ms
+        .is_none());
+    assert!(Configuration::try_parse_from(["test", flag, "0"]).is_err());
+    assert!(Configuration::parse_from(["test", flag, "10"])
+        .validate()
+        .is_err());
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("skew.toml");
+    let path = file.to_str().unwrap();
+    std::fs::write(&file, "is_reflector = true\nmax_timestamp_skew_ms = 500\n").unwrap();
+    let load = |args: &[&str]| {
+        load_from_args(args)
+            .unwrap()
+            .max_timestamp_skew_ms
+            .unwrap()
+            .get()
+    };
+    assert_eq!(load(&["test", "--config", path]), 500);
+    assert_eq!(load(&["test", "--config", path, flag, "100"]), 100);
+    for value in ["0", "-1", "4294967296", "'100'"] {
+        assert!(
+            toml::from_str::<FileConfiguration>(&format!("max_timestamp_skew_ms = {value}"))
+                .is_err()
+        );
+    }
+    let schema: serde_json::Value = serde_json::from_str(CONFIG_JSON_SCHEMA).unwrap();
+    let skew = &schema["properties"]["max_timestamp_skew_ms"];
+    assert_eq!(skew["type"], "integer");
+    assert_eq!(skew["minimum"], 1);
+    assert_eq!(skew["maximum"], u32::MAX);
+}
