@@ -549,3 +549,71 @@ fn timestamp_skew_precedes_session_mutation_with_zero_and_nonzero_checksums() {
         peer.receiver.stop().unwrap();
     }
 }
+
+#[test]
+#[ignore = "requires a private network namespace and CAP_NET_RAW"]
+fn strict_tlv_admission_preserves_replay_and_measures_damaged_padding() {
+    let _namespace = namespace();
+    for mode in Mode::ALL {
+        let _case = Case::new(format!("{mode:?}"));
+        let peer =
+            Peer::start_with_policies(mode, &["--validate-base-fields", "--strict-tlv-admission"]);
+        for seq in [0, 1] {
+            let before = (seq != 0).then(|| peer.summary());
+            // Complete framing and valid signatures, but a one-byte BER pattern.
+            let mut short = peer.packet(seq, false);
+            short.extend([0x80, 15, 0, 13]);
+            short.extend([0; 8]);
+            short.extend([0x80, 13, 0, 1, 0xff]);
+            mode.append_hmac_tlv(&mut short);
+            short.extend([0x80, 1, 0, 4, 0xff, 0, 0xff, 0]);
+            let mut bad_tag = peer.packet(seq, true);
+            if mode.keyed() {
+                bad_tag[mode.base() + 16] ^= 1;
+            } else {
+                // A supplied tag cannot be verified without a configured key.
+                bad_tag.extend([0x80, 8, 0, 16]);
+                bad_tag.extend([0; 16]);
+            }
+            for invalid in [short, bad_tag] {
+                for checksum in [None, Some(invalid.as_slice())] {
+                    peer.reject_with_checksum(&peer.socket, &invalid, checksum);
+                    if let Some(before) = &before {
+                        peer.unchanged(before);
+                    } else {
+                        assert_eq!(peer.receiver.shared.session_manager.session_count(), 0);
+                    }
+                }
+            }
+
+            // Reuse the rejected sequence with four bad bits in the padding
+            // outside the signature. The reflector must measure and repair it.
+            let mut valid = peer.packet(seq, true);
+            *valid.last_mut().unwrap() ^= 0x0f;
+            let response = peer.exchange(&valid);
+            let base = mode.base();
+            assert_eq!(
+                &response[base..base + 12],
+                &[0, 15, 0, 8, 0, 0, 0, 4, 0, 0, 0, 4]
+            );
+            assert_eq!(
+                &response[response.len() - 8..],
+                &[0xff, 0, 0xff, 0, 0xff, 0, 0xff, 0]
+            );
+            if mode.keyed() {
+                assert_eq!(
+                    &response[base + 16..base + 32],
+                    mode.tlv_digest(&response[..base + 12])
+                );
+            }
+            mode.assert_sealed(&response);
+        }
+        let counters = &peer.receiver.shared.counters;
+        assert_eq!(counters.packets_replayed.load(Ordering::Relaxed), 0);
+        let summary = counters.ber_summary().unwrap();
+        assert_eq!(summary.requests_received, 2);
+        assert_eq!(summary.forward.valid_samples, 2);
+        assert_eq!(summary.forward.bit_errors, 8);
+        peer.receiver.stop().unwrap();
+    }
+}

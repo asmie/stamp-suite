@@ -240,3 +240,144 @@ fn framing_admission_keeps_type12_ordering_error_reply() {
         assert_eq!(counters.packets_replayed.load(Ordering::Relaxed), 1);
     }
 }
+
+fn signed_request(mode: u8, sequence: u32, extensions: &[u8], key: &HmacKey) -> Vec<u8> {
+    let mut bytes = packet(mode, sequence, extensions, key);
+    if mode != 0 {
+        let digest = key.compute(&[&bytes[..4], extensions].concat());
+        bytes.extend_from_slice(&[0x80, 8, 0, 16]);
+        bytes.extend_from_slice(&digest);
+    }
+    bytes
+}
+
+fn invalid_requests(ber: &[u8], padding: &[u8]) -> Vec<Vec<u8>> {
+    let mut bad = incomplete_extensions();
+    bad.extend([
+        vec![0x80, 4, 0, 1, 0], // CoS
+        vec![0x80, 15, 0, 7, 0, 0, 0, 0, 0, 0, 0],
+        vec![0x80, 10, 0, 0], // empty Return Path
+        vec![0x80, 11, 0, 4, 0, 0, 0, 0],
+        vec![0x80, 11, 0, 4, 0, 1, 0, 2], // wrong reflector
+        ber.to_vec(),
+        [ber, ber, padding].concat(),
+        [ber, padding, padding].concat(),
+        [ber, &[0x80, 1, 0, 0]].concat(),
+        [ber, &[0x80, 1, 0, 1, 0]].concat(),
+    ]);
+    for child in [
+        vec![0x80, 13, 0, 1, 0],
+        [0x80, 13, 0, 4, 1, 2, 3, 4].repeat(2),
+    ] {
+        let mut bytes = ber.to_vec();
+        bytes[3] += child.len() as u8;
+        bytes.extend(child);
+        bytes.extend(padding);
+        bad.push(bytes);
+    }
+    for child in [
+        vec![0x80, 10, 0, 1, 0],
+        vec![0x80, 11, 0, 0],
+        vec![0x80, 11, 0, 8, 32, 0, 0, 0, 192, 0, 2, 1],
+        vec![0x80, REFLECTED_CONTROL_SUBTLV_IPV6_EXT_HDR_CONTROL, 0, 1, 1],
+    ] {
+        let mut bytes = vec![0x80, 12, 0, 8 + child.len() as u8];
+        bytes.extend([0; 8]);
+        bytes.extend(child);
+        bad.push(bytes);
+    }
+    bad
+}
+
+#[test]
+fn strict_tlv_admission_rejects_bad_requests_before_session_state() {
+    let key = HmacKey::new(vec![0xab; 16]).unwrap();
+    let ber = &[0x80, 15, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0][..];
+    let padding = &[0x80, 1, 0, 4, 0xff, 0, 0xff, 0][..];
+    let bad = invalid_requests(ber, padding);
+    for mode in 0..3 {
+        for tlv_mode in [TlvHandlingMode::Echo, TlvHandlingMode::Ignore] {
+            let manager = Arc::new(SessionManager::new(None, Some(1)));
+            let counters = ReflectorCounters::new();
+            let ctx = ProcessingContext {
+                session_manager: Some(&manager),
+                hmac_key: (mode != 0).then_some(&key),
+                reflector_member_link_id: Some(1),
+                strict_tlv_admission: true,
+                tlv_mode,
+                ..tests::test_ctx(0, 0)
+            };
+            let process = |bytes: &[u8]| {
+                process_session_packet_isolated(
+                    bytes,
+                    "127.0.0.1:4000".parse().unwrap(),
+                    64,
+                    mode == 2,
+                    &ctx,
+                    &counters,
+                    true,
+                )
+            };
+            let reject = |seq| {
+                for tail in &bad {
+                    let bytes = signed_request(mode, seq, tail, &key);
+                    assert!(process(&bytes).is_none(), "{mode} {tlv_mode:?} {tail:?}");
+                }
+                let mut invalid = signed_request(mode, seq, padding, &key);
+                if mode == 0 {
+                    invalid.extend([0x80, 8, 0, 16]);
+                    invalid.extend([0; 16]);
+                } else {
+                    *invalid.last_mut().unwrap() ^= 1;
+                }
+                assert!(process(&invalid).is_none());
+                if mode == 2 {
+                    assert!(process(&packet(mode, seq, &[ber, padding].concat(), &key)).is_none());
+                }
+            };
+            reject(1);
+            assert_eq!(manager.session_count(), 0);
+            let (_, session, _) = process(&packet(mode, 0, &[], &key)).unwrap();
+            let before = manager.session_summaries_extended().pop().unwrap();
+            reject(0);
+            reject(1);
+            let after = manager.session_summaries_extended().pop().unwrap();
+            assert_eq!(after.last_active, before.last_active);
+            assert_eq!(session.get_received_count(), 1);
+            assert_eq!(manager.acquisitions.load(Ordering::Relaxed), 1);
+            assert_eq!(counters.packets_replayed.load(Ordering::Relaxed), 0);
+            assert_eq!(
+                session.classify_replay(1),
+                crate::session::ReplayVerdict::New
+            );
+            assert!(counters.ber_summary().is_none());
+
+            // Unknown values remain opaque. Padding-only requests remain
+            // eligible even in authenticated mode without an extension HMAC.
+            let opaque = signed_request(mode, 1, &[0x80, 250, 0, 1, 1], &key);
+            assert!(process(&opaque).is_some());
+            assert!(process(&packet(mode, 2, padding, &key)).is_some());
+            let mut damaged = signed_request(mode, 3, ber, &key);
+            damaged.extend_from_slice(padding);
+            *damaged.last_mut().unwrap() ^= 3;
+            let (response, _, _) = process(&damaged).unwrap();
+            let base = if mode == 2 {
+                AUTH_BASE_SIZE
+            } else {
+                UNAUTH_BASE_SIZE
+            };
+            if tlv_mode == TlvHandlingMode::Ignore {
+                assert_eq!(&response.data[base..], &damaged[base..]);
+                assert!(counters.ber_summary().is_none());
+            } else {
+                assert_eq!(
+                    &response.data[base + 4..base + 12],
+                    &[0, 0, 0, 2, 0, 0, 0, 2]
+                );
+                let summary = counters.ber_summary().unwrap();
+                assert_eq!(summary.forward.valid_samples, 1);
+                assert_eq!(summary.forward.bit_errors, 2);
+            }
+        }
+    }
+}

@@ -135,8 +135,8 @@ The raw-wire [fixture](../tests/zero_checksum_test.rs) sends checksum-zero
 requests in open, keyed-open and authenticated modes, with valid and invalid
 nonzero-checksum controls.
 
-Three opt-in reflector options drop damaged requests before they touch session
-state (allocation, activity, receive counts or replay):
+Four opt-in reflector options can reject damaged requests before session
+allocation, activity updates, receive counting or replay classification.
 
 - `--validate-base-fields` rejects incomplete bases, zero Error Estimate
   multipliers and out-of-range PTP nanoseconds; see
@@ -148,11 +148,16 @@ state (allocation, activity, receive counts or replay):
   children of the known containers (Location, Timestamp Information, Return
   Path, Type 12 and BER); see
   [TLV framing admission](usage.md#tlv-framing-admission).
+- [`--strict-tlv-admission`](usage.md#strict-tlv-admission) includes framing
+  checks, validation of known fields and BER metadata, and verification of
+  supplied or required TLV signatures.
 
 Raw-wire tests send validly signed zero-checksum requests that each option
-must reject, both before a session exists and after. Requests that are complete
-but semantically invalid, and TLVs that fail their HMAC, still get the normal
-M and I replies of RFC 8972 §4 and §4.8.
+must reject, both before a session exists and after. The strict TLV test
+also sends a correctly framed short pattern and an unverifiable signature
+with valid nonzero checksums. Reusing the rejected sequence succeeds with
+four flipped padding bits. The reply reports four errors and repairs the
+padding. Default listeners retain the normal M and I replies.
 
 The timestamp test repeats stale and future requests with zero and valid
 nonzero UDP checksums, then reuses each rejected sequence number with a
@@ -160,8 +165,8 @@ fresh timestamp. A timely reordered packet still passes.
 
 This conformance row (`ber-3-zero-udp`) stays Partial. A normal UDP socket
 cannot see the incoming UDP checksum, so these checks apply to every request.
-Complete TLVs can still fail semantic or integrity checks after session
-updates. Sequence gaps, reordering and timestamps inside the tolerance can
+Replay classification still occurs after acquiring the session and
+counting the request. Sequence gaps, reordering and timestamps inside the tolerance can
 look valid even after corruption. Received MBZ fields are ignored as
 [RFC 8762](https://www.rfc-editor.org/rfc/rfc8762.html#section-4.2) requires.
 Only Extra Padding produces BER samples; corrupting an authenticated base

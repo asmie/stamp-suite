@@ -664,6 +664,11 @@ pub struct Configuration {
     #[clap(long, help_heading = "Reflector", hide_short_help = true)]
     pub validate_tlv_framing: bool,
 
+    /// Reject malformed or integrity-failed TLVs and invalid BER metadata
+    /// before session updates. Includes TLV framing checks. Off by default.
+    #[clap(long, help_heading = "Reflector", hide_short_help = true)]
+    pub strict_tlv_admission: bool,
+
     /// Keep per-session reflector sequence counters (RFC 8762 §4).
     ///
     /// The reflector maintains independent sequence counters for each full session identity instead of echoing
@@ -1886,6 +1891,9 @@ impl Configuration {
             self.reflected_control_max_duration_ms,
         )
         .map_err(invalid)?;
+        if self.strict_tlv_admission && !self.is_reflector {
+            return Err(invalid("--strict-tlv-admission requires --is-reflector"));
+        }
         if self.validate_tlv_framing && !self.is_reflector {
             return Err(invalid("--validate-tlv-framing requires --is-reflector"));
         }
@@ -2724,6 +2732,7 @@ impl Configuration {
             validate_base_fields,
             max_timestamp_skew_ms,
             validate_tlv_framing,
+            strict_tlv_admission,
             stateful_reflector,
             session_admission,
             reflector_sessions,
@@ -2866,6 +2875,7 @@ impl Configuration {
         merge!(validate_base_fields);
         merge_opt!(max_timestamp_skew_ms);
         merge!(validate_tlv_framing);
+        merge!(strict_tlv_admission);
         merge!(stateful_reflector);
         merge!(session_admission);
         merge!(reflector_sessions);
@@ -3079,6 +3089,7 @@ pub struct FileConfiguration {
     pub validate_base_fields: Option<bool>,
     pub max_timestamp_skew_ms: Option<std::num::NonZeroU32>,
     pub validate_tlv_framing: Option<bool>,
+    pub strict_tlv_admission: Option<bool>,
     pub stateful_reflector: Option<bool>,
     pub session_admission: Option<SessionAdmission>,
     pub reflector_sessions: Option<Vec<String>>,
@@ -3222,6 +3233,7 @@ pub const CONFIG_JSON_SCHEMA: &str = r##"{
     "validate_base_fields": { "type": "boolean" },
     "max_timestamp_skew_ms": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
     "validate_tlv_framing": { "type": "boolean" },
+    "strict_tlv_admission": { "type": "boolean" },
     "stateful_reflector": { "type": "boolean" },
     "session_admission": { "type": "string", "enum": ["permissive", "provisioned"] },
     "reflector_sessions": { "type": "array", "items": { "type": "string" } },

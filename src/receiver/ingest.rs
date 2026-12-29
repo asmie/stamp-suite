@@ -30,6 +30,7 @@ pub(crate) struct ReflectorSettings {
     pub validate_base_fields: bool,
     pub max_timestamp_skew_ms: Option<std::num::NonZeroU32>,
     pub validate_tlv_framing: bool,
+    pub strict_tlv_admission: bool,
     #[cfg(feature = "metrics")]
     pub metrics_enabled: bool,
     pub drop_replayed: bool,
@@ -128,6 +129,7 @@ impl ReflectorSettings {
             validate_base_fields: conf.validate_base_fields,
             max_timestamp_skew_ms: conf.max_timestamp_skew_ms,
             validate_tlv_framing: conf.validate_tlv_framing,
+            strict_tlv_admission: conf.strict_tlv_admission,
             #[cfg(feature = "metrics")]
             metrics_enabled: conf.metrics,
             drop_replayed: conf.drop_replayed,
@@ -343,6 +345,7 @@ impl<'a> ProcessingContext<'a> {
             validate_base_fields: settings.validate_base_fields,
             max_timestamp_skew_ms: settings.max_timestamp_skew_ms,
             validate_tlv_framing: settings.validate_tlv_framing,
+            strict_tlv_admission: settings.strict_tlv_admission,
             #[cfg(feature = "metrics")]
             metrics_enabled: settings.metrics_enabled,
             received_dscp: packet.tos.unwrap_or_default().dscp(),

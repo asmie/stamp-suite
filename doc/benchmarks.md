@@ -460,7 +460,7 @@ cargo test --locked --all-features --bench reflector_hotpath -- --test
 
 ### BER processing and reply assembly
 
-The `ber` group covers 32 combinations: 120 or 1,200 padding octets, the
+The `ber` group covers 32 baseline combinations of 120 or 1,200 padding octets, the
 default four-octet or an explicit five-octet pattern, clean or damaged padding,
 open or authenticated packets, and IPv4 or IPv6 address metadata. Both sizes
 hold whole patterns. Damaged padding has a four-bit error run across an octet
@@ -470,7 +470,9 @@ processed TLV flags, repaired padding, explicit patterns left intact, a reply
 the same size as the request, and valid request and reply HMACs in
 authenticated mode. The damaged padding is outside the BER TLV's HMAC
 coverage, so these cases measure successful verification followed by
-processing.
+processing. Two additional `_strict` cases repeat the open and authenticated
+IPv4 measurements with 1,200 damaged padding octets, an explicit pattern
+and [strict TLV admission](usage.md#strict-tlv-admission).
 
 ```sh
 cargo test --locked --bench reflector_hotpath -- --test ber/

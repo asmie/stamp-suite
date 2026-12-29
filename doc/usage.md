@@ -975,6 +975,34 @@ or whether it is intact. Combine it with `--validate-base-fields`, provisioning
 and authentication as needed. On its own it does not provide the complete
 [zero-checksum BER admission profile](ber-migration.md#zero-checksum-ingress-boundary).
 
+### Strict TLV admission
+
+Use `--strict-tlv-admission` (TOML `strict_tlv_admission = true`) on a
+reflector that should silently drop invalid requests before allocating
+or updating a session. The default is off. This setting applies to every
+request on the listener, regardless of the UDP checksum. It includes
+[TLV framing admission](#tlv-framing-admission).
+
+The reflector rejects unparsed tails, malformed known TLVs, invalid
+micro-session identifiers, invalid Type 12 address filters and filters
+that fail to match local addresses. It verifies supplied TLV HMACs
+against the original bytes. An unverifiable, misplaced or duplicate tag
+causes a drop. Authenticated requests with extensions need a tag signed
+by the key that verified the base, except for padding alone. Open mode
+still accepts unsigned requests. Unknown TLV values remain opaque.
+
+A Residual BER request needs one BER TLV and one nonempty Extra Padding
+TLV containing a whole number of patterns. Duplicate or short pattern
+sub-TLVs cause a drop. Bit errors in the padding remain measurable.
+In echo mode the reflector repairs the padding and reports the original
+errors once. In ignore mode admitted extension bytes pass through unchanged.
+
+Rejected requests count in aggregate receive and drop counters. They
+produce no M or I reply and cannot affect session activity, replay
+history or BER samples. Valid Type 12 requests still follow the normal
+ordering rules. Configure base validation, timestamp skew, provisioning
+and replay policy separately. See the [BER ingress limits](ber-migration.md#zero-checksum-ingress-boundary).
+
 ### Session provisioning
 
 [RFC 8972 §3](https://www.rfc-editor.org/rfc/rfc8972.html#section-3) requires
@@ -1032,10 +1060,10 @@ its idle timeout, increment its receive count, consume a stateful sequence
 number, or change replay and Follow-Up state. This covers bad base HMACs,
 unknown or revoked per-SSID keys, and short packets rejected by
 `--strict-packets`, plus failures of `--validate-base-fields`,
-`--max-timestamp-skew-ms` or
-`--validate-tlv-framing` when enabled. Such packets still count in the
-aggregate receive and drop counters. A valid base packet with a failed TLV
-HMAC gets the RFC 8972 I-flag reply.
+`--max-timestamp-skew-ms`, `--validate-tlv-framing` or
+`--strict-tlv-admission` when enabled. Such packets still count in the
+aggregate receive and drop counters. With default TLV admission a valid
+base packet with a failed TLV HMAC gets the RFC 8972 I-flag reply.
 
 ### Capacity, drain and shutdown
 

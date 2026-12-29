@@ -176,3 +176,48 @@ fn replay_history_is_shared_across_rotation_and_revocation() {
         assert_eq!(counters.packets_replayed.load(Ordering::Relaxed), 3);
     }
 }
+
+#[test]
+fn strict_tlv_admission_keeps_the_matched_key_and_drops_mixed_generations() {
+    let store = rotating();
+    let snapshot = store.snapshot();
+    let manager = Arc::new(SessionManager::new(None, None));
+    let ctx = ProcessingContext {
+        strict_tlv_admission: true,
+        hmac_key_set: snapshot.as_deref(),
+        session_manager: Some(&manager),
+        ..test_ctx(0, 0)
+    };
+    let counters = ReflectorCounters::new();
+    let process = |bytes: &[u8], auth| {
+        process_session_packet_isolated(bytes, loopback_src(), 64, auth, &ctx, &counters, true)
+    };
+    for (base, extension) in [(1, 2), (2, 1)] {
+        let mut bytes = replay_control_packet(1, true, Some(&key(extension)), true);
+        let mac = key(base).compute(&bytes[..96]);
+        bytes[96..112].copy_from_slice(&mac);
+        assert!(process(&bytes, true).is_none());
+    }
+    assert_eq!(manager.session_count(), 0);
+    for (seq, auth) in [(1, false), (2, true)] {
+        let previous = key(1);
+        let bytes = replay_control_packet(seq, auth, Some(&previous), true);
+        let (reply, _, signer) = process(&bytes, auth).unwrap();
+        assert_eq!(signer.unwrap().compute(b"test"), previous.compute(b"test"));
+        assert!(reply.tlv_hmac_generated);
+        let offset = if auth {
+            AUTH_BASE_SIZE
+        } else {
+            UNAUTH_BASE_SIZE
+        };
+        let tail = &reply.data[offset..];
+        TlvList::parse(tail)
+            .unwrap()
+            .verify_hmac(&previous, &reply.data[..4], tail)
+            .unwrap();
+        // Preserve Type 12's one-reply ordering error path.
+        let (duplicate, _, _) = process(&bytes, auth).unwrap();
+        assert!(duplicate.reflected_control.is_none());
+        assert_ne!(duplicate.data[offset] & 0x80, 0);
+    }
+}

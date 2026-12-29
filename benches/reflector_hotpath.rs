@@ -57,6 +57,7 @@ fn make_ctx<'a>(hmac_key: Option<&'a HmacKey>) -> ProcessingContext<'a> {
         validate_base_fields: false,
         max_timestamp_skew_ms: None,
         validate_tlv_framing: false,
+        strict_tlv_admission: false,
         #[cfg(feature = "metrics")]
         metrics_enabled: false,
         received_dscp: 0,

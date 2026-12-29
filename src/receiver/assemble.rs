@@ -235,11 +235,18 @@ pub(crate) fn assemble_auth_answer_with_tlvs<'a>(
     .0
 }
 
-/// Ordinary requests use RFC 8972 error echoes. An inventory listener
-/// needs a verified identity before acquiring a session.
+/// Strict admission measures on the private parsed copy. Keep even a
+/// deliberately excluded sample distinct from a request awaiting measurement.
+pub(crate) enum BerAdmission {
+    Pending,
+    Measured(Option<crate::ber::Sample>),
+}
+
+/// Inventory and strict listeners reuse the verified request and matching
+/// key. Ordinary requests retain the RFC 8972 error echo path.
 pub(crate) enum RequestTlvs<'a> {
     Unchecked(TlvHandlingMode),
-    Admitted(TlvList, Option<&'a HmacKey>),
+    Admitted(TlvList, Option<&'a HmacKey>, BerAdmission),
 }
 
 impl From<TlvHandlingMode> for RequestTlvs<'_> {
@@ -249,11 +256,13 @@ impl From<TlvHandlingMode> for RequestTlvs<'_> {
 }
 
 impl<'a> RequestTlvs<'a> {
-    pub(super) fn admit_member(
+    pub(super) fn admit(
         data: &[u8],
         base: usize,
         keys: Option<KeyCandidates<'a>>,
-        local_id: u16,
+        ctx: &ProcessingContext,
+        require_member: bool,
+        pattern: &crate::ber::Pattern,
     ) -> Option<Self> {
         let bytes = data.get(base..)?;
         let (mut tlvs, malformed) = TlvList::parse_lenient(bytes);
@@ -266,22 +275,52 @@ impl<'a> RequestTlvs<'a> {
         if !tlvs.allows_processing() {
             return None;
         }
-        let mut ids = tlvs
-            .non_hmac_tlvs()
-            .iter()
-            .filter(|t| t.tlv_type == TlvType::MicroSessionId);
-        let tlv = ids.next()?;
-        if ids.next().is_some() || !tlv.is_processable() {
+        let mut member_seen = false;
+        for tlv in tlvs.non_hmac_tlvs() {
+            if ctx.strict_tlv_admission && tlv.is_malformed() {
+                return None;
+            }
+            match tlv.tlv_type {
+                TlvType::MicroSessionId => {
+                    if member_seen || !tlv.is_processable() {
+                        return None;
+                    }
+                    let value = crate::tlv::MicroSessionIdTlv::from_raw(tlv).ok()?;
+                    if value.sender_micro_session_id == 0
+                        || ctx.reflector_member_link_id.is_some_and(|id| {
+                            value.reflector_micro_session_id != 0
+                                && value.reflector_micro_session_id != id
+                        })
+                    {
+                        return None;
+                    }
+                    member_seen = true;
+                }
+                TlvType::ReflectedControl if ctx.strict_tlv_admission => {
+                    admit_control_children(&tlv.value, ctx)?;
+                }
+                _ => {}
+            }
+        }
+        if require_member && !member_seen {
             return None;
         }
-        let value = crate::tlv::MicroSessionIdTlv::from_raw(tlv).ok()?;
-        if value.sender_micro_session_id == 0
-            || (value.reflector_micro_session_id != 0
-                && value.reflector_micro_session_id != local_id)
-        {
-            return None;
+        let ber = if ctx.strict_tlv_admission && tlvs.has_ber() {
+            // Validate cardinality, child values and pattern alignment
+            // without treating errors in the padding itself as corruption
+            // of the request. Publish counters only after session admission.
+            let (errors, sample) = tlvs.measure_ber(pattern);
+            if !errors.is_empty() {
+                return None;
+            }
+            BerAdmission::Measured(sample)
+        } else {
+            BerAdmission::Pending
+        };
+        if ctx.tlv_mode == TlvHandlingMode::Ignore {
+            return Some(Self::Unchecked(TlvHandlingMode::Ignore));
         }
-        Some(Self::Admitted(tlvs, matched))
+        Some(Self::Admitted(tlvs, matched, ber))
     }
 }
 
@@ -323,7 +362,7 @@ fn assemble_tlv_reply<'a>(
     let Some(tlv_data) = original_data.get(base_size..).filter(|d| !d.is_empty()) else {
         return (StampResponse::new(response), None);
     };
-    let (mut tlvs, verified) = match input {
+    let (mut tlvs, verified, measurement) = match input {
         RequestTlvs::Unchecked(TlvHandlingMode::Ignore) => {
             response.extend_from_slice(tlv_data);
             return (StampResponse::new(response), None);
@@ -336,9 +375,9 @@ fn assemble_tlv_reply<'a>(
                 tlv_data,
                 verification.require_hmac_tlv,
             );
-            (tlvs, verified)
+            (tlvs, verified, BerAdmission::Pending)
         }
-        RequestTlvs::Admitted(tlvs, matched) => (tlvs, Ok(matched)),
+        RequestTlvs::Admitted(tlvs, matched, measurement) => (tlvs, Ok(matched), measurement),
     };
     // RFC 8972 §4.8: authenticated packets carrying TLVs MUST include an HMAC
     // TLV. In open mode the HMAC TLV is optional and the sender enables it, so
@@ -369,7 +408,12 @@ fn assemble_tlv_reply<'a>(
     let has_ber = tlvs.has_ber();
     let mut sample = None;
     if process {
-        (response_info.ber_conformance, sample) = tlvs.measure_ber(pattern);
+        match measurement {
+            BerAdmission::Pending => {
+                (response_info.ber_conformance, sample) = tlvs.measure_ber(pattern)
+            }
+            BerAdmission::Measured(result) => sample = result,
+        }
         tlvs.mark_malformed_child();
     }
     // This C is generated by local length validation before HMAC admission.

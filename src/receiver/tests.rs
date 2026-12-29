@@ -578,6 +578,7 @@ fn tracked_processing_validates_before_any_session_mutation() {
                 validate_base_fields: false,
                 max_timestamp_skew_ms: None,
                 validate_tlv_framing: false,
+                strict_tlv_admission: false,
                 stateful_reflector: stateful,
                 ..test_ctx(0, 0)
             };
@@ -761,6 +762,7 @@ pub(super) fn test_ctx(received_dscp: u8, received_ecn: u8) -> ProcessingContext
         validate_base_fields: false,
         max_timestamp_skew_ms: None,
         validate_tlv_framing: false,
+        strict_tlv_admission: false,
         #[cfg(feature = "metrics")]
         metrics_enabled: false,
         received_dscp,
@@ -3980,11 +3982,14 @@ fn provisioned_ber_follows_exact_session_across_expiry_and_omitted_type13() {
     let shared = create_shared_state(&conf).unwrap();
     let src = "127.0.0.1:4000".parse().unwrap();
     let local = "127.0.0.1:862".parse().unwrap();
-    for stateful in [false, true] {
+    for (stateful, strict_tlv_admission) in
+        [(false, false), (true, false), (false, true), (true, true)]
+    {
         let ctx = ProcessingContext {
             session_manager: Some(&shared.session_manager),
             packet_local_addr: Some(local),
             stateful_reflector: stateful,
+            strict_tlv_admission,
             ..test_ctx(0, 0)
         };
         for (ssid, pattern) in [
@@ -4026,6 +4031,6 @@ fn provisioned_ber_follows_exact_session_across_expiry_and_omitted_type13() {
         }
     }
     let summary = shared.counters.ber_summary().unwrap();
-    assert_eq!(summary.forward.valid_samples, 4);
-    assert_eq!(summary.forward.bit_errors, 8);
+    assert_eq!(summary.forward.valid_samples, 8);
+    assert_eq!(summary.forward.bit_errors, 16);
 }

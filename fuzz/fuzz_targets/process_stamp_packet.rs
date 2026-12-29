@@ -56,6 +56,7 @@ fuzz_target!(|data: &[u8]| {
         validate_base_fields: mode & 64 != 0,
         max_timestamp_skew_ms: None,
         validate_tlv_framing: mode & 128 != 0,
+        strict_tlv_admission: false,
         received_dscp: 0,
         received_ecn: 0,
         reflector_rx_count: Some(1),

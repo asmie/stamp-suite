@@ -249,12 +249,16 @@ and sending, until every copy has been sent or discarded.
 1. Extract the full session identity and check static provisioning.
 2. Parse the base packet and verify configured authentication. Apply the
    configured base-field, timestamp skew and TLV framing checks here.
-   A rejected packet cannot create or refresh a session.
+   With [strict TLV admission](usage.md#strict-tlv-admission), verify the
+   extension signature, check known fields and measure BER on the parsed
+   request using the provisioned pattern. A rejected packet cannot create
+   or refresh a session.
 3. Acquire the session under the current cap and drain rules. Update receive
    state and classify replay without advancing the replay window yet.
-4. Parse and verify TLVs, apply flag rules, resolve routing and CoS requests,
-   and assemble the reply. A bad TLV HMAC produces I-flagged echoes; this is
-   separate from base HMAC rejection.
+4. Reuse the verified TLVs, selected key and BER result when available.
+   Otherwise parse and verify the TLVs here. Apply flag rules, resolve
+   routing and CoS requests, and assemble the reply. Default admission
+   produces I-flagged echoes for a bad TLV HMAC.
 5. Commit the validated replay sequence after assembly and queue the reply.
 6. At each send attempt, check session lifetime and route MTU, assign the
    stateful sequence, refresh T3 and eligible telemetry, and sign the final
@@ -809,7 +813,7 @@ For [Linux reflector steering](usage.md#reflecting-probes-on-a-linux-bond),
 the nix socket owner keeps one `lag::reflector::Reflector`. Startup builds
 a map from base session and receive mark to local ID and transmit mark.
 The reader collects the mark alongside packet information, timestamps and
-IP metadata in one pass. `RequestTlvs::admit_member` checks integrity and
+IP metadata in one pass. `RequestTlvs::admit` checks integrity and
 the IDs before session or replay updates. Reply assembly reuses the parsed
 TLVs and matched key.
 

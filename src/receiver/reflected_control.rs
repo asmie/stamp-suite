@@ -73,6 +73,31 @@ pub(super) const REFLECTED_CONTROL_SUBTLV_L2_GROUP: u8 = 10;
 
 pub(super) const REFLECTED_CONTROL_SUBTLV_L3_GROUP: u8 = 11;
 
+/// Check filters before a strict listener acquires a session. The ordinary
+/// reply parser skips invalid filter lengths, which would lose this evidence.
+pub(super) fn admit_control_children(value: &[u8], ctx: &ProcessingContext) -> Option<()> {
+    for sub in TlvFrames::new(value, crate::tlv::REFLECTED_CONTROL_TLV_FIXED_FIELDS_SIZE) {
+        let sub = sub.ok()?;
+        let bytes = &value[sub.value()];
+        let valid = match sub.tlv_type.to_byte() {
+            REFLECTED_CONTROL_SUBTLV_L2_GROUP => {
+                let (mask, group) = bytes.split_at(bytes.len() / 2);
+                l2_group_matches_any_local(mask, group, ctx.local_macs)
+            }
+            REFLECTED_CONTROL_SUBTLV_L3_GROUP => {
+                matches!(bytes.len(), 8 | 20)
+                    && l3_group_matches_any_local(bytes[0], &bytes[4..], ctx.local_addresses)
+            }
+            REFLECTED_CONTROL_SUBTLV_IPV6_EXT_HDR_CONTROL => bytes.is_empty(),
+            _ => true,
+        };
+        if !valid {
+            return None;
+        }
+    }
+    Some(())
+}
+
 /// Parsed Reflected Control sub-TLV per RFC 10052 §3.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ReflectedControlSubTlv {

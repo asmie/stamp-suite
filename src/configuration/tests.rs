@@ -4056,3 +4056,32 @@ fn timestamp_skew_is_optional_positive_and_reflector_only() {
     assert_eq!(skew["minimum"], 1);
     assert_eq!(skew["maximum"], u32::MAX);
 }
+
+#[test]
+fn strict_tlv_admission_is_optional_and_reflector_only() {
+    let flag = "--strict-tlv-admission";
+    assert!(!Configuration::parse_from(["test"]).strict_tlv_admission);
+    assert!(Configuration::parse_from(["test", flag])
+        .validate()
+        .is_err());
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("admission.toml");
+    let path = file.to_str().unwrap();
+    std::fs::write(&file, "is_reflector = true\nstrict_tlv_admission = true\n").unwrap();
+    assert!(
+        load_from_args(&["test", "--config", path])
+            .unwrap()
+            .strict_tlv_admission
+    );
+    std::fs::write(&file, "is_reflector = true\nstrict_tlv_admission = false\n").unwrap();
+    assert!(
+        load_from_args(&["test", "--config", path, flag])
+            .unwrap()
+            .strict_tlv_admission
+    );
+    let schema: serde_json::Value = serde_json::from_str(CONFIG_JSON_SCHEMA).unwrap();
+    assert_eq!(
+        schema["properties"]["strict_tlv_admission"]["type"],
+        "boolean"
+    );
+}

@@ -7,6 +7,12 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
 ### Added
 
+- Reflectors can enable [strict TLV admission](doc/usage.md#strict-tlv-admission)
+  to reject malformed extensions and failed TLV signatures before session
+  updates while retaining measurable BER padding errors. Rust callers
+  constructing `Configuration` or `ProcessingContext` literals can set
+  `strict_tlv_admission` to `false` for the default behavior. Use `None`
+  in `FileConfiguration`.
 - Reflectors can [limit the difference between transmit and receive timestamps](doc/usage.md#timestamp-skew-limit)
   with `--max-timestamp-skew-ms` before updating session state. Rust callers
   constructing `Configuration`, `FileConfiguration` or `ProcessingContext`

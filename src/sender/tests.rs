@@ -2767,6 +2767,7 @@ fn test_access_report_loopback_acked_on_first_reply() {
         validate_base_fields: false,
         max_timestamp_skew_ms: None,
         validate_tlv_framing: false,
+        strict_tlv_admission: false,
         #[cfg(feature = "metrics")]
         metrics_enabled: false,
         received_dscp: 0,
@@ -3194,6 +3195,7 @@ async fn ack_nth_then_watch_for_more(
                 validate_base_fields: false,
                 max_timestamp_skew_ms: None,
                 validate_tlv_framing: false,
+                strict_tlv_admission: false,
                 #[cfg(feature = "metrics")]
                 metrics_enabled: false,
                 received_dscp: 0,

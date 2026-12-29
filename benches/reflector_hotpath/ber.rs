@@ -193,20 +193,28 @@ pub(super) fn bench(c: &mut Criterion) {
                             padding,
                         };
                         let packet = case.packet(&key);
-                        let ctx = case.context(&key);
-                        case.validate(&packet, &ctx, &key);
                         let source = case.source();
-                        group.bench_function(BenchmarkId::new(case.name(), padding), |b| {
-                            b.iter(|| {
-                                drop(black_box(process_stamp_packet(
-                                    black_box(&packet),
-                                    black_box(source),
-                                    black_box(64),
-                                    black_box(auth),
-                                    black_box(&ctx),
-                                )));
+                        let mut run = |name, strict| {
+                            let mut ctx = case.context(&key);
+                            ctx.strict_tlv_admission = strict;
+                            case.validate(&packet, &ctx, &key);
+                            group.bench_function(BenchmarkId::new(name, padding), |b| {
+                                b.iter(|| {
+                                    drop(black_box(process_stamp_packet(
+                                        black_box(&packet),
+                                        black_box(source),
+                                        black_box(64),
+                                        black_box(auth),
+                                        black_box(&ctx),
+                                    )));
+                                });
                             });
-                        });
+                        };
+                        run(case.name(), false);
+                        // Compare admission on the same damaged packet.
+                        if !ipv6 && explicit && damaged && padding == 1200 {
+                            run(format!("{}_strict", case.name()), true);
+                        }
                     }
                 }
             }

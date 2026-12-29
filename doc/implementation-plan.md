@@ -379,9 +379,15 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     Raw IPv4 tests cover stale and future requests with zero and valid
     nonzero checksums, sequence reuse and timely reordering.
 
-    **27b planned.** Add opt-in validation of TLV semantics and integrity
-    before session updates. Keep ordinary M and I replies for listeners
-    using the default policy and preserve measurable BER padding errors.
+    **27b implemented.** [Strict TLV admission](usage.md#strict-tlv-admission)
+    checks known TLV values, signatures and BER metadata before session
+    updates. Damaged padding remains measurable. Default listeners retain
+    ordinary M and I replies.
+
+    **27c planned.** Check replay before refreshing session activity or
+    counting a rejected request in the strict ingress profile. Test
+    duplicates, out-of-window packets, wrap and legitimate reordering.
+    Preserve the Type 12 ordering-error reply and default accounting.
 
 28. **Fill available space automatically.** Add opt-in symmetric and link-MTU
     BER sizing using checkpoint 9. Include path limits, changing routes, HMAC,

@@ -292,6 +292,8 @@ pub struct ProcessingContext<'a> {
     pub max_timestamp_skew_ms: Option<std::num::NonZeroU32>,
     /// Discard incomplete outer/known child TLV frames before session mutation.
     pub validate_tlv_framing: bool,
+    /// Validate TLV framing, semantics and integrity before session updates.
+    pub strict_tlv_admission: bool,
     /// Whether metrics recording is enabled.
     #[cfg(feature = "metrics")]
     pub metrics_enabled: bool,
@@ -625,35 +627,37 @@ fn process_stamp_packet_inner(
         }
     }
 
-    if ctx.validate_tlv_framing && has_tlvs {
+    if (ctx.validate_tlv_framing || ctx.strict_tlv_admission) && has_tlvs {
         if let Err(reason) = crate::tlv::check_tlv_framing(&data[base_size..]) {
             crate::warn_throttled!("Dropping incomplete TLV framing from {}: {}", src, reason);
             return None;
         }
     }
 
-    // No allocation, activity refresh, receive count, or replay classification
-    // occurs before base parsing, configured authentication and optional
-    // base-field/framing admission have passed. Complete frames still receive
-    // the ordinary semantic and integrity-error handling after this boundary.
+    // Keep all configured admission checks before acquiring runtime state.
     let mut ctx = ctx.clone();
     // Select open-mode keys once for both admission and reply assembly.
     let open_keys = match &packet {
-        ValidatedBase::Open(base) if has_tlvs && ctx.tlv_mode == TlvHandlingMode::Echo => {
+        ValidatedBase::Open(base)
+            if has_tlvs && (ctx.tlv_mode == TlvHandlingMode::Echo || ctx.strict_tlv_admission) =>
+        {
             resolve_hmac_keys(&ctx, base.ssid)
         }
         _ => None,
     };
-    // In inventory mode the member ID is part of admission. Check the
-    // request's integrity and the actual local ID before touching replay
-    // state, and reuse the verified list when assembling the reply.
-    let tlv_input = if let Some(id) = tracking.and_then(|policy| policy.member_id) {
+    let member = tracking.and_then(|policy| policy.member_id);
+    if let Some(id) = member {
+        ctx.reflector_member_link_id = Some(id);
+    }
+    let tlv_input = if member.is_some() || (ctx.strict_tlv_admission && has_tlvs) {
         let keys = match &packet {
             ValidatedBase::Auth(_, key) => key.map(KeyCandidates::from),
             ValidatedBase::Open(_) => open_keys,
         };
-        ctx.reflector_member_link_id = Some(id);
-        RequestTlvs::admit_member(data, base_size, keys, id)?
+        let pattern = admission
+            .as_ref()
+            .map_or(&crate::ber::Pattern::Default, |p| p.ber_pattern());
+        RequestTlvs::admit(data, base_size, keys, &ctx, member.is_some(), pattern)?
     } else {
         RequestTlvs::from(ctx.tlv_mode)
     };
