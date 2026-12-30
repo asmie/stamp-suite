@@ -22,6 +22,8 @@ with `--check-lag-members`. Keep the two inventory files, bond status,
 `tc -s filter show` output for each relevant direction and interface,
 kernel and build versions, binary hashes and `ethtool -i` output for each
 physical port. Record the cable map independently of STAMP.
+For hardware timestamp trials, collect a [read-only inventory](testing-hardware-timestamps.md#collect-a-read-only-inventory)
+on each host with the bond and both expected member names.
 
 Create a fresh directory per run. In `run.json` record the expected wiring
 before capture. This example follows the CLI guide and uses identical local

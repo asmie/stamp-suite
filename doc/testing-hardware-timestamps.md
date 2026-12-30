@@ -9,6 +9,55 @@ for the kernel side and
 [Hardware-assisted timestamping](architecture.md#hardware-assisted-timestamping)
 for how stamp-suite uses them.
 
+## Collect a read-only inventory
+
+Run [nic_inventory.py](../scripts/nic_inventory.py) locally on each Linux
+host before changing timestamp filters. It needs Python 3.10 or later,
+`ip`, `ethtool`, sysfs and read access to the build. It sends no probes,
+starts no STAMP processes and changes no NIC or clock settings. Use a fresh
+private directory for each run. The reports include addresses, device IDs
+and routes. Review them before sharing.
+
+Use the reviewed build's full commit ID on both hosts. These examples assume
+the release binary was built from the current clean checkout. Substitute the
+actual port names and addresses.
+
+```sh
+# Sender
+python3 -B scripts/nic_inventory.py --role sender --revision "$(git rev-parse HEAD)" \
+  --binary target/release/stamp-suite --interface enp1s0 \
+  --local 192.0.2.1 --peer 192.0.2.2 > sender-ipv4.json
+
+# Reflector
+python3 -B scripts/nic_inventory.py --role reflector --revision "$(git rev-parse HEAD)" \
+  --binary target/release/stamp-suite --interface enp1s0 \
+  --local 192.0.2.2 --peer 192.0.2.1 > reflector-ipv4.json
+```
+
+Repeat with IPv6 addresses and separate output files. For the
+[two-member LAG](testing-lag.md), replace `--interface enp1s0` with
+`--interface bond0 --members enp1s0 enp2s0` on each host. The address and
+route checks apply to the bond. The tool checks the bond mode, hash policy,
+exact membership and carrier, then inspects each lower port separately.
+
+| Exit | Status | Meaning |
+|---|---|---|
+| 0 | `candidate` | All selected ports advertise a PHC, raw hardware RX and TX, TX on and RX all. |
+| 1 | `fail` | The observed topology, address or route conflicts with the requested setup. |
+| 2 | `unavailable` | An input or command failed, timed out or returned unreadable evidence. Invalid CLI arguments exit 2 before producing JSON. |
+| 3 | `unsupported` | The platform, link type or advertised timestamp modes do not meet this profile. |
+
+Keep both JSON reports. Compare the binary SHA-256 values with the build
+records. The revision is operator supplied. The reports retain the kernel,
+IP address and MTU data, route lookup, device modalias and raw `ethtool`
+driver, offload and timestamp capability output. Record the board model and
+any firmware details the driver omits separately. A candidate still needs
+physical wiring verification, clock measurements, a saved copy of the active
+filter settings and evidence of timestamp delivery. A virtual device can
+advertise capabilities too.
+
+## Run the two-host test
+
 1. On both hosts, record the commit, `rustc -Vv`, the build features, the
    kernel, the NIC model and firmware, the driver, the interface addresses and
    MTU, and the route. Save the output of `ethtool -i <interface>` and

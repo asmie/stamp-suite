@@ -481,6 +481,13 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     driver, kernel, offloads, timestamp configuration, clock offset and
     uncertainty. Restore settings after success or failure. Keep the hardware
     runner isolated and restricted to reviewed revisions.
+
+    **32a implemented.** The [read-only inventory](testing-hardware-timestamps.md#collect-a-read-only-inventory)
+    records the build hash, kernel, addresses, route and per-port NIC evidence
+    on each host. It checks a single interface or both members of the lab bond.
+    Clock evidence, active filter backup and restoration, and restricted
+    two-host execution remain open.
+
 33. **Validate actual timestamps.** Compare off, kernel software and hardware
     runs over IPv4/IPv6, open/authenticated and NTP/truncated PTP. Independently
     decode Type 3 and correlate Type 7 Follow-Up with the prior sequence.
