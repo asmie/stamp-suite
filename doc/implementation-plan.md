@@ -465,8 +465,13 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     **31b implemented.** [IMIX reports](measurements.md#imix-probe-sizes)
     separate requested sizes, local failures and actual UDP payload sizes.
     They track pending, answered and lost probes by original size through
-    timeout, eviction, sequence reuse and finalization. Additional live
-    route and rate-limit integration tests remain open.
+    timeout, eviction, sequence reuse and finalization.
+
+    **31c implemented.** [Linux route tests](testing-netns.md#reply-route-mtu-regression)
+    check tagged IMIX sizes, signatures and counters through MTU decreases
+    and recovery. They verify refusal of oversized fixed frames. The
+    [micro-session tests](../tests/micro_session_sender_test.rs) check seeded
+    replay and shared destination pacing with and without requested replies.
 
 ## G. Physical evidence and publication
 

@@ -344,3 +344,119 @@ async fn destination_budget_spans_members_even_without_type12_replies() {
         assert!(stats.iter().all(|member| member.packets_sent == 2));
     }
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn imix_replays_per_member_under_a_shared_destination_budget() {
+    use stamp_suite::sender::SenderObserver;
+    use std::{
+        sync::{
+            atomic::{AtomicU32, Ordering},
+            Arc,
+        },
+        time::Instant,
+    };
+
+    // Check every prefix of the combined stream. Measuring on the send
+    // path avoids charging for scheduling delays in the receiving test.
+    struct Budget {
+        start: Instant,
+        gap: Duration,
+        sends: AtomicU32,
+    }
+    impl SenderObserver for Budget {
+        fn probe_sent(&self) {
+            let previous = self.sends.fetch_add(1, Ordering::Relaxed);
+            let elapsed = self.start.elapsed();
+            let minimum = self.gap * previous;
+            assert!(
+                elapsed >= minimum,
+                "after {previous} sends: {elapsed:?} < {minimum:?}"
+            );
+        }
+    }
+
+    let sink = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    sink.set_nonblocking(true).unwrap();
+    let mut conf = configuration(sink.local_addr().unwrap(), false);
+    conf.timeout = 0;
+    conf.count = 16;
+    conf.send_delay = "0".parse().unwrap();
+    conf.imix = Some("128:1,256:2,512:3,1024:4".parse().unwrap());
+    conf.imix_seed = Some(42);
+    let output = StatsOutput::new(conf.output_format).unwrap();
+    let mut members = [MicroSessionIdTlv::new(7, 17), MicroSessionIdTlv::new(8, 18)];
+    let mut baseline = None;
+    // At 200 pps each probe costs 5 ms plus 5 ms per requested reply.
+    // Reversing the member order must not reseed either stream.
+    for (pps, replies, gap_ms) in [(0, 1, 0), (200, 1, 10), (200, 0, 5)] {
+        conf.destination_pps = pps;
+        conf.reflected_control_count = replies;
+        let budget = Arc::new(Budget {
+            start: Instant::now(),
+            gap: Duration::from_millis(gap_ms),
+            sends: AtomicU32::new(0),
+        });
+        let mut observers = SenderObservers::new();
+        observers.push(budget.clone());
+        let stats = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_micro_sessions(
+                &conf,
+                &members,
+                &output,
+                observers,
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(budget.sends.load(Ordering::Relaxed), 2 * conf.count);
+
+        let mut streams = HashMap::<u16, Vec<u16>>::new();
+        let mut wire = [0; 2048];
+        for _ in 0..2 * conf.count {
+            let (len, _) = sink.recv_from(&mut wire).unwrap();
+            assert!(matches!(len, 128 | 256 | 512 | 1024));
+            assert_eq!(wire[44..48], [0x80, 11, 0, 4]);
+            let id = u16::from_be_bytes(wire[48..50].try_into().unwrap());
+            let stream = streams.entry(id).or_default();
+            assert_eq!(wire[..4], (stream.len() as u32).to_be_bytes());
+            stream.push(len as u16);
+        }
+        assert_eq!(
+            sink.recv_from(&mut wire).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(stats.len(), members.len());
+        for (member, snapshot) in members.iter().zip(&stats) {
+            let id = member.sender_micro_session_id;
+            let sizes = &streams[&id];
+            assert_eq!(sizes.len(), conf.count as usize);
+            let imix = snapshot
+                .measurements
+                .as_ref()
+                .unwrap()
+                .imix
+                .as_ref()
+                .unwrap();
+            for (&bytes, row) in &imix.payloads {
+                let sent = sizes.iter().filter(|&&n| n == bytes).count() as u64;
+                assert_eq!(imix.requested[&usize::from(bytes)], sent);
+                assert_eq!(row.sent, sent);
+                assert_eq!(row.lost, sent * u64::from(replies));
+            }
+            assert_eq!(
+                imix.payloads.values().map(|row| row.sent).sum::<u64>(),
+                u64::from(conf.count)
+            );
+        }
+        if let Some(expected) = &baseline {
+            assert_eq!(&streams, expected);
+        } else {
+            baseline = Some(streams);
+        }
+        members.reverse();
+    }
+}

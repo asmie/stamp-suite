@@ -447,7 +447,7 @@ not touched.
 
 ## Reply-route MTU regression
 
-`tests/route_mtu_test.rs` contains two separate ignored tests. They need `ip`,
+`tests/route_mtu_test.rs` contains three ignored tests. They need `ip`,
 `unshare` and `nsenter`, but not tcpdump or host root. Run them in a user and
 network namespace (Linux with unprivileged user namespaces):
 
@@ -495,10 +495,21 @@ The IPv6 cases attach a real default Hop-by-Hop header and count it in the full
 packet budget. Extra IPv4 cases remove every request at startup and check that
 requests come back when the MTU increases. Mandatory fields that are one byte
 over budget are refused at startup and after a route decrease, and no oversized
-datagram arrives. Run the target serially, because both tests change their
-namespace's network state. CI requires exactly two ignored tests. This is
-evidence about kernel routes and software loopback. It is not a packet capture
-and not a guarantee for a physical link.
+datagram arrives.
+
+The IMIX test runs the same eight address family and signing combinations.
+With one VLAN tag in the size calculation, `IMIX-zdzz` requests frames of
+1522, 512, 1302 and 1522 bytes as the loopback MTU drops from 1500 to 1280
+and recovers. The peer checks UDP lengths, TLVs and signatures against the
+expected sequence, including the IPv6 Hop-by-Hop overhead. The test compares
+the sender's size and loss counters with the received datagrams. A second
+run with `IMIX-dge` checks that the sender stops at the oversized fixed
+`g` after the MTU drops, without shrinking it or skipping ahead to `e`.
+
+Run the target serially because the sender tests change the same loopback
+MTU. CI requires exactly three ignored tests. These checks cover kernel
+routes and software loopback. Physical link validation needs separate
+measurements.
 
 ### Retaining successful SRv6 evidence
 

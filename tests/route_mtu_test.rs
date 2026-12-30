@@ -1,10 +1,12 @@
 //! Run in an isolated user/network namespace; no host route or MTU is changed.
-//! STAMP_MTU_NETNS_TESTS=1 unshare -Urn cargo test --test route_mtu_test -- --ignored --nocapture
+//! STAMP_MTU_NETNS_TESTS=1 unshare -Urn cargo test --test route_mtu_test -- --ignored --nocapture --test-threads=1
 #![cfg(all(
     target_os = "linux",
     any(feature = "ttl-nix", not(feature = "ttl-pnet"))
 ))]
 use clap::Parser;
+#[path = "route_mtu/imix.rs"]
+mod imix;
 #[path = "common/wire_hmac.rs"]
 mod wire_hmac;
 use stamp_suite::{
@@ -205,13 +207,17 @@ fn exchange_single_reply(
     tlvs
 }
 
-#[test]
-#[ignore = "requires STAMP_MTU_NETNS_TESTS=1 inside unshare -Urn"]
-fn live_route_mtu_changes_and_alternate_destinations() {
+fn require_mtu_namespace() {
     assert_eq!(std::env::var("STAMP_MTU_NETNS_TESTS").as_deref(), Ok("1"));
     // SAFETY: geteuid(2) takes no arguments, always succeeds and touches no
     // caller memory.
     assert_eq!(unsafe { libc::geteuid() }, 0, "run inside unshare -Urn");
+}
+
+#[test]
+#[ignore = "requires STAMP_MTU_NETNS_TESTS=1 inside unshare -Urn"]
+fn live_route_mtu_changes_and_alternate_destinations() {
+    require_mtu_namespace();
     let holder = Process(
         Command::new("unshare")
             .args(["--net", "sleep", "120"])
@@ -849,9 +855,7 @@ async fn sender_ber_drops_headers_before_refusing_the_last_pattern(output: &Stat
 #[tokio::test]
 #[ignore = "requires STAMP_MTU_NETNS_TESTS=1 inside unshare -Urn"]
 async fn live_sender_trims_restores_and_refuses_oversized_probes() {
-    assert_eq!(std::env::var("STAMP_MTU_NETNS_TESTS").as_deref(), Ok("1"));
-    // SAFETY: geteuid takes no arguments and writes no caller memory.
-    assert_eq!(unsafe { libc::geteuid() }, 0, "run inside unshare -Urn");
+    require_mtu_namespace();
     loopback_mtu(1500);
     let output = StatsOutput::new(OutputFormat::Json).unwrap();
     for fill in [false, true] {

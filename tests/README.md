@@ -78,9 +78,9 @@ in [release procedures](../doc/releasing.md#procedures).
 | `replay_control_test.rs` | Type 12 replay handling (RFC 10052 §5): one U-flagged reply for duplicate, reordered or old requests; wraparound, SSID isolation, HMACs, both sequencing modes and drop policies; IPv4/IPv6. | Linux, nix |
 | `reply_queue_test.rs` | Reply queue overload and recovery without consuming sequence numbers; SIGINT/SIGTERM shutdown with immediate or graceful drain of queued bursts. | Linux, nix |
 | `required_micro_session_test.rs` | A sender rejects replies without a usable requested Micro-session ID; IPv4/IPv6, open and authenticated. | always |
-| `micro_session_sender_test.rs` | Numeric sender IDs share one UDP port pair with independent loss, duplicate tracking and reflector ID learning on IPv4 and authenticated IPv6. IPv4 tests check shared Type 12 waits and destination packet budgets across members. | always |
+| `micro_session_sender_test.rs` | Numeric sender IDs share one UDP port pair with independent loss, duplicate tracking and reflector ID learning on IPv4 and authenticated IPv6. IPv4 tests check shared Type 12 waits and destination packet budgets across members. Linux also checks weighted IMIX replay under a shared rate cap. | always |
 | `micro_session_reflector_test.rs` | A micro-session sender against a real reflector: without `--reflector-member-link-id` the reflector replies with ID 0 and the sender rejects every reply, naming the cause; with it, replies are accepted. | Linux, nix |
-| `route_mtu_test.rs` | Sender and reply route MTU changes, BER padding, header trimming, alternate destinations, C-flagged clamps and final HMACs. | Linux, nix; ignored, see [User-namespace tests](#user-namespace-tests) |
+| `route_mtu_test.rs` | Sender and reply route MTU changes, IMIX resizing and fixed frame refusal, BER padding, header trimming, alternate destinations, C-flagged clamps and final HMACs. | Linux, nix; ignored, see [User-namespace tests](#user-namespace-tests) |
 | `same_link_reply_test.rs` | Return Path control code 0x1 (RFC 9503 §4.1.1): the reply leaves on the arrival link, or U is set where that cannot be done. | Unix, nix |
 | `scoped_ipv6_test.rs` | Link-local IPv6 over a veth pair: replies, delayed bursts, alternate return address and CLI zones, on both backends. | Linux; ignored, see [User-namespace tests](#user-namespace-tests) |
 | `sender_measurement_test.rs` | Independent peer checks sender summaries, DSCP and directional ECN on Linux/macOS/FreeBSD, IPv6 control feedback, Type 12 pacing across Access Report retries, burst collection, duplicates, counter gaps and Follow-Up summaries. | always |
@@ -233,7 +233,7 @@ user namespaces.
 
 ```bash
 STAMP_MTU_NETNS_TESTS=1 unshare -Urn \
-  cargo test --locked --test route_mtu_test -- --ignored --nocapture
+  cargo test --locked --test route_mtu_test -- --ignored --nocapture --test-threads=1
 
 STAMP_SCOPE_NETNS_TESTS=1 unshare -Urn \
   cargo test --locked --test scoped_ipv6_test -- --ignored --nocapture
@@ -259,7 +259,8 @@ STAMP_PARENT_NETNS="$(readlink /proc/self/ns/net)" STAMP_PNET_HEADER_TESTS=1 uns
 ```
 
 - `route_mtu_test` starts a reflector in a second namespace joined by a veth
-  pair and changes interface and route MTUs there. See
+  pair and changes interface and route MTUs there. The sender and IMIX tests
+  change the isolated loopback MTU between probes. See
   [Reply-route MTU regression](../doc/testing-netns.md#reply-route-mtu-regression).
   The [independent BER peer](../doc/testing-interop.md#automatic-ber-padding-on-a-virtual-link)
   also captures automatic sender probes on a veth pair with distinct
@@ -370,7 +371,7 @@ number of ignored tests per target:
 | --- | --- |
 | pnet only (`ttl-pnet`) | `pnet_loopback_test` (3), `pnet_endpoint_test` (5), `pnet_nested_headers_test` (1), `header_request_wire_test` (2), `header_reflection_wire_test` (2), `sender_zero_checksum_test` (1) |
 | default | `zero_checksum_test` (8), `sender_zero_checksum_test` (1), `ecn_path_test` (1) |
-| all-features (nix default) | `pnet_nested_headers_test` (1), `zero_checksum_test` (8), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (2), `header_reflection_wire_test` (2), `netns_conformance` (20), `route_mtu_test` (2) |
+| all-features (nix default) | `pnet_nested_headers_test` (1), `zero_checksum_test` (8), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (2), `header_reflection_wire_test` (2), `netns_conformance` (20), `route_mtu_test` (3) |
 
 The script rejects an executable whose ignored-test count is wrong or zero, so
 a build with the wrong backend cannot pass with an empty suite.

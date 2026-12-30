@@ -130,7 +130,7 @@ cargo test --locked --all-features --test session_identity_test --test session_a
 cargo build --locked --all-features
 python3 scripts/interop_ber.py --binary target/debug/stamp-suite --report ber-wire.json
 cargo test --locked --all-features --test route_mtu_test --no-run --message-format=json > mtu-artifacts.json
-python3 scripts/run_privileged_test.py mtu-artifacts.json route_mtu_test 2 unshare -Urn env STAMP_MTU_NETNS_TESTS=1 TOKIO_WORKER_THREADS=2
+python3 scripts/run_privileged_test.py mtu-artifacts.json route_mtu_test 3 unshare -Urn env STAMP_MTU_NETNS_TESTS=1 TOKIO_WORKER_THREADS=2
 ```
 
 ## Sender MTU dispatch review
