@@ -203,7 +203,7 @@ jobs:
             # Create bonds only inside the fixture namespaces.
             sudo modprobe bonding max_bonds=0 || return 1
             for module in mpls_router mpls_iptunnel sch_ingress sch_tbf sch_codel sch_netem \
-                cls_fw cls_matchall act_mirred act_skbedit; do
+                cls_fw cls_matchall cls_u32 act_mirred act_skbedit act_pedit act_csum act_gact; do
               sudo modprobe "$module" || return 1
             done
           }
@@ -221,7 +221,7 @@ jobs:
             mount -t tmpfs tmpfs /run/netns
             ip link set lo up
             sysctl -w net.ipv6.conf.all.seg6_enabled=1
-            STAMP_NETNS_CAPTURE_DIR="$PWD/netns-captures" STAMP_REQUIRE_PRIVILEGED=1 STAMP_NETNS_TESTS=1 STAMP_NETNS_PNET_BIN="$PWD/target/pnet/debug/stamp-suite" TOKIO_WORKER_THREADS=2 python3 scripts/run_privileged_test.py netns-artifacts.json netns_conformance 19
+            STAMP_NETNS_CAPTURE_DIR="$PWD/netns-captures" STAMP_REQUIRE_PRIVILEGED=1 STAMP_NETNS_TESTS=1 STAMP_NETNS_PNET_BIN="$PWD/target/pnet/debug/stamp-suite" TOKIO_WORKER_THREADS=2 python3 scripts/run_privileged_test.py netns-artifacts.json netns_conformance 20
           ' 2>&1 | tee netns.log
       - name: Compare both endpoints of each virtual bond member
         shell: bash

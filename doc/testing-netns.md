@@ -23,12 +23,12 @@ privileges. Build the pnet reflector first (see
 
 ```sh
 cargo test --locked --test netns_conformance --no-run --message-format=json > /tmp/netns-artifacts.json
-python3 scripts/run_privileged_test.py /tmp/netns-artifacts.json netns_conformance 19 \
+python3 scripts/run_privileged_test.py /tmp/netns-artifacts.json netns_conformance 20 \
   sudo env STAMP_NETNS_TESTS=1 STAMP_NETNS_PNET_BIN="$PWD/target/pnet/debug/stamp-suite"
 ```
 
 `scripts/run_privileged_test.py` picks exactly one test executable from the
-Cargo JSON and checks that it lists the expected number of ignored tests (19
+Cargo JSON and checks that it lists the expected number of ignored tests (20
 here). It sets `STAMP_REQUIRE_PRIVILEGED=1` after the prefix command and runs
 the tests serially with their output shown. The count check stops a build with
 the wrong features from passing with an empty suite. Effective root can be
@@ -86,6 +86,7 @@ Extra prerequisites per scenario:
 | 4b, pnet header capture | `STAMP_NETNS_PNET_BIN` set to a reflector built with `ttl-pnet` |
 | 9 through 13, bond members | `tc` (iproute2), Linux bonding, `sch_ingress`, `cls_fw`, `cls_matchall`, `act_mirred`, `act_skbedit`, per-message `SO_MARK` and `SO_RCVMARK` |
 | 14, Classic ECN | `tc` with JSON statistics, `sch_tbf`, `sch_codel` with `ce_threshold`, `sch_netem` and `sysctl` |
+| 15, BER on bond members | Scenario 9 prerequisites plus `cls_u32`, `act_pedit`, `act_csum` and `act_gact` |
 
 Set `STAMP_NETNS_CAPTURE_DIR` to a directory to keep each completed pcap (see
 [Retaining successful SRv6 evidence](#retaining-successful-srv6-evidence)).
@@ -113,6 +114,7 @@ Set `STAMP_NETNS_CAPTURE_DIR` to a directory to keep each completed pcap (see
 | 12 | `scenario_12_lag_sender_ingress` | [Sender ingress](#sender-member-ingress) with wrong-link replies and filter changes during the final wait. |
 | 13 | `scenario_13_lag_reflector` | [Reflector member selection](#reflector-member-selection) with ID learning, return-path conflicts and carrier loss. |
 | 14 | `scenario_14_classic_ecn_bottleneck` | [Classic ECN bottleneck](#classic-ecn-bottleneck) with competing TCP, simultaneous STAMP sessions and a separate loss phase. |
+| 15 | `scenario_15_lag_ber_isolation` | [BER isolation on bond members](#ber-isolation-on-bond-members) with errors in both directions and loss on one link at a time. |
 
 ### Classic ECN bottleneck
 
@@ -365,6 +367,38 @@ The other member must still work and
 must never carry the missing copy. New probes succeed after restoration.
 Removing the egress redirect during a final authenticated burst must stop
 the reflector before the next copy. These checks cover virtual links only.
+
+### BER isolation on bond members
+
+Run `netns::bond::ber::scenario_15_lag_ber_isolation` with the
+[scenario 9 command](#bond-member-experiment). Both CLI endpoints use
+the same inventory mappings as [scenario 13](#reflector-member-selection).
+The micro-sessions share a UDP port pair, SSID 7 and sequence numbers 0
+and 1. Each carries 16 bytes of default BER padding. The test selects each
+link in turn for both open IPv4 and authenticated IPv6.
+
+On the selected member, Linux traffic control changes the first four
+padding bytes of probe 0 from `ff00ff00` to `fcc0ff00`. The reflector
+must report four consecutive errors and repair that word. On the way
+back, a separate rule changes the second word to `f8f0ff00`, introducing
+seven consecutive errors. Both edits recompute the UDP checksum. A third
+rule drops probe 1 on sender egress before the lower-interface capture.
+
+| Member | Answered / sent | Lost | Valid bits per direction | Forward errors | Reverse errors |
+|---|---:|---:|---:|---:|---:|
+| Selected | 1 / 2 | 1 | 128 | 4 | 7 |
+| Other | 2 / 2 | 0 | 256 | 0 | 0 |
+
+The test compares UDP payloads at both ends of each link, verifies the
+member IDs, counters, padding and applicable HMACs, then checks each
+sender summary and interval totals. The dropped probe contributes no BER
+sample or exclusion. With `STAMP_NETNS_CAPTURE_DIR` set, the four runs
+retain captures, port counters, mappings and summaries under `ber-tx0-v4`,
+`ber-tx1-v4`, `ber-tx0-v6` and `ber-tx1-v6`.
+
+These are controlled edits on virtual links. Endpoint BER measures only
+padding delivered for inspection. Frames discarded by hardware integrity
+checks can cause loss without exposing their bit errors to STAMP.
 
 ## Building the pnet reflector for scenario 4b
 

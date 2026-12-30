@@ -11,6 +11,8 @@ use std::{
     time::Duration,
 };
 
+#[cfg(any(feature = "ttl-nix", not(feature = "ttl-pnet")))]
+mod ber;
 mod evidence;
 mod inventory;
 #[cfg(any(feature = "ttl-nix", not(feature = "ttl-pnet")))]

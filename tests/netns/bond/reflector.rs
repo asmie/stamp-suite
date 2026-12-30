@@ -3,7 +3,7 @@ use super::*;
 use crate::netns::BIN;
 use std::path::Path;
 
-fn start(
+pub(super) fn start(
     fx: &NetnsFixture,
     local: SocketAddr,
     remote: SocketAddr,

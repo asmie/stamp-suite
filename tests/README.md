@@ -123,6 +123,7 @@ Shared helpers and data:
 | `common/hops.rs` | Independent reception of IPv4 TTL and IPv6 Hop Limit metadata on Linux and macOS. |
 | `netns/mod.rs` | Namespace fixture for `netns_conformance.rs`: namespaces, veth links, tcpdump capture and pcap parsing. |
 | `netns/bond.rs` | Linux transport experiment with synthetic STAMP traffic. Checks per-datagram selection and receive marks against four independent lower-interface captures. |
+| `netns/bond/ber.rs` | Injects known padding errors and a dropped probe on each member in turn. Checks the captured bytes and each micro-session's BER and loss totals. |
 | `netns/bond/evidence.rs` | Paired captures, per-port counter snapshots and test session metadata for the offline LAG checks. |
 | `netns/bond/inventory.rs` | Linux bond inventory preflight and session lookups under link loss, recovery, detachment and replacement with the same interface index. |
 | `netns/bond/sender.rs` | Linux sender captures, crossed replies before and after peer learning, and rejection of missing, conflicting or changed rules. |
@@ -216,6 +217,8 @@ needs Linux MPLS support. Scenario 4b requires `STAMP_NETNS_PNET_BIN`, which
 also runs scenario 3d with pnet. Scenarios 9 through 13 use `tc`, Linux bonding and
 support for sending and receiving packet marks. Scenario 14 uses TBF, CoDel and
 netem for [bottleneck measurements](../doc/testing-netns.md#classic-ecn-bottleneck).
+Scenario 15 adds `u32`, `pedit`, `csum` and `gact` to the bond setup for
+[per-member BER checks](../doc/testing-netns.md#ber-isolation-on-bond-members).
 [testing-netns.md](../doc/testing-netns.md) lists commands, prerequisites and
 the evidence each scenario provides.
 CI also checks crossed replies in scenario 12 and the baseline and both
@@ -366,7 +369,7 @@ number of ignored tests per target:
 | --- | --- |
 | pnet only (`ttl-pnet`) | `pnet_loopback_test` (3), `pnet_endpoint_test` (5), `pnet_nested_headers_test` (1), `header_request_wire_test` (2), `header_reflection_wire_test` (2), `sender_zero_checksum_test` (1) |
 | default | `zero_checksum_test` (8), `sender_zero_checksum_test` (1), `ecn_path_test` (1) |
-| all-features (nix default) | `pnet_nested_headers_test` (1), `zero_checksum_test` (8), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (2), `header_reflection_wire_test` (2), `netns_conformance` (19), `route_mtu_test` (2) |
+| all-features (nix default) | `pnet_nested_headers_test` (1), `zero_checksum_test` (8), `sender_zero_checksum_test` (1), `ecn_path_test` (1), `header_request_wire_test` (2), `header_reflection_wire_test` (2), `netns_conformance` (20), `route_mtu_test` (2) |
 
 The script rejects an executable whose ignored-test count is wrong or zero, so
 a build with the wrong backend cannot pass with an empty suite.

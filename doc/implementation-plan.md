@@ -425,6 +425,12 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     requested copies of one probe checks that loss leaves both BER
     denominators and error totals unchanged.
 
+    **29c implemented on virtual links.** [Scenario 15](testing-netns.md#ber-isolation-on-bond-members)
+    injects different error runs in each direction and drops one probe
+    on each bond member in turn. Both CLI endpoints share a port pair
+    across the micro-sessions. Captures and sender summaries verify that
+    the other member stays clean. Physical links remain unverified.
+
 30. **Define IMIX inputs.** Add ordered repeating sequences and weighted,
     seeded distributions to CLI and TOML. Define sizes in UDP payload bytes
     by default. Support explicit frame-size accounting for

@@ -259,6 +259,10 @@ other implementation the draft names, was not available for testing.
   [24 sender cases on a virtual link](testing-interop.md#automatic-ber-padding-on-a-virtual-link).
   The initial loopback run found a signing defect in stateful BER error
   replies, since fixed.
+- [Virtual bond captures](testing-netns.md#ber-isolation-on-bond-members)
+  show how the sender separates forward errors, reverse errors and loss
+  for micro-sessions sharing a UDP port pair. Hardware can discard a frame
+  before STAMP sees its padding, leaving its error count unknown.
 - The [BER conformance matrix](conformance/draft-stamp-ber.md), which records
   four Partial rows covering zero-checksum validation, platform MTU support,
   Type 12 sizing and pacing, and physical LAG members.
