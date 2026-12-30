@@ -485,7 +485,12 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     **32a implemented.** The [read-only inventory](testing-hardware-timestamps.md#collect-a-read-only-inventory)
     records the build hash, kernel, addresses, route and per-port NIC evidence
     on each host. It checks a single interface or both members of the lab bond.
-    Clock evidence, active filter backup and restoration, and restricted
+
+    **32b implemented.** [Local clock measurements](testing-hardware-timestamps.md#measure-local-clock-offsets)
+    record each distinct PHC against the system clock before and after a run.
+    Reports retain raw offsets, time scale corrections, read uncertainty and
+    optional synchronization log hashes. Cross-host alignment still needs
+    independent evidence. Active filter backup and restoration and restricted
     two-host execution remain open.
 
 33. **Validate actual timestamps.** Compare off, kernel software and hardware

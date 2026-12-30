@@ -56,6 +56,65 @@ physical wiring verification, clock measurements, a saved copy of the active
 filter settings and evidence of timestamp delivery. A virtual device can
 advertise capabilities too.
 
+## Measure local clock offsets
+
+On each host, run [clock_evidence.py](../scripts/clock_evidence.py) just
+before and just after the trial. Use that host's candidate inventory and
+the same settings for both phases. The collector checks the interface,
+local address, bond membership and live port-to-PHC mapping. It opens each
+distinct [Linux PHC](https://docs.kernel.org/driver-api/ptp.html) read-only
+and samples it once per series even when two ports share it. The user needs
+read access to the relevant `/dev/ptpN` devices.
+
+This example assumes a TAI PHC, a UTC system clock and a lab that has
+independently established a TAI−UTC difference of 37 seconds. Use the actual
+clock sources, time scale and offset for the run. For a UTC PHC use
+`--phc-scale utc` and omit `--tai-utc-seconds`. All selected PHCs on a host
+must share the declared scale and source.
+
+```sh
+python3 -B scripts/clock_evidence.py sender-ipv4.json --phase before \
+  --system-source phc2sys --phc-source ptp4l --phc-scale tai \
+  --tai-utc-seconds 37 --samples 9 > sender-ipv4-before.json
+```
+
+Repeat with `--phase after` and a fresh output file. Use the reflector's
+inventory and filenames at the other end. Save the synchronization service
+logs for each host. Optionally pass `--sync-log FILE` to record the SHA-256
+of a saved log alongside the inventory hash. The source and time scale are
+operator declarations. The collector does not interpret logs or change clocks.
+
+Each `samples_ns` row contains the system time before the read, the PHC time
+and the system time after the read, in integer nanoseconds. The system reads
+use `CLOCK_REALTIME`. For the narrowest interval, `phc_minus_system_ns` is
+the PHC reading minus the system midpoint, with the midpoint rounded down.
+`read_uncertainty_ns` is half the interval width rounded up. This bounds
+read timing uncertainty assuming the device sampled within that interval
+and neither clock stepped. It excludes device error, clock resolution,
+drift between observations and error against an external reference.
+
+`residual_ns` subtracts the declared TAI−UTC difference from the raw offset
+for TAI clocks. This correction affects the report only. Check the raw offset
+before combining hardware T2 and software T3. The sender's
+[remote offset](usage.md#remote-clock-offset) applies to both timestamps.
+
+Use `--max-residual-ns N` to require every observed interval on every PHC to
+fit within ±N after correction. The check includes both endpoints of each
+interval, so a slow read alone can prevent establishing the bound. There is
+no default tolerance.
+
+| Exit | Status | Meaning |
+|---|---|---|
+| 0 | `measured` | All local clocks were sampled and any requested bound held. |
+| 1 | `fail` | Inventory mismatch, backward clock movement or a bound that the samples could not establish. |
+| 2 | `unavailable` | Missing or unreadable evidence, including a device read failure. Invalid CLI arguments exit 2 without JSON. |
+| 3 | `unsupported` | Unsupported host or inventory. |
+
+Keep the raw reports even on failure. Two hosts can each have a small
+local residual while their clocks disagree. Before claiming one-way accuracy,
+establish alignment to a common reference throughout the trial and account
+for the reference and synchronization errors at both ends.
+
 ## Run the two-host test
 
 1. On both hosts, record the commit, `rustc -Vv`, the build features, the
