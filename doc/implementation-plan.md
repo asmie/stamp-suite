@@ -438,6 +438,13 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     sequences, documenting link headers, tags, FCS and MTU. Reject impossible
     sizes with the minimum feasible length. Include a 64-byte Ethernet frame
     test, which cannot hold even an open base STAMP packet over IPv4.
+
+    **30a implemented.** The [IMIX input and sizing library](architecture.md#imix-input-and-sizing)
+    parses ordered sizes, weighted tables and standard Ethernet genomes.
+    It validates seed use, per-target headers, TLV signatures, padding
+    and route limits. Tests compare lengths with the packet encoders.
+    CLI and configuration file integration remain open.
+
 31. **Generate and report IMIX.** Select a size per new probe with independent
     reproducible state per target and micro-session. Keep interval scheduling
     independent. Specify retry behavior and interactions with fixed padding,

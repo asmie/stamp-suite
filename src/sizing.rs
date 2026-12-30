@@ -24,7 +24,7 @@ pub(crate) fn effective_ip_mtu(interface: u32, encap: u32, path: Option<u32>) ->
 /// a per-packet SRH. They count against both the MTU and the protocol limit.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct UdpLayout {
-    ip_and_udp: usize,
+    pub(crate) ip_and_udp: usize,
     pub(crate) payload_limit: usize,
 }
 

@@ -34,6 +34,7 @@ or the wire format.
 | --- | --- |
 | `packets.rs` | Base packet layouts (44-byte open, 112-byte authenticated), each declared once with `wire_packet!`, which generates the big-endian `to_bytes`/`from_bytes` and checks field offsets at compile time. `Extended<B>` is a base packet followed by TLVs. |
 | `sizing.rs` | Shared IP and UDP limits, STAMP and HMAC lengths, header trimming, Type 12 alignment and whole BER patterns. |
+| `imix.rs` | [IMIX input and sizing](#imix-input-and-sizing) for ordered lists, weights and Ethernet genomes. |
 | `tlv/core.rs` | `TlvError`, `TlvFlags`, `TlvType`, `RawTlv`, wire codepoints and size constants. |
 | `tlv/framing.rs` | Allocation-free framing inspection shared by the sender, the reflector and `--validate-tlv-framing`. |
 | `tlv/list/` | `TlvList`: parsing, ownership, HMAC placement and serialization; `processing.rs` holds the in-place reflector updates and `diagnostics.rs` the `peer_c_preserved` count. |
@@ -445,6 +446,39 @@ queued reports before it returns. The writer keeps reports in queue order and
 prints a single CSV header. Text `-R` lines go through this queue, and JSON/CSV
 diagnostics go to stderr. See
 [report retention](statistics.md#report-output-and-pending-probes).
+
+### IMIX input and sizing
+
+The internal `imix::Imix` type parses a string through Rust's `FromStr`
+or Serde. CLI and sender integration are pending. The parser accepts three
+forms.
+
+| Input | Meaning |
+|---|---|
+| `128,512,128` | Ordered UDP payload lengths in bytes. Repeated entries retain their positions. |
+| `128:7,512:3` | UDP payload lengths with positive 32-bit integer weights. Resolution requires a separate 64-bit seed. Zero is a valid seed. |
+| `IMIX-bcgz` | Ordered Ethernet frame sizes using [RFC 6985 §4](https://www.rfc-editor.org/rfc/rfc6985.html#section-4). The fixed codes are `a` through `j`. Code `z` requires a known IP MTU. |
+
+`Imix::resolve` computes the layout once per target and produces one step
+per input entry, regardless of weight. Each step retains the requested
+size, UDP payload length and optional Extra Padding value length. A target
+with different mandatory TLVs or IP headers needs its own resolution.
+
+Frame accounting includes a 14-byte Ethernet header, four bytes per VLAN
+tag and a four-byte FCS. It excludes the preamble, start delimiter and
+interframe gap. Tags describe the link and do not configure it. For `z`,
+add this link overhead to the IP MTU. For a fixed frame, subtract the same
+overhead from the requested size. In both cases the remaining IP packet
+must accommodate the IP header, any options or extension headers, UDP
+and STAMP. A 1,500-byte IP MTU yields an untagged 1,518-byte frame and
+1,472 bytes of UDP payload over plain IPv4.
+
+An untagged open IPv4 probe needs at least 90 frame bytes, including
+44 bytes of STAMP. Genome code `a` requests only 64 bytes and fails with
+that minimum. The authenticated base includes its own HMAC. A signed
+extension chain adds a separate 20-byte HMAC TLV. Even an empty padding
+TLV needs four header bytes, so a request just above the unpadded size
+can be impossible. Resolution rejects the entire mix if any entry fails.
 
 ### Sender timestamp arithmetic
 

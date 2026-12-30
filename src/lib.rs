@@ -60,6 +60,8 @@ pub mod error_estimate;
 /// and `doc/architecture.md` for platform support and PHC requirements.
 #[doc(hidden)]
 pub mod hwtstamp;
+#[doc(hidden)]
+pub mod imix;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub mod lag;
