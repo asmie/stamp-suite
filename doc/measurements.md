@@ -125,6 +125,40 @@ show up as an additional reply if its probe is still known. Identical
 stateless burst copies with the same T3 cannot be told apart from network
 duplicates, because the packet has no field that identifies the copy.
 
+## IMIX probe sizes
+
+For [live IMIX runs](usage.md#sending-imix-probes), read `measurements.imix`
+in interim and final JSON reports, or `imix` in the CSV `measurements` cell.
+Text reports list the same counters. Each target and micro-session has its
+own cumulative counts. Runs without IMIX omit the field.
+
+| Field | What it counts |
+|---|---|
+| `requested_unit` | `udp_payload` for numeric mixes or `ethernet_frame` for genomes. Both use bytes. |
+| `requested` | Attempts keyed by requested size. Repeated entries of the same size share a count. A failed send and its retry count separately. |
+| `unresolved_requests` | Attempts where the sender could not determine the size of a `z` frame. These have no entry in `requested` and also count in `mtu_refusals`. |
+| `mtu_refusals` | Attempts refused before transmission because the route MTU was unavailable or the selected size no longer fit. |
+| `send_failures` | Attempts where the socket failed to send the complete datagram. |
+| `payloads` | Successfully sent probes keyed by actual UDP payload length in bytes, including STAMP and TLVs. |
+
+For example, an untagged `IMIX-b` probe over IPv4 with no IP options adds
+one attempt to `requested["128"]`. After a successful send it adds one to
+`payloads["82"].sent`. The 46-byte difference covers Ethernet framing,
+IPv4 and UDP. The sender measures the bytes handed to the socket. It does
+not capture the physical frame.
+
+Each payload row counts the first accepted reply in `received`, even if
+Type 12 changes the reply length. Additional copies, duplicates and late
+replies cannot change the outcome. A probe stays `pending` until answered
+or counted as `lost` through timeout, eviction, sequence reuse or the end
+of the run. A Type 12 count of zero contributes only to `sent`. Local
+refusals and send failures never count as probe loss.
+
+In a final report, `pending` is zero in every row. The sums of `sent`,
+`received` and `lost` match the corresponding top-level packet counts.
+For probes expecting replies, divide each row's `lost` by its `sent` to
+compare final loss across payload sizes.
+
 ## Extension validation diagnostics
 
 Interim and final JSON reports include `measurements.tlv_validation`, and CSV

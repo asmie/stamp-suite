@@ -200,6 +200,10 @@ async fn imix_signs_exact_sizes_and_keeps_failed_sends_on_the_same_step() {
         let mut bytes = [0; 512];
         for (i, expected) in [112, 136, 333, 112].into_iter().enumerate() {
             if i == 2 {
+                let refusal = run.select_imix_step(false, Some(250)).unwrap_err();
+                run.refuse_probe(refusal, false).unwrap();
+                let step = run.select_imix_step(false, Some(1500)).unwrap().unwrap();
+                assert_eq!(usize::from(step.payload_bytes), expected);
                 let seq = run.sess.generate_sequence_number();
                 run.finish_probe_send(
                     seq,
@@ -236,5 +240,12 @@ async fn imix_signs_exact_sizes_and_keeps_failed_sends_on_the_same_step() {
             }
         }
         assert_eq!(run.packets_sent, 4);
+        let imix = run.snapshot().measurements.unwrap().imix.unwrap();
+        assert_eq!(imix.requested[&333], 3);
+        assert_eq!(imix.mtu_refusals, 1);
+        assert_eq!(imix.send_failures, 1);
+        assert_eq!(imix.payloads[&333].sent, 1);
+        assert_eq!(imix.payloads[&333].pending, 1);
+        assert_eq!(imix.payloads[&333].lost, 0);
     }
 }

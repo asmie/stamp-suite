@@ -212,6 +212,9 @@ with a 65,536-byte MTU. A fixed entry that no longer fits or a missing
 MTU triggers the normal send retry policy. Eight consecutive failures
 stop the run.
 
+Read [IMIX probe sizes](measurements.md#imix-probe-sizes) for the requested
+and transmitted size histograms, local failures and loss by UDP payload size.
+
 ### Checking IMIX probe sizes
 
 Use `--check-imix <IP_MTU>` to check a sender configuration offline. Supply

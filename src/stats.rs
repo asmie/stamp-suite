@@ -3,6 +3,7 @@
 //! Sender RTT percentiles, jitter and standard deviation, reflector shutdown
 //! summaries, and text, JSON and CSV reports.
 
+pub use crate::imix::{ImixPayload, ImixSummary, ImixUnit};
 pub use crate::sender::ecn::{
     EcnDirectionSummary, EcnSummary, EcnUnknownSummary, Ect1FeedbackSummary,
 };
@@ -688,6 +689,24 @@ impl StatsSnapshot {
             self.quantile_precision.relative_error_bound * 100.0,
         )?;
         if let Some(m) = &self.measurements {
+            if let Some(imix) = &m.imix {
+                let unit = match imix.requested_unit {
+                    ImixUnit::UdpPayload => "UDP payload",
+                    ImixUnit::EthernetFrame => "Ethernet frame",
+                };
+                writeln!(out, "{prefix}IMIX  MTU refusals={}  send failures={}  requests with unknown size={}",
+                    imix.mtu_refusals, imix.send_failures, imix.unresolved_requests)?;
+                for (bytes, attempts) in &imix.requested {
+                    writeln!(
+                        out,
+                        "{prefix}  Requested {unit} {bytes} bytes  attempts={attempts}"
+                    )?;
+                }
+                for (bytes, row) in &imix.payloads {
+                    writeln!(out, "{prefix}  UDP payload {bytes} bytes  sent={}  received={}  lost={}  pending={}",
+                        row.sent, row.received, row.lost, row.pending)?;
+                }
+            }
             if let Some(c) = &m.ipv6_ext_control {
                 writeln!(out, "{prefix}IPv6 extension header control flags for {} replies, {} clear, {} cannot add, {} unrecognized, {} missing, {} unusable",
                     c.replies, c.clear, c.cannot_add, c.unrecognized, c.missing, c.unusable)?;

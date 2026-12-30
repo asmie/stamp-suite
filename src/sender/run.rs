@@ -435,6 +435,7 @@ impl SenderRun {
         )?;
 
         let imix = if let Some(input) = &conf.imix {
+            measurements.enable_imix(input);
             let mtu = initial.tracked_mtu.ok_or_else(|| {
                 crate::StartupError::config("IMIX requires a known egress route MTU")
             })?;
@@ -677,6 +678,9 @@ impl SenderRun {
         // Probes still unanswered are lost.
         let remaining_lost = self.pending.len() as u32;
         self.packets_lost += u64::from(remaining_lost);
+        if let Some(imix) = self.measurements.imix_mut() {
+            imix.finish();
+        }
         self.observers.probes_lost(remaining_lost);
         if let Some(m) = self.measurements.monitor.as_mut() {
             m.idle();
@@ -1025,6 +1029,24 @@ impl SenderRun {
         result
     }
 
+    /// Resolve and count one logical attempt. Socket capability fallback
+    /// reuses the resulting packet and does not select a second size.
+    fn select_imix_step(
+        &mut self,
+        attach_access_report: bool,
+        route_mtu: Option<usize>,
+    ) -> Result<Option<crate::imix::Step>, crate::StartupError> {
+        let Some(mix) = &self.imix else {
+            return Ok(None);
+        };
+        let summary = self
+            .measurements
+            .imix_mut()
+            .expect("IMIX accounting enabled at startup");
+        mix.step(self.packets_sent, attach_access_report, route_mtu, summary)
+            .map(Some)
+    }
+
     async fn try_send_probe(
         &mut self,
         attach_access_report: bool,
@@ -1033,13 +1055,9 @@ impl SenderRun {
             Ok(mtu) => mtu,
             Err(refusal) => return self.refuse_probe(refusal, attach_access_report),
         };
-        let step = if let Some(mix) = &self.imix {
-            match mix.step(self.packets_sent, attach_access_report, route_mtu) {
-                Ok(step) => Some(step),
-                Err(refusal) => return self.refuse_probe(refusal, attach_access_report),
-            }
-        } else {
-            None
+        let step = match self.select_imix_step(attach_access_report, route_mtu) {
+            Ok(step) => step,
+            Err(refusal) => return self.refuse_probe(refusal, attach_access_report),
         };
         if let Some(ber) = self.ber.as_mut() {
             ber.advance(Instant::now());
@@ -1129,6 +1147,11 @@ impl SenderRun {
         attach_access_report: bool,
         result: std::io::Result<(usize, ProbeStamp)>,
     ) -> Result<(), crate::StartupError> {
+        if !matches!(&result, Ok((n, _)) if *n == packet_len) {
+            if let Some(imix) = self.measurements.imix_mut() {
+                imix.send_failures += 1;
+            }
+        }
         match result {
             Err(e) => {
                 self.note_send_failure(attach_access_report);
@@ -1153,7 +1176,7 @@ impl SenderRun {
                         report_deadline = state.armed_deadline();
                     }
                 }
-                self.record_sent(seq, stamp.at, stamp.t1, report_deadline);
+                self.record_sent(seq, stamp.at, stamp.t1, report_deadline, packet_len);
                 if attach_access_report
                     && self
                         .access_report_state
@@ -1192,6 +1215,9 @@ impl SenderRun {
         error: crate::StartupError,
         attach_access_report: bool,
     ) -> Result<(), crate::StartupError> {
+        if let Some(imix) = self.measurements.imix_mut() {
+            imix.mtu_refusals += 1;
+        }
         self.note_send_failure(attach_access_report);
         if self.consecutive_send_errors >= MAX_CONSECUTIVE_SEND_FAILURES {
             return Err(error);
@@ -1306,6 +1332,7 @@ impl SenderRun {
         send_time: Instant,
         send_timestamp: u64,
         report_deadline: Option<Instant>,
+        packet_len: usize,
     ) {
         self.packets_sent += 1;
         // The ordinal follows the 32-bit Direct Measurement counter.
@@ -1328,6 +1355,14 @@ impl SenderRun {
             self.budget_until = Some(Instant::now() + destination::packet_gap(pps, replies));
         }
         self.observers.probe_sent();
+        let imix_payload = self.measurements.imix_mut().map(|imix| {
+            let bytes = u16::try_from(packet_len)
+                .ok()
+                .and_then(std::num::NonZeroU16::new)
+                .expect("validated STAMP payload fits UDP");
+            imix.sent(bytes, self.conf.reflected_control_count != 0);
+            bytes
+        });
         // An explicit Type 12 count of zero has no expected reply or loss timer.
         if self.conf.reflected_control_count == 0 {
             return;
@@ -1370,6 +1405,7 @@ impl SenderRun {
             requested,
             reply_key: self.key_updates.as_ref().and(self.send_mode.key()).cloned(),
             ber_padding,
+            imix_payload,
             send_time,
             send_timestamp,
             wire_timestamp: send_timestamp,
@@ -1380,6 +1416,12 @@ impl SenderRun {
             .pending
             .insert(seq, probe.clone(), self.packets_sent, self.timeout);
         self.measurements.sent(seq, probe, ordinal);
+        if let Some(bytes) = displaced.imix_payload {
+            self.measurements
+                .imix_mut()
+                .expect("IMIX probe")
+                .lost(bytes);
+        }
         if displaced.sequence_reused {
             self.retire_pending("sequence reused");
         }
@@ -1544,7 +1586,12 @@ impl SenderRun {
         if let Some(burst) = self.measurements.burst.as_mut() {
             burst.expire(now);
         }
-        if let Some(expired) = self.pending.expire(now, self.timeout) {
+        let measurements = &mut self.measurements;
+        if let Some(expired) = self.pending.expire(now, self.timeout, |probe| {
+            if let Some(bytes) = probe.imix_payload {
+                measurements.imix_mut().expect("IMIX probe").lost(bytes);
+            }
+        }) {
             self.packets_lost += u64::from(expired.count);
             self.observers.probes_lost(expired.count);
             if let Some(state) = self.congestion.as_mut().filter(|_| self.respond_to_loss) {

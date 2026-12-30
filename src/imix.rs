@@ -8,7 +8,9 @@ use crate::{
 };
 use std::{fmt, num::NonZeroU32, str::FromStr, sync::Arc};
 
+mod report;
 mod selection;
+pub use report::{ImixPayload, ImixSummary, ImixUnit};
 pub(crate) use selection::Selector;
 
 /// Ethernet frame sizes for a through j, RFC 6985 §4. Code z needs an MTU.
@@ -318,6 +320,20 @@ impl Imix {
         Ok(Plan { steps, seed })
     }
 
+    /// Also used for refused attempts. Fixed requests remain known when a
+    /// route disappears, whereas z must never reuse a stale frame length.
+    pub(crate) fn request_bytes(
+        &self,
+        layout: Layout,
+        index: usize,
+        step: Step,
+    ) -> Result<usize, String> {
+        match &self.0 {
+            Input::Genome(codes) if codes.as_bytes()[index] == b'z' => layout.mtu_frame(),
+            _ => Ok(step.requested_bytes),
+        }
+    }
+
     /// Only z changes its requested size after startup. Recheck just the
     /// selected entry so a smaller route can still carry smaller probes.
     pub(crate) fn at_mtu(
@@ -331,10 +347,7 @@ impl Imix {
             return Ok(step);
         }
         layout.ip_mtu = Some(mtu);
-        let requested = match &self.0 {
-            Input::Genome(codes) if codes.as_bytes()[index] == b'z' => layout.mtu_frame()?,
-            _ => step.requested_bytes,
-        };
+        let requested = self.request_bytes(layout, index, step)?;
         layout
             .budget(matches!(self.0, Input::Genome(_)))?
             .step(index, requested, step.weight)

@@ -484,6 +484,13 @@ packet writer generates the padding directly in the reserved packet buffer
 and includes it in any TLV HMAC. The sender checks the encoded length
 against the plan before transmission.
 
+[IMIX accounting](measurements.md#imix-probe-sizes) stores one counter
+per distinct requested size and one outcome row per transmitted UDP size.
+Each pending probe carries its original payload length. First reply,
+expiry and eviction update that row when the pending record leaves the
+table. Finalization moves remaining counts to loss by size without a
+second sequence index or a scan of all pending probes.
+
 Frame accounting includes a 14-byte Ethernet header, four bytes per VLAN
 tag and a four-byte FCS. It excludes the preamble, start delimiter and
 interframe gap. Tags describe the link and do not configure it. For `z`,

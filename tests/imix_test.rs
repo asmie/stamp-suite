@@ -261,6 +261,74 @@ mod live {
     }
 
     #[test]
+    fn genome_reports_requested_frames_and_final_udp_losses() {
+        let output = send(
+            &receiver(),
+            5,
+            &[
+                "--imix",
+                "IMIX-bcb",
+                "--imix-vlan-tags",
+                "1",
+                "--max-pending-probes",
+                "2",
+                "--output-format",
+                "json",
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let imix = &summary["measurements"]["imix"];
+        assert_eq!(imix["requested_unit"], "ethernet_frame");
+        assert_eq!(imix["requested"], json!({"128": 3, "256": 2}));
+        assert_eq!(
+            imix["payloads"],
+            json!({
+                "78": {"sent": 3, "received": 0, "lost": 3, "pending": 0},
+                "206": {"sent": 2, "received": 0, "lost": 2, "pending": 0}
+            })
+        );
+        assert_eq!(summary["measurements"]["pending_evictions"], 3);
+        assert_eq!(summary["packets_lost"], 5);
+        assert_eq!(imix["mtu_refusals"], 0);
+        assert_eq!(imix["send_failures"], 0);
+    }
+
+    #[test]
+    fn zero_copy_requests_count_sends_without_losses() {
+        let output = send(
+            &receiver(),
+            3,
+            &[
+                "--imix",
+                "128,256",
+                "--reflected-control-count",
+                "0",
+                "--output-format",
+                "json",
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(summary["packets_lost"], 0);
+        assert_eq!(
+            summary["measurements"]["imix"]["payloads"],
+            json!({
+                "128": {"sent": 2, "received": 0, "lost": 0, "pending": 0},
+                "256": {"sent": 1, "received": 0, "lost": 0, "pending": 0}
+            })
+        );
+    }
+
+    #[test]
     fn weighted_toml_replays_across_schedules_and_ephemeral_ports() {
         let socket = receiver();
         let dir = tempfile::tempdir().unwrap();
@@ -325,6 +393,17 @@ mod live {
             .unwrap();
         assert_eq!(summary["packets_sent"], 6);
         assert_eq!(summary["packets_received"], 6, "{summary}");
+        let imix = &summary["measurements"]["imix"];
+        assert_eq!(imix["requested_unit"], "udp_payload");
+        for size in ["112", "136", "333"] {
+            assert_eq!(imix["requested"][size], 2);
+            assert_eq!(
+                imix["payloads"][size],
+                json!({
+                    "sent": 2, "received": 2, "lost": 0, "pending": 0
+                })
+            );
+        }
     }
 
     #[test]
@@ -342,6 +421,8 @@ mod live {
                 "1",
                 "--access-report-retries",
                 "1",
+                "--output-format",
+                "json",
             ],
         );
         assert!(
@@ -349,6 +430,10 @@ mod live {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let imix = &summary["measurements"]["imix"];
+        assert_eq!(imix["requested"], json!({"128": 1, "144": 1, "160": 1}));
+        assert_eq!(imix["payloads"]["160"]["sent"], 1);
         let mut wire = [0; 512];
         let mut report = [0; 8];
         for expected in [128, 144, 160] {

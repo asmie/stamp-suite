@@ -1243,3 +1243,39 @@ fn ipv6_ext_control_uses_existing_report_containers_only_when_requested() {
     assert_eq!(measurements["reply_ipv6_headers"]["last"][0]["kind"], 60);
     assert!(render(OutputFormat::Text).contains("kind=60 length=8 next=17 options=[30]"));
 }
+
+#[test]
+fn imix_report_formats_agree_and_ordinary_runs_omit_the_field() {
+    let ordinary = base_snapshot().with_measurements(MeasurementSummary::default());
+    let json = serde_json::to_value(&ordinary).unwrap();
+    assert!(json["measurements"].get("imix").is_none());
+
+    let mut imix = ImixSummary::new(&"IMIX-b".parse().unwrap());
+    let payload = std::num::NonZeroU16::new(82).unwrap();
+    imix.request(Some(128));
+    imix.sent(payload, true);
+    imix.lost(payload);
+    imix.request(Some(128));
+    imix.send_failures = 1;
+    let snapshot = base_snapshot().with_measurements(MeasurementSummary {
+        imix: Some(Box::new(imix)),
+        ..Default::default()
+    });
+    let render = |format| {
+        let mut bytes = vec![];
+        snapshot
+            .write_report(&mut bytes, format, true, true)
+            .unwrap();
+        String::from_utf8(bytes).unwrap()
+    };
+    let json: serde_json::Value = serde_json::from_str(&render(OutputFormat::Json)).unwrap();
+    let csv = csv_report(&render(OutputFormat::Csv));
+    let measurements: serde_json::Value = serde_json::from_str(&csv["measurements"]).unwrap();
+    assert_eq!(measurements["imix"], json["measurements"]["imix"]);
+    assert_eq!(measurements["imix"]["requested"]["128"], 2);
+    assert_eq!(measurements["imix"]["payloads"]["82"]["lost"], 1);
+    assert_eq!(measurements["imix"]["send_failures"], 1);
+    let text = render(OutputFormat::Text);
+    assert!(text.contains("Requested Ethernet frame 128 bytes  attempts=2"));
+    assert!(text.contains("UDP payload 82 bytes  sent=1  received=0  lost=1  pending=0"));
+}

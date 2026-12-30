@@ -87,6 +87,8 @@ struct PendingPacket {
     requested: u16,
     /// Expected BER padding, bounded by the TLV length field.
     ber_padding: Option<u16>,
+    /// Actual originating UDP payload size. A reply can have a different size.
+    imix_payload: Option<std::num::NonZeroU16>,
 }
 
 /// Errors a connected UDP socket reports for ICMP feedback on an earlier
@@ -288,6 +290,7 @@ pub fn fuzz_reply(
             reply_key: None,
             requested: 3,
             ber_padding: Some(64),
+            imix_payload: None,
             send_time: now,
             send_timestamp: timestamp,
             wire_timestamp,
@@ -812,6 +815,11 @@ fn process_response_at(
     }
 
     if let Some(pending_packet) = ctx.pending.remove(&seq_num) {
+        if let Some(bytes) = pending_packet.imix_payload {
+            if let Some(imix) = ctx.measurements.as_mut().and_then(|m| m.imix_mut()) {
+                imix.answered(bytes);
+            }
+        }
         *ctx.latched_reflector_msid = next_reflector_msid;
         let rtt_ns = recv_time
             .duration_since(pending_packet.send_time)

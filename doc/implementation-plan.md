@@ -460,7 +460,12 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     selects sizes by successful send ordinal, keeps weighted streams separate
     by target and sender member and checks each probe against the route MTU.
     Loopback tests cover signed probes, ordered and weighted replay, tagged
-    genomes and Access Report retries. Per-size reporting and additional
+    genomes and Access Report retries.
+
+    **31b implemented.** [IMIX reports](measurements.md#imix-probe-sizes)
+    separate requested sizes, local failures and actual UDP payload sizes.
+    They track pending, answered and lost probes by original size through
+    timeout, eviction, sequence reuse and finalization. Additional live
     route and rate-limit integration tests remain open.
 
 ## G. Physical evidence and publication

@@ -14,6 +14,9 @@ pub(super) struct Displaced {
     pub sequence_reused: bool,
     /// The oldest probe, to keep a bounded table within its limit.
     pub limit_reached: bool,
+    /// Removing a reused sequence frees its slot, so at most one probe
+    /// can be displaced by a single insertion.
+    pub imix_payload: Option<std::num::NonZeroU16>,
 }
 
 /// One sweep makes one congestion decision. If the newest expired probe
@@ -72,8 +75,10 @@ impl PendingTable {
     ) -> Displaced {
         // A reused sequence cannot represent both generations; the older
         // probe is retired rather than silently dropped from loss accounting.
+        let reused = self.remove(&seq);
         let mut displaced = Displaced {
-            sequence_reused: self.remove(&seq).is_some(),
+            sequence_reused: reused.is_some(),
+            imix_payload: reused.and_then(|probe| probe.imix_payload),
             limit_reached: false,
         };
         if self.bounded() {
@@ -87,6 +92,7 @@ impl PendingTable {
                 debug_assert_eq!(oldest.send_time, oldest_time);
                 self.ordinals.remove(&oldest_seq);
                 displaced.limit_reached = true;
+                displaced.imix_payload = oldest.imix_payload;
             }
             self.order.insert(ordinal, (probe.send_time, seq));
             self.ordinals.insert(seq, ordinal);
@@ -108,7 +114,12 @@ impl PendingTable {
     }
 
     /// Both indexes are in send order. Stop at the first unexpired probe.
-    pub(super) fn expire(&mut self, now: Instant, timeout: Duration) -> Option<Expired> {
+    pub(super) fn expire(
+        &mut self,
+        now: Instant,
+        timeout: Duration,
+        mut on_expire: impl FnMut(&PendingPacket),
+    ) -> Option<Expired> {
         if timeout.is_zero() {
             return None;
         }
@@ -119,7 +130,8 @@ impl PendingTable {
                 if sent + timeout > now {
                     break;
                 }
-                self.remove(&seq).expect("indexed pending probe");
+                let probe = self.remove(&seq).expect("indexed pending probe");
+                on_expire(&probe);
                 count += 1;
                 newest = Some(sent);
             }
@@ -136,6 +148,7 @@ impl PendingTable {
                     .filter(|p| p.send_time + timeout == deadline)
                 {
                     newest = Some(probe.send_time);
+                    on_expire(probe);
                     self.probes.remove(&seq);
                     count += 1;
                 }
@@ -231,6 +244,7 @@ mod tests {
             reply_key: None,
             requested: 1,
             ber_padding: None,
+            imix_payload: None,
         }
     }
 
@@ -259,7 +273,7 @@ mod tests {
         assert_eq!(table.index_lens(), (1, 1));
         assert_eq!(table.high_watermark(), 2);
         assert_eq!(
-            table.expire(start + SECOND, SECOND),
+            table.expire(start + SECOND, SECOND, |_| {}),
             Some(Expired {
                 count: 1,
                 newest_sent: start
@@ -284,11 +298,11 @@ mod tests {
         assert!(table.remove(&0).is_some());
         assert_eq!(table.index_lens(), (0, 0));
         assert_eq!(table.deadline_len(), 3);
-        assert_eq!(table.expire(start + SECOND, SECOND), None);
+        assert_eq!(table.expire(start + SECOND, SECOND, |_| {}), None);
         for ms in 1..=2 {
             let sent = start + Duration::from_millis(ms);
             assert_eq!(
-                table.expire(sent + SECOND, SECOND),
+                table.expire(sent + SECOND, SECOND, |_| {}),
                 Some(Expired {
                     count: 1,
                     newest_sent: sent
@@ -302,7 +316,7 @@ mod tests {
         forever.insert(1, probe(start), 0, Duration::ZERO);
         assert_eq!(forever.deadline_len(), 0);
         assert_eq!(
-            forever.expire(start + Duration::from_secs(3600), Duration::ZERO),
+            forever.expire(start + Duration::from_secs(3600), Duration::ZERO, |_| {}),
             None
         );
         assert_eq!(forever.len(), 1);

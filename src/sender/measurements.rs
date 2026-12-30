@@ -97,6 +97,9 @@ pub struct FollowUpSummary {
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct MeasurementSummary {
+    /// Probe attempts and outcomes by size, present only for IMIX runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imix: Option<Box<crate::imix::ImixSummary>>,
     /// Present only when CoS was requested; counts admitted unique reply copies.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ecn: Option<super::ecn::EcnSummary>,
@@ -290,6 +293,14 @@ pub(super) struct Measurements {
     direct: Direct,
 }
 impl Measurements {
+    pub(super) fn enable_imix(&mut self, input: &crate::imix::Imix) {
+        self.summary.imix = Some(Box::new(crate::imix::ImixSummary::new(input)));
+    }
+
+    pub(super) fn imix_mut(&mut self) -> Option<&mut crate::imix::ImixSummary> {
+        self.summary.imix.as_deref_mut()
+    }
+
     pub(super) fn enable_ipv6_ext_control(&mut self) {
         self.summary.ipv6_ext_control = Some(Default::default());
         self.summary.reply_ipv6_headers = Some(Default::default());
@@ -652,6 +663,7 @@ mod tests {
             reply_key: None,
             requested,
             ber_padding: None,
+            imix_payload: None,
             send_time: Instant::now(),
             send_timestamp: 0,
             wire_timestamp: 0,

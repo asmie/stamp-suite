@@ -41,7 +41,13 @@ async fn run_with(limit: u32, timeout: u8, extra: &[&str]) -> (SenderRun, UdpSoc
 }
 
 fn record(run: &mut SenderRun, seq: u32, time: Instant) {
-    run.record_sent(seq, time, generate_timestamp(ClockFormat::NTP), None);
+    run.record_sent(
+        seq,
+        time,
+        generate_timestamp(ClockFormat::NTP),
+        None,
+        UNAUTH_BASE_SIZE,
+    );
 }
 
 #[tokio::test]
@@ -469,4 +475,51 @@ async fn destination_budget_charges_requested_traffic_only_on_success() {
         assert_eq!(run.pacing_deadline(), Some(end));
         assert_eq!(run.packets_sent, 1);
     }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn imix_attributes_first_replies_and_expirations_to_the_original_probe() {
+    for limit in [0, 8] {
+        let (mut run, _peer) = run_with(limit, 3, &["--imix", "128,256,512", "--ssid", "42"]).await;
+        for _ in 0..3 {
+            run.send_probe(false).await.unwrap();
+        }
+        // The helper returns a 44-byte reply. Neither a rejected SSID nor
+        // a second copy should move the first-reply totals.
+        reply(&mut run, 0, false);
+        reply(&mut run, 1, true);
+        reply(&mut run, 1, true);
+        let interim = run.snapshot().measurements.unwrap().imix.unwrap();
+        assert_eq!(interim.payloads[&128].pending, 1);
+        assert_eq!(interim.payloads[&128].lost, 0);
+        assert_eq!(interim.payloads[&256].received, 1);
+        assert_eq!(interim.payloads[&256].pending, 0);
+        assert_eq!(interim.payloads[&512].pending, 1);
+        run.expire_at(Instant::now() + Duration::from_secs(4));
+        reply(&mut run, 0, true);
+        let snap = run.snapshot();
+        assert_eq!((snap.packets_received, snap.packets_lost), (1, 2));
+        let imix = snap.measurements.unwrap().imix.unwrap();
+        assert_eq!(imix.payloads[&128].lost, 1);
+        assert_eq!(imix.payloads[&256].lost, 0);
+        assert_eq!(imix.payloads[&512].lost, 1);
+        assert!(imix.payloads.values().all(|row| row.pending == 0));
+        assert_eq!(imix.payloads.len(), 3);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn imix_sequence_reuse_retires_the_displaced_size() {
+    let (mut run, _peer) = run_with(1, 0, &["--imix", "128,256"]).await;
+    run.send_probe(false).await.unwrap();
+    run.sess = Session::new(0);
+    run.send_probe(false).await.unwrap();
+    reply(&mut run, 0, true);
+    let snap = run.snapshot();
+    assert_eq!((snap.packets_received, snap.packets_lost), (1, 1));
+    let imix = snap.measurements.unwrap().imix.unwrap();
+    assert_eq!(imix.payloads[&128].lost, 1);
+    assert_eq!(imix.payloads[&256].received, 1);
 }

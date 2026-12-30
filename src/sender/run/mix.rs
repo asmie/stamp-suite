@@ -111,8 +111,8 @@ impl Live {
         ordinal: u64,
         report: bool,
         mtu: Option<usize>,
+        summary: &mut crate::imix::ImixSummary,
     ) -> Result<Step, StartupError> {
-        let mtu = mtu.ok_or_else(|| StartupError::config("Cannot read the route MTU for IMIX"))?;
         let index = self.selector.index(ordinal);
         let resolved = self
             .plans
@@ -120,9 +120,26 @@ impl Live {
             .as_ref()
             .filter(|_| report)
             .unwrap_or(&self.plans.normal);
-        self.input
-            .at_mtu(resolved.layout, index, resolved.plan.steps[index], mtu)
-            .map_err(StartupError::config)
+        let original = resolved.plan.steps[index];
+        let result = mtu
+            .ok_or_else(|| StartupError::config("Cannot read the route MTU for IMIX"))
+            .and_then(|mtu| {
+                self.input
+                    .at_mtu(resolved.layout, index, original, mtu)
+                    .map_err(StartupError::config)
+            });
+        let requested = match &result {
+            Ok(step) => Some(step.requested_bytes),
+            Err(_) => {
+                let layout = Layout {
+                    ip_mtu: mtu,
+                    ..resolved.layout
+                };
+                self.input.request_bytes(layout, index, original).ok()
+            }
+        };
+        summary.request(requested);
+        result
     }
 }
 
@@ -183,4 +200,26 @@ pub fn check_imix(conf: &Configuration) -> Result<impl Serialize + '_, StartupEr
         vlan_tags,
         layouts,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::imix::ImixSummary;
+    use clap::Parser;
+
+    #[test]
+    fn imix_requests_follow_route_changes_without_inventing_a_missing_mtu() {
+        let conf =
+            Configuration::parse_from(["test", "--imix", "IMIX-zb", "--imix-vlan-tags", "1"]);
+        let input = conf.imix.as_ref().unwrap();
+        let mix = Live::new(&conf, input, 1500, &[], false, false).unwrap();
+        let mut counters = ImixSummary::new(input);
+        assert!(mix.step(0, false, None, &mut counters).is_err());
+        let step = mix.step(0, false, Some(1280), &mut counters).unwrap();
+        assert_eq!(step.payload_bytes, 1252);
+        assert!(mix.step(1, false, None, &mut counters).is_err());
+        assert_eq!(counters.unresolved_requests, 1);
+        assert_eq!(counters.requested, BTreeMap::from([(128, 1), (1302, 1)]));
+    }
 }
