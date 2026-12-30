@@ -210,7 +210,7 @@ See [Standards revision monitor](../releasing.md#standards-revision-monitor).
   the route MTU. CI sets `STAMP_REQUIRE_PRIVILEGED=1`, so the job fails if a
   prerequisite is missing or no test runs. A skipped test is not evidence.
 - The [independent BER peer](../testing-interop.md#independent-successor-ber-profile)
-  runs 60 loopback cases in both roles, six [paced Type 12 cases](../testing-interop.md#paced-type-12-ber-replies)
+  runs 60 loopback cases in both roles, 18 [Type 12 cases](../testing-interop.md#paced-type-12-ber-replies)
   and 24 [automatic padding cases](../testing-interop.md#automatic-ber-padding-on-a-virtual-link)
   against each of the default and all-features builds.
 - Property tests run as part of the Cargo tests. The fuzz workflow builds and

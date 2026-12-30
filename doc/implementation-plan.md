@@ -419,6 +419,12 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     Linux loopback receive timestamps check for early copies. Physical
     transmit timing still requires separate measurements.
 
+    **29b implemented.** The [independent Type 12 reflector](testing-interop.md#cli-sender)
+    tests shorter and longer padding, a later valid forward result,
+    duplicate replies and directional exclusions. Withholding all three
+    requested copies of one probe checks that loss leaves both BER
+    denominators and error totals unchanged.
+
 30. **Define IMIX inputs.** Add ordered repeating sequences and weighted,
     seeded distributions to CLI and TOML. Define sizes in UDP payload bytes
     by default. Support explicit frame-size accounting for

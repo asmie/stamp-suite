@@ -138,15 +138,16 @@ def unpack_items(items):
     return [(i['flags'], i['type'], bytes.fromhex(i['value_hex'])) for i in items]
 
 
-def encode_packet(mode, items, sequence=7, request=None):
+def encode_packet(mode, items, sequence=None, request=None):
     auth, keyed = mode == 'auth', mode != 'open'
     base = bytearray(112 if auth else 44)
     timestamp, error, receive, echo, echo_timestamp, ttl = ((16, 24, 32, 48, 64, 80)
                                                           if auth else (4, 12, 16, 24, 28, 40))
+    if sequence is None:
+        sequence = int.from_bytes(request[:4], 'big') if request is not None else 7
     struct.pack_into('!I', base, 0, sequence)
     struct.pack_into('!IIHH', base, timestamp, 0x12345678, 123456789, 1, 42)
     if request is not None:
-        base[:4] = request[:4]
         base[echo:echo + 4] = request[:4]
         base[echo_timestamp:echo_timestamp + 10] = request[timestamp:timestamp + 10]
         base[error + 2:error + 4] = request[error + 2:error + 4]
@@ -279,25 +280,29 @@ def verify_reflector_summary(ber, mode, dedicated):
 
 
 def verify_forward_samples(ber, dedicated, received, samples):
-    # One (padding bytes, errors, longest run) per valid request, independent of reply count.
-    sizes, errors, bursts = zip(*samples)
-    total_bits = sum(sizes) * 8
-    damaged = sum(e > 0 for e in errors)
     require(ber['measurement_point'] == 'session_reflector', 'wrong reflector measurement point')
     require(ber['expect_ber'] == dedicated, 'wrong BER monitoring mode')
     require(ber['requests_received'] == received, 'wrong BER request count')
     require(sum(w['requests_received'] for w in ber['intervals']) == received,
             'wrong interval request count')
-    expected = dict(valid_samples=len(samples), excluded_samples=received - len(samples),
+    verify_direction(ber, 'forward', samples, received - len(samples))
+
+
+def verify_direction(ber, direction, samples, excluded):
+    # One (padding bytes, errors, longest run) per valid observation.
+    sizes, errors, bursts = zip(*samples)
+    total_bits = sum(sizes) * 8
+    damaged = sum(e > 0 for e in errors)
+    expected = dict(valid_samples=len(samples), excluded_samples=excluded,
                     padding_bits=total_bits, bit_errors=sum(errors), packets_with_errors=damaged,
                     burst_samples=len(bursts))
     for metric, value in expected.items():
-        require(ber['forward'][metric] == value, f'wrong reflector {metric}')
-        require(sum(w['forward'][metric] for w in ber['intervals']) == value,
-                f'wrong reflector interval {metric}')
+        require(ber[direction][metric] == value, f'wrong {direction} {metric}')
+        require(sum(w[direction][metric] for w in ber['intervals']) == value,
+                f'wrong {direction} interval {metric}')
     for metric, value in dict(bit_error_ratio=sum(errors) / total_bits, packet_error_ratio=damaged / len(samples),
                              max_burst_bits=max(bursts), average_max_burst_bits=sum(bursts) / len(bursts)).items():
-        require(ber['forward'][metric] == value, f'wrong reflector {metric}')
+        require(ber[direction][metric] == value, f'wrong {direction} {metric}')
 
 
 @contextlib.contextmanager
@@ -370,6 +375,14 @@ def reflector_case(binary, ip, mode, stateful, vectors, result):
     verify_reflector_summary(result['summary']['ber'], mode, stateful)
 
 
+# STAMP base, Type 12, default BER, optional TLV HMAC and padding header.
+TYPE12_FIXED = {'open': 76, 'keyed': 96, 'auth': 164}
+
+
+def type12_size(mode, advertised, padding):
+    return TYPE12_FIXED[mode] + (4 + len(advertised) if advertised else 0) + padding
+
+
 class Type12Probe(NamedTuple):
     packet: bytes
     expected: list
@@ -382,14 +395,13 @@ class Type12Probe(NamedTuple):
 def type12_probes(mode):
     # Keep one endpoint and SSID while changing padding, burst and pattern.
     # The five-byte pattern adds a nine-byte sub-TLV. 9 + 155 is word aligned.
-    fixed = {'open': 76, 'keyed': 96, 'auth': 164}[mode]  # through the padding header
     for sequence, explicit, sent, budget, count, interval, masks in (
             (10, None, 60, 20, 2, 20_000_000, (3, 0xc0)),
             (11, bytes.fromhex('aa55cc330f'), 75, 155, 3, 30_000_000, (7, 0xf0)),
             (12, bytes.fromhex('0123456789'), 65, 11, 3, 20_000_000, (1, 0x80)),
             (13, None, 80, 40, 2, 10_000_000, None)):
         pattern = explicit or DEFAULT
-        size = fixed + (4 + len(explicit) if explicit else 0) + budget
+        size = type12_size(mode, explicit, budget)
         control = struct.pack('!HHI4x', size, count, interval)
         padding = bytearray(pattern * (sent // len(pattern)))
         if masks:
@@ -455,7 +467,8 @@ def type12_case(binary, ip, mode, result):
                            [sample for sample in samples if sample is not None])
 
 
-def verify_sender_request(packet, mode, pattern, padding_size, expect_ber=True, explicit=False):
+def verify_sender_request(packet, mode, pattern, padding_size, expect_ber=True, explicit=False,
+                          *, control=None):
     parsed = verify_integrity(packet, mode)
     require(all(f == 128 for f, _, _, _ in parsed), 'wrong sender TLV flags')
     pads = [v for _, t, v, _ in parsed if t == 1]
@@ -466,7 +479,9 @@ def verify_sender_request(packet, mode, pattern, padding_size, expect_ber=True, 
     if expect_ber:
         expected = metadata(pattern=pattern, flags=128) if explicit else metadata()
         require(metadata_fields[0] == expected, 'wrong sender counters or pattern sub-TLV')
-    require(all(t in (1, 8, BER) for _, t, _, _ in parsed), 'unexpected sender TLV')
+    controls = [v for _, t, v, _ in parsed if t == 12]
+    require(controls == ([] if control is None else [control]), 'wrong Type 12 request')
+    require(all(t in (1, 8, 12, BER) for _, t, _, _ in parsed), 'unexpected sender TLV')
     return pads[0]
 
 
@@ -697,6 +712,74 @@ def capture_probe(capture, payload, source, destination, budget, record):
     raise WireError('missing probe capture')
 
 
+def type12_configurations():
+    for ip, mode in itertools.product(('127.0.0.1', '::1'), MODES):
+        yield dict(role='reflector', ip=ip, mode=mode, stateful=True, behavior='type12')
+        for explicit in (False, True):
+            yield dict(role='sender', ip=ip, mode=mode, explicit=explicit, behavior='type12')
+
+
+def type12_sender_replies(packet, mode, advertised, ordinal, returned):
+    # Check the sender's ramp independently of what it asks us to echo.
+    pattern = advertised or DEFAULT
+    copies = (1, 2, 3, 3)[ordinal]
+    length = type12_size(mode, advertised, returned) if copies > 1 else 0
+    interval = 1_000_000 if copies > 1 else 0
+    control = struct.pack('!HHI4x', length, copies, interval)
+    verify_sender_request(packet, mode, pattern, 60, explicit=advertised is not None, control=control)
+    if ordinal == 3:
+        return
+
+    # Reflector sequence, reported forward count and run, reverse XOR masks.
+    # The first padded copy reports more errors than the 480 bits sent.
+    # Its reverse padding remains usable. A later copy repairs the forward result.
+    replies = (
+        [(100, 0, 0, None)],
+        [(101, 481, 7, (3, 0xc0)), (102, 180, 12, (0, 0))],
+        [(103, 6, 6, (7, 0xf0)), (104, 6, 6, (0xff, 0xff)), (105, 6, 6, (1, 0))],
+    )
+    for seq, count, longest, masks in replies[ordinal]:
+        value = metadata(count, longest, advertised)
+        # C on BER invalidates a copy after the forward result was recorded.
+        items = [(0, 12, control), (16 if seq == 104 else 0, BER, value)]
+        if masks is not None:
+            padding = bytearray(pattern * (returned // len(pattern)))
+            padding[len(pattern) - 1] ^= masks[0]
+            padding[len(pattern)] ^= masks[1]
+            items.append((0, 1, bytes(padding)))
+        reply = encode_packet(mode, items, sequence=seq, request=packet)
+        if copies > 1:
+            require(len(reply) == length, 'wrong peer Type 12 reply length')
+        yield reply
+        if seq == 101:
+            yield reply  # exact duplicate, including the damaged padding
+
+
+def verify_type12_sender(summary, returned):
+    for metric, value in dict(packets_sent=4, packets_received=3, packets_lost=1, loss_percent=25).items():
+        require(summary[metric] == value, f'wrong probe {metric}')
+    for metric, value in dict(requested_replies=9, unique_replies=6, duplicate_replies=1,
+                             answered_probes=3, unobserved_requested_replies=3).items():
+        require(summary['measurements'][metric] == value, f'wrong Type 12 {metric}')
+    ber = summary['ber']
+    require(ber['measurement_point'] == 'session_sender' and not ber['disabled_by_peer'],
+            'wrong sender BER state')
+    require(ber['padding_bytes'] == 60, 'wrong original padding size')
+    require(ber['replies_received'] == sum(w['replies_received'] for w in ber['intervals']) == 6,
+            'wrong Type 12 BER receipts')
+    verify_direction(ber, 'forward', [(60, 0, 0), (60, 180, 12), (60, 6, 6)], excluded=1)
+    verify_direction(ber, 'reverse', [(returned, n, n) for n in (4, 0, 7, 1)], excluded=2)
+    for window in [ber, *ber['intervals']]:
+        for direction in ('forward', 'reverse'):
+            stats = window[direction]
+            require(stats['packets_received'] == stats['valid_samples'], f'wrong {direction} sample count')
+            candidates = stats['valid_samples'] + stats['excluded_samples']
+            if direction == 'reverse':
+                require(candidates == window['replies_received'], 'unaccounted reverse copies')
+            else:
+                require(candidates <= window['replies_received'], 'too many forward observations')
+
+
 def sender_case(binary, case, result, prefix):
     ip, mode = case['ip'], case['mode']
     explicit, behavior = case['explicit'], case['behavior']
@@ -704,7 +787,7 @@ def sender_case(binary, case, result, prefix):
     with contextlib.ExitStack() as stack:
         directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='stamp-ber-peer-')))
         peer = stack.enter_context(socket_for(ip))
-        count = 12 if behavior == 'gates' else 3
+        count = {'gates': 12, 'type12': 4}.get(behavior, 3)
         padding_size = 60
         sizing = ['--ber-padding-size', str(padding_size)]
         capture = None
@@ -722,6 +805,12 @@ def sender_case(binary, case, result, prefix):
         command += key_args(directory, mode)
         if explicit:
             command += ['--ber-pattern', pattern.hex()]
+        if behavior == 'type12':
+            returned = 115 if explicit else 20
+            advertised = pattern if explicit else None
+            target = type12_size(mode, advertised, returned)
+            command += ['--reflected-control-count', '3', '--reflected-control-length', str(target),
+                        '--reflected-control-interval-ns', '1000000']
         with launched(command, directory, result) as (process, out, _):
             faults = ['valid'] * count
             if behavior == 'gates':
@@ -730,8 +819,18 @@ def sender_case(binary, case, result, prefix):
                           'wrong-pattern', 'large-count', 'resized', 'unavailable', 'parent-m', 'duplicate-pattern']
             elif behavior in ('parent-u', 'child-u'):
                 faults[0] = behavior
+            endpoint = None
             for ordinal, fault in enumerate(faults):
                 packet, source = receive(peer, result)
+                if behavior == 'type12':
+                    if endpoint is None:
+                        endpoint = source
+                    require(source == endpoint, 'sender changed endpoint')
+                    if ordinal == 3:
+                        result['wire'][-1]['action'] = 'withhold-all-replies'
+                    for reply in type12_sender_replies(packet, mode, advertised, ordinal, returned):
+                        send(peer, reply, source, result)
+                    continue
                 present = not (behavior in ('parent-u', 'child-u') and ordinal > 0)
                 if capture is not None:
                     require(source[0] == case['source'], 'wrong sender address')
@@ -748,6 +847,9 @@ def sender_case(binary, case, result, prefix):
                          if (value := json.loads(line)).get('type') == 'summary']
             require(len(summaries) == 1, 'missing/duplicate sender summary')
             result['summary'] = summaries[0]
+            if behavior == 'type12':
+                verify_type12_sender(summaries[0], returned)
+                return
             if capture is not None:
                 require(summaries[0]['ber']['padding_bytes'] == padding_size,
                         'reported padding differs from captured size')
@@ -764,7 +866,7 @@ def configurations():
 
 
 def exercise(binary, vectors, case, result, prefix):
-    if case.get('type12'):
+    if case['role'] == 'reflector' and case.get('behavior') == 'type12':
         type12_case(binary, case['ip'], case['mode'], result)
     elif case['role'] == 'reflector':
         reflector_case(binary, case['ip'], case['mode'], case['stateful'], vectors, result)
@@ -779,7 +881,7 @@ def main():
     profile_args = parser.add_mutually_exclusive_group()
     profile_args.add_argument('--write-vectors', action='store_true')
     profile_args.add_argument('--type12', action='store_true',
-                              help='test paced asymmetric BER replies on Linux loopback')
+                              help='test asymmetric BER in both roles on Linux loopback')
     profile_args.add_argument('--mtu-netns', action='store_true',
                               help='test automatic BER sizing in a fresh Linux network namespace')
     args = parser.parse_args()
@@ -795,9 +897,8 @@ def main():
     fixture = json.loads(fixture_bytes)
     require(fixture == make_vectors(), 'frozen BER vectors differ; review before regenerating')
     if args.type12:
-        cases = [dict(role='reflector', ip=ip, mode=mode, stateful=True, type12=True)
-                 for ip, mode in itertools.product(('127.0.0.1', '::1'), MODES)]
-        profile, required = 'successor-ber-type12-v1', 6
+        cases = list(type12_configurations())
+        profile, required = 'successor-ber-type12-v2', 18
     elif args.mtu_netns:
         cases = list(mtu_configurations())
         profile, required = 'successor-ber-mtu-v1', 24

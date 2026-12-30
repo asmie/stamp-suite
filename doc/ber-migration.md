@@ -255,7 +255,7 @@ other implementation the draft names, was not available for testing.
   limits. The `residual_ber_value` fuzz target is seeded from them.
 - An independent Python peer, `scripts/interop_ber.py`, which CI runs against
   both build profiles. Each runs 60 loopback cases in both roles,
-  [six paced Type 12 cases](testing-interop.md#paced-type-12-ber-replies) and
+  [18 Type 12 cases](testing-interop.md#paced-type-12-ber-replies) and
   [24 sender cases on a virtual link](testing-interop.md#automatic-ber-padding-on-a-virtual-link).
   The initial loopback run found a signing defect in stateful BER error
   replies, since fixed.

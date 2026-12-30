@@ -431,9 +431,10 @@ maintained application has been shown yet.
 
 ### Paced Type 12 BER replies
 
-The `successor-ber-type12-v1` profile runs an independent sender against a
-stateful CLI reflector on Linux loopback. CI runs all six combinations of
-IPv4 or IPv6 with open, keyed-open or authenticated packets. Each
+The `successor-ber-type12-v2` profile tests both CLI roles on Linux loopback.
+CI runs all six combinations of IPv4 or IPv6 with open, keyed-open or
+authenticated packets. Each combination includes one reflector case and
+two sender cases, for 18 cases per build. Each
 `independent-wire-*` artifact includes `ber-type12.json`. To reproduce locally,
 run
 
@@ -442,7 +443,9 @@ cargo build --locked
 python3 scripts/interop_ber.py --type12 --binary target/debug/stamp-suite --report /tmp/ber-type12.json
 ```
 
-Four probes share one socket and SSID. The sender flips bits across a
+#### CLI reflector
+
+Four probes share one socket and SSID. The independent sender flips bits across a
 pattern boundary and adds a separate error on each of the first three probes.
 The last probe restores the default pattern and carries clean padding.
 Sizes below count only the Extra Padding value.
@@ -466,6 +469,31 @@ than its [scheduled offset](conformance/draft-asymmetrical-pkts.md#burst-timing)
 from the first copy, allowing 1 ms for loopback delivery variation. A late
 copy can shorten the next gap. The test allows lateness up to the socket
 timeout. Exact physical spacing requires [TX measurements](testing-hardware-timestamps.md#measuring-type-12-pacing).
+
+#### CLI sender
+
+The independent reflector checks four requests with 60 bytes of padding
+each. It verifies the Type 12 length, count and interval as the sender ramps
+up from one to three copies. After the first probe it returns 20 bytes of
+padding for the default pattern or 115 bytes for the five-byte pattern.
+The peer signs the crafted metadata in keyed modes and injects reverse
+errors into the padding. These cases test accounting, with timing checked
+separately in the CLI reflector cases.
+
+| Probe | Requested copies | Independent reflector behavior | Expected sender result |
+|---|---:|---|---|
+| 1 | 1 | Return a clean forward result without padding | One forward sample and one reverse exclusion |
+| 2 | 2 | Report 481 errors on 480 sent bits, repeat that reply verbatim, then report 180 errors | One forward exclusion followed by a valid sample, two reverse samples, one duplicate |
+| 3 | 3 | Report six forward errors and set BER C on the middle copy | One forward sample, two reverse samples and one reverse exclusion |
+| 4 | 3 | Withhold every reply | One unanswered probe and three unobserved copies, with no BER samples or exclusions |
+
+The peer checks the final summary and interval sums. Six unique replies
+yield three valid forward samples with 186 errors across 1,440 bits.
+Four valid reverse samples contain 12 errors across 640 or 3,680 bits,
+depending on the returned size. The longest error runs are 12 bits forward
+and seven bits reverse. The final probe accounts for 25% probe loss.
+Withholding replies simulates an unanswered probe. The sender cannot
+locate the loss or measure errors in frames discarded before delivery.
 
 ### Automatic BER padding on a virtual link
 

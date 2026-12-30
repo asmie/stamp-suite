@@ -50,6 +50,69 @@ class BerOracleChecks(unittest.TestCase):
                 self.assertEqual(struct.unpack_from('!II', ber[2]), [(5, 4), (8, 7), (3, 2), (0, 0)][index])
                 self.assertEqual(len(pad[2]), [20, 155, 10, 40][index])
 
+    def test_type12_matrix_covers_both_roles_and_reply_sizes(self):
+        cases = list(wire.type12_configurations())
+        self.assertEqual(len(cases), 18)
+        for ip in ('127.0.0.1', '::1'):
+            for mode in ('open', 'keyed', 'auth'):
+                profiles = [(c['role'], c.get('explicit')) for c in cases if c['ip'] == ip and c['mode'] == mode]
+                self.assertCountEqual(profiles, [('reflector', None), ('sender', False), ('sender', True)])
+
+    def test_type12_peer_checks_ramp_signs_copies_and_withholds_final_burst(self):
+        pattern = bytes.fromhex('aa55cc330f')
+        items = [(128, wire.BER, wire.metadata(pattern=pattern, flags=128)), (128, 1, pattern * 12)]
+
+        def replies(ordinal, copies, size=288):
+            control = struct.pack('!HHI4x', size, copies, 1_000_000)
+            packet = wire.encode_packet('auth', [(128, 12, control)] + items, ordinal)
+            return list(wire.type12_sender_replies(packet, 'auth', pattern, ordinal, 115))
+
+        first, duplicate, recovered = replies(1, 2)
+        self.assertEqual(first, duplicate)
+        for reply, seq, errors, reverse in [(first, 101, 481, (4, 4)), (recovered, 102, 180, (0, 0))]:
+            control, ber, mac, pad = wire.verify_integrity(reply, 'auth')
+            self.assertEqual(len(reply), 288)
+            self.assertEqual(struct.unpack_from('!I', reply)[0], seq)
+            self.assertEqual(struct.unpack_from('!I', reply, 48)[0], 1)
+            self.assertEqual([control[1], ber[1], mac[1], pad[1]], [12, 15, 8, 1])
+            self.assertEqual(struct.unpack_from('!I', ber[2])[0], errors)
+            self.assertEqual(wire.bits(pad[2], pattern), reverse)
+        burst = [wire.verify_integrity(reply, 'auth') for reply in replies(2, 3)]
+        self.assertEqual([fields[1][0] for fields in burst], [0, 16, 0])
+        self.assertEqual([wire.bits(fields[-1][2], pattern) for fields in burst], [(7, 7), (16, 16), (1, 1)])
+        self.assertEqual(replies(3, 3), [])
+        for args in [(1, 3), (2, 3, 284), (3, 1)]:
+            with self.subTest(args=args), self.assertRaisesRegex(wire.WireError, 'Type 12 request'):
+                replies(*args)
+
+    def test_type12_summary_separates_loss_exclusions_and_repeated_copies(self):
+        measurements = dict(requested_replies=9, unique_replies=6, duplicate_replies=1,
+                            answered_probes=3, unobserved_requested_replies=3)
+        forward = dict(packets_received=3, valid_samples=3, excluded_samples=1, padding_bits=1440,
+                       bit_errors=186, packets_with_errors=2, burst_samples=3, max_burst_bits=12,
+                       average_max_burst_bits=6, bit_error_ratio=186 / 1440, packet_error_ratio=2 / 3)
+        reverse = dict(packets_received=4, valid_samples=4, excluded_samples=2, padding_bits=640,
+                       bit_errors=12, packets_with_errors=3, burst_samples=4, max_burst_bits=7,
+                       average_max_burst_bits=3, bit_error_ratio=12 / 640, packet_error_ratio=.75)
+        window = dict(replies_received=6, forward=forward, reverse=reverse)
+        ber = dict(window, measurement_point='session_sender', disabled_by_peer=False,
+                   padding_bytes=60, intervals=[copy.deepcopy(window)])
+        summary = dict(packets_sent=4, packets_received=3, packets_lost=1, loss_percent=25,
+                       measurements=measurements, ber=ber)
+        wire.verify_type12_sender(summary, 20)
+        for path, wrong in [(('packets_lost',), 3), (('measurements', 'unique_replies'), 7),
+                            (('ber', 'forward', 'excluded_samples'), 3), (('ber', 'forward', 'padding_bits'), 480),
+                            (('ber', 'reverse', 'bit_errors'), 28), (('ber', 'reverse', 'padding_bits'), 1920),
+                            (('ber', 'intervals', 0, 'forward', 'bit_errors'), 0),
+                            (('ber', 'intervals', 0, 'reverse', 'excluded_samples'), 3)]:
+            changed = copy.deepcopy(summary)
+            target = changed
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = wrong
+            with self.subTest(path=path), self.assertRaises(wire.WireError):
+                wire.verify_type12_sender(changed, 20)
+
     def test_type12_rejects_resigned_changes_and_incorrect_length(self):
         probe = list(wire.type12_probes('auth'))[1]
         reply = wire.encode_packet('auth', probe.expected, request=probe.packet)
