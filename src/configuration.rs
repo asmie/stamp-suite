@@ -389,6 +389,10 @@ pub struct Configuration {
     #[clap(long, exclusive = true, value_name = "PATH", hide_short_help = true)]
     pub check_capacity: Option<PathBuf>,
 
+    /// Check all IMIX sizes against this IP MTU and print JSON without sending.
+    #[clap(long, value_name = "IP_MTU", hide_short_help = true)]
+    pub check_imix: Option<std::num::NonZeroU32>,
+
     /// Check local RFC 9534 IDs against Linux bond members in a separate
     /// TOML inventory, print the interface indexes and exit without sending.
     #[clap(long, exclusive = true, value_name = "PATH", hide_short_help = true)]
@@ -1216,6 +1220,34 @@ pub struct Configuration {
     )]
     pub extra_padding: Option<usize>,
 
+    /// Probe sizes for --check-imix. Use UDP payload bytes (128,512,128),
+    /// weighted bytes (128:7,512:3) or an Ethernet genome (IMIX-bcgz).
+    #[clap(
+        long,
+        value_name = "MIX",
+        help_heading = "Sender TLVs",
+        hide_short_help = true
+    )]
+    pub imix: Option<crate::imix::Imix>,
+
+    /// Reproducible seed required for weighted --imix sizes. Zero is valid.
+    #[clap(
+        long,
+        value_name = "SEED",
+        help_heading = "Sender TLVs",
+        hide_short_help = true
+    )]
+    pub imix_seed: Option<u64>,
+
+    /// VLAN tags counted in each IMIX Ethernet frame. Does not configure tagging.
+    #[clap(
+        long,
+        value_name = "COUNT",
+        help_heading = "Sender TLVs",
+        hide_short_help = true
+    )]
+    pub imix_vlan_tags: Option<u8>,
+
     /// Retired legacy BER workaround. Remove this option: the successor
     /// always carries a maximum-burst field inside its combined TLV.
     /// Supplying this option is a configuration error.
@@ -1777,6 +1809,7 @@ impl Configuration {
         self.validate_reflector_policies()?;
         self.validate_keys()?;
         self.validate_padding()?;
+        self.validate_imix()?;
         self.validate_control()?;
         self.validate_error_estimate()?;
         self.validate_return_path()?;
@@ -2064,6 +2097,36 @@ impl Configuration {
             }
         }
         Ok(pattern)
+    }
+
+    fn validate_imix(&self) -> Result<(), ConfigurationError> {
+        let Some(mix) = &self.imix else {
+            if self.check_imix.is_some()
+                || self.imix_seed.is_some()
+                || self.imix_vlan_tags.is_some()
+            {
+                return Err(invalid(
+                    "IMIX options require --imix or imix in the config file",
+                ));
+            }
+            return Ok(());
+        };
+        if self.is_reflector {
+            return Err(invalid("imix applies only to senders"));
+        }
+        if self.extra_padding.is_some() || self.ber || self.malformed.is_some() {
+            return Err(invalid(
+                "imix controls Extra Padding and conflicts with extra_padding, ber and malformed",
+            ));
+        }
+        mix.validate_options(self.imix_seed, self.imix_vlan_tags.unwrap_or_default())
+            .map_err(invalid)?;
+        if self.check_imix.is_none() {
+            return Err(invalid(
+                "live IMIX sending is unavailable, use --check-imix <IP_MTU> to validate sizes",
+            ));
+        }
+        Ok(())
     }
 
     /// Extra Padding and BER (padding sizes, pattern, intervals, thresholds).
@@ -2831,6 +2894,9 @@ impl Configuration {
             ber_bit_threshold,
             ber_packet_threshold,
             extra_padding,
+            imix,
+            imix_seed,
+            imix_vlan_tags,
             ber_omit_burst,
             tlv_hmac,
             reflected_control_count,
@@ -2980,6 +3046,13 @@ impl Configuration {
         merge_opt!(ber_bit_threshold);
         merge_opt!(ber_packet_threshold);
         merge_opt!(extra_padding);
+        // A replacement distribution starts with its own seed and link settings.
+        // Either setting can also override the file's distribution independently.
+        if !user_set("imix") {
+            merge_opt!(imix);
+            merge_opt!(imix_seed);
+            merge_opt!(imix_vlan_tags);
+        }
         merge!(ber_omit_burst);
         merge!(tlv_hmac);
         merge!(reflected_control_count);
@@ -3196,6 +3269,9 @@ pub struct FileConfiguration {
     pub ber_bit_threshold: Option<f64>,
     pub ber_packet_threshold: Option<f64>,
     pub extra_padding: Option<usize>,
+    pub imix: Option<crate::imix::Imix>,
+    pub imix_seed: Option<u64>,
+    pub imix_vlan_tags: Option<u8>,
     pub ber_omit_burst: Option<bool>,
     pub tlv_hmac: Option<TlvHmacMode>,
     pub reflected_control_count: Option<u16>,
@@ -3339,6 +3415,9 @@ pub const CONFIG_JSON_SCHEMA: &str = r##"{
     "ber_fill_mtu": { "type": "boolean" },
     "ber_padding_size": { "type": "integer", "minimum": 0, "maximum": 65347 },
     "extra_padding": { "type": "integer", "minimum": 0, "maximum": 65347 },
+    "imix": { "type": "string", "minLength": 1, "description": "UDP payload sizes (128,512), weighted sizes (128:7,512:3) or an RFC 6985 Ethernet genome (IMIX-bcgz)." },
+    "imix_seed": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
+    "imix_vlan_tags": { "type": "integer", "minimum": 0, "maximum": 255 },
     "ber_interval": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
     "ber_bit_threshold": { "type": "number", "minimum": 0, "maximum": 1000000 },
     "ber_packet_threshold": { "type": "number", "minimum": 0, "maximum": 1000000 },

@@ -443,7 +443,12 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     parses ordered sizes, weighted tables and standard Ethernet genomes.
     It validates seed use, per-target headers, TLV signatures, padding
     and route limits. Tests compare lengths with the packet encoders.
-    CLI and configuration file integration remain open.
+
+    **30b implemented.** The [offline IMIX check](usage.md#checking-imix-probe-sizes)
+    accepts CLI and TOML distributions and prints payload and padding sizes
+    for each layout at a supplied IP MTU. It rejects conflicting padding
+    modes and infeasible entries before producing output. Live generation
+    and reporting follow in Part 31.
 
 31. **Generate and report IMIX.** Select a size per new probe with independent
     reproducible state per target and micro-session. Keep interval scheduling

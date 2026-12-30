@@ -21,7 +21,7 @@ pub(crate) use access_report::*;
 use congestion::*;
 pub use observer::{SenderObserver, SenderObservers};
 pub use packet::*;
-pub use run::run_micro_sessions;
+pub use run::{check_imix, run_micro_sessions};
 use socket::*;
 use validate::*;
 

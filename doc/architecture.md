@@ -449,9 +449,9 @@ diagnostics go to stderr. See
 
 ### IMIX input and sizing
 
-The internal `imix::Imix` type parses a string through Rust's `FromStr`
-or Serde. CLI and sender integration are pending. The parser accepts three
-forms.
+The [offline IMIX check](usage.md#checking-imix-probe-sizes) uses
+`imix::Imix` to parse CLI strings through Rust's `FromStr` and TOML strings
+through Serde. Both accept three forms.
 
 | Input | Meaning |
 |---|---|
@@ -463,6 +463,11 @@ forms.
 per input entry, regardless of weight. Each step retains the requested
 size, UDP payload length and optional Extra Padding value length. A target
 with different mandatory TLVs or IP headers needs its own resolution.
+`sender::check_imix` shares a plan across equivalent targets and builds
+the same static TLVs as sender startup. The check includes every requested
+header reflection TLV, with separate budgets for probes with and without
+an Access Report. It infers signing from the configured key source and
+TLV HMAC policy.
 
 Frame accounting includes a 14-byte Ethernet header, four bytes per VLAN
 tag and a four-byte FCS. It excludes the preamble, start delimiter and

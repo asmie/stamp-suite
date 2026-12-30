@@ -139,7 +139,7 @@ pub struct Layout {
 }
 
 /// One resolved size. An absent padding TLV differs from a zero-length value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Step {
     pub requested_bytes: usize,
     pub payload_bytes: u16,
@@ -147,7 +147,7 @@ pub struct Step {
     pub weight: NonZeroU32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Plan {
     pub steps: Box<[Step]>,
     /// Present exactly for weighted input. Zero is a valid seed.
@@ -169,9 +169,6 @@ impl Layout {
     }
 
     fn budget(self, genome: bool) -> Result<Budget, String> {
-        if !genome && self.vlan_tags != 0 {
-            return Err("IMIX VLAN tags apply only to Ethernet genomes".into());
-        }
         let udp = UdpLayout::new(self.ipv6, self.ip_options)
             .ok_or("IMIX IP headers exceed the protocol limit")?;
         let overhead = if genome {
@@ -264,9 +261,7 @@ impl Budget {
 }
 
 impl Imix {
-    /// Validate every entry before sending. Frame sizes include the Ethernet
-    /// header, any tags and FCS. They exclude the preamble and interframe gap.
-    pub fn resolve(&self, layout: Layout, seed: Option<u64>) -> Result<Plan, String> {
+    pub(crate) fn validate_options(&self, seed: Option<u64>, vlan_tags: u8) -> Result<(), String> {
         match (&self.0, seed) {
             (Input::Weighted(_), None) => {
                 return Err("Weighted IMIX requires an explicit seed".into())
@@ -274,6 +269,16 @@ impl Imix {
             (Input::Weighted(_), Some(_)) | (_, None) => {}
             (_, Some(_)) => return Err("An IMIX seed requires weighted sizes".into()),
         }
+        if vlan_tags != 0 && !matches!(self.0, Input::Genome(_)) {
+            return Err("IMIX VLAN tags apply only to Ethernet genomes".into());
+        }
+        Ok(())
+    }
+
+    /// Validate every entry before sending. Frame sizes include the Ethernet
+    /// header, any tags and FCS. They exclude the preamble and interframe gap.
+    pub fn resolve(&self, layout: Layout, seed: Option<u64>) -> Result<Plan, String> {
+        self.validate_options(seed, layout.vlan_tags)?;
         let budget = layout.budget(matches!(self.0, Input::Genome(_)))?;
         let steps = match &self.0 {
             Input::Ordered(sizes) => sizes

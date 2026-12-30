@@ -8,6 +8,11 @@ pub(super) fn send_mode(
     conf: &Configuration,
     updates: Option<&mut tokio::sync::watch::Receiver<HmacKey>>,
 ) -> Result<SendMode, crate::StartupError> {
+    if conf.imix.is_some() || conf.check_imix.is_some() {
+        return Err(crate::StartupError::config(
+            "IMIX is currently available only through the offline size check",
+        ));
+    }
     let key = match updates {
         Some(rx) => Some(rx.borrow_and_update().clone()),
         None => conf.key_source().load_key()?,
@@ -495,15 +500,7 @@ pub(super) fn probe_size(
     dynamic_control: bool,
 ) -> Result<ProbeSize, crate::StartupError> {
     let overflow = || crate::StartupError::config("Probe headers exceed the UDP payload limit");
-    let ipv6 = conf.remote_ip().to_canonical().is_ipv6();
-    let options = if ipv6 {
-        conf.attach_ext_hdrs()
-            .iter()
-            .try_fold(0usize, |n, h| n.checked_add(h.bytes.len()))
-            .ok_or_else(overflow)?
-    } else {
-        0
-    };
+    let (ipv6, options) = ip_headers(conf)?;
     let layout = crate::sizing::UdpLayout::new(ipv6, options).ok_or_else(overflow)?;
     let base = if use_auth {
         AUTH_BASE_SIZE
@@ -513,6 +510,38 @@ pub(super) fn probe_size(
     // The HMAC reserve follows the origination decision, not key possession:
     // with --tlv-hmac off no HMAC TLV is sent, and reserving for one would
     // trim Type 13/14 requests that actually fit on the wire.
+    let (dynamic, report_bytes) = dynamic_tlv_bytes(conf, access_report, dynamic_control);
+    let fixed = crate::sizing::stamp_len(base, dynamic, hmac_tlv_sent).ok_or_else(overflow)?;
+    Ok(ProbeSize {
+        layout,
+        fixed,
+        report_bytes,
+        fill_mtu: conf.ber_fill_mtu,
+    })
+}
+
+pub(super) fn ip_headers(conf: &Configuration) -> Result<(bool, usize), crate::StartupError> {
+    let ipv6 = conf.remote_ip().to_canonical().is_ipv6();
+    let options = if ipv6 {
+        conf.attach_ext_hdrs()
+            .iter()
+            .try_fold(0usize, |n, h| n.checked_add(h.bytes.len()))
+            .ok_or_else(|| {
+                crate::StartupError::config("Probe headers exceed the UDP payload limit")
+            })?
+    } else {
+        0
+    };
+    Ok((ipv6, options))
+}
+
+/// Total bytes added during probe construction and the subset reclaimed
+/// when the Access Report is absent.
+pub(super) fn dynamic_tlv_bytes(
+    conf: &Configuration,
+    access_report: bool,
+    dynamic_control: bool,
+) -> (usize, usize) {
     let tlv = |sent: bool, value: usize| if sent { TLV_HEADER_SIZE + value } else { 0 };
     // Both the placeholder and the extension control child occupy four bytes.
     let control = tlv(
@@ -527,13 +556,7 @@ pub(super) fn probe_size(
         + report_bytes
         + control
         + malformed;
-    let fixed = crate::sizing::stamp_len(base, dynamic, hmac_tlv_sent).ok_or_else(overflow)?;
-    Ok(ProbeSize {
-        layout,
-        fixed,
-        report_bytes,
-        fill_mtu: conf.ber_fill_mtu,
-    })
+    (dynamic, report_bytes)
 }
 
 impl ProbeSize {

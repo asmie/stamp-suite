@@ -215,6 +215,86 @@ fn ber_fill_mtu_selects_one_sender_padding_policy() {
 }
 
 #[test]
+fn imix_merges_toml_and_cli_as_one_distribution() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mix.toml");
+    let load = |extra: &[&str]| {
+        let mut args = vec![
+            "test",
+            "--config",
+            file.to_str().unwrap(),
+            "--check-imix",
+            "1500",
+        ];
+        args.extend_from_slice(extra);
+        load_from_args(&args)
+    };
+    std::fs::write(&file, "imix = '128:7, 512:3'\nimix_seed = 0").unwrap();
+    let conf = load(&[]).unwrap();
+    assert_eq!(conf.imix.unwrap().to_string(), "128:7,512:3");
+    assert_eq!(conf.imix_seed, Some(0));
+    assert_eq!(
+        load(&["--imix-seed", "18446744073709551615"])
+            .unwrap()
+            .imix_seed,
+        Some(u64::MAX)
+    );
+    let genome = load(&["--imix", "IMIX-bz", "--imix-vlan-tags", "2"]).unwrap();
+    assert_eq!(genome.imix_seed, None);
+    assert_eq!(genome.imix_vlan_tags, Some(2));
+    std::fs::write(&file, "imix = '128:1'\nimix_seed = 18446744073709551615").unwrap();
+    assert_eq!(load(&[]).unwrap().imix_seed, Some(u64::MAX));
+    std::fs::write(&file, "imix = 'IMIX-bz'\nimix_vlan_tags = 2").unwrap();
+    assert_eq!(load(&[]).unwrap().imix_vlan_tags, Some(2));
+    assert_eq!(
+        load(&["--imix-vlan-tags", "0"]).unwrap().imix_vlan_tags,
+        Some(0)
+    );
+    assert_eq!(load(&["--imix", "128,128"]).unwrap().imix_vlan_tags, None);
+    for opts in [
+        &["--extra-padding", "0"][..],
+        &["--ber"],
+        &["--is-reflector"],
+        &["--malformed", "bad-length"],
+    ] {
+        assert!(load(opts).is_err(), "{opts:?}");
+    }
+    for invalid in [
+        "imix = '128:0'",
+        "imix = '128:1'",
+        "imix = '128:1'\nimix_seed = -1",
+        "imix = '128:1'\nimix_seed = 18446744073709551616",
+        "imix = '128'\nimix_seed = 0",
+        "imix = '128'\nimix_vlan_tags = 1",
+        "imix = 'IMIX-b'\nimix_vlan_tags = 256",
+        "imix = [128, 512]",
+        "imix = '128'\ncheck_imix = 1500",
+    ] {
+        std::fs::write(&file, invalid).unwrap();
+        assert!(load(&[]).is_err(), "{invalid}");
+    }
+    let schema: serde_json::Value = serde_json::from_str(CONFIG_JSON_SCHEMA).unwrap();
+    let fields = &schema["properties"];
+    assert_eq!(fields["imix"]["type"], "string");
+    assert_eq!(fields["imix_seed"]["minimum"], 0);
+    assert_eq!(fields["imix_seed"]["maximum"], u64::MAX);
+    assert_eq!(fields["imix_vlan_tags"]["maximum"], 255);
+}
+
+#[test]
+fn imix_rejects_missing_distribution_or_mtu() {
+    for args in [
+        &["test", "--imix-seed", "0"][..],
+        &["test", "--imix-vlan-tags", "0"],
+        &["test", "--check-imix", "1500"],
+        &["test", "--check-imix", "0", "--imix", "44"],
+        &["test", "--imix", "128,512"],
+    ] {
+        assert!(load_from_args(args).is_err(), "{args:?}");
+    }
+}
+
+#[test]
 fn ber_configuration_rejects_invalid_patterns_and_intervals() {
     use clap::Parser;
     for extra in [
@@ -3321,6 +3401,7 @@ fn every_cli_option_has_a_config_file_key() {
         "print_config_schema",
         "check_lag_members",
         "check_capacity",
+        "check_imix",
         "verbose",
         "help",
         "version",

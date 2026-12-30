@@ -86,6 +86,9 @@ unknown or misspelled keys. Common value types:
 | `local_addr`, `dest_node_addr`, `return_address` | string (IPv4 or IPv6) | `"192.0.2.10"`, `"2001:db8::1"` |
 | `send_delay` | integer (ms) or string with unit | `1000`, `"250us"`, `"1.5ms"` |
 | `destination_pps` | integer, 0 to 4294967295 | `100` |
+| [`imix`](#checking-imix-probe-sizes) | string | `"128,512,128"`, `"128:7,512:3"` or `"IMIX-bcgz"` |
+| `imix_seed` | nonnegative TOML integer | `42` for weighted sizes |
+| `imix_vlan_tags` | integer from 0 to 255 | `1` for one tag per Ethernet frame |
 | `metrics_addr` | string (`addr:port`) | `"127.0.0.1:9090"` |
 | `auth_mode` | enum | `"A"` or `"O"` |
 | `clock_source` | enum | `"NTP"` or `"PTP"` (encoding only) |
@@ -100,7 +103,7 @@ unknown or misspelled keys. Common value types:
 
 The file does not accept `hmac_key`, which keeps plaintext keys out of
 configuration files, or `config`, which would be recursive. `verbose`,
-`print_config_schema`, `check_capacity` and `check_lag_members` are
+`print_config_schema`, `check_capacity`, `check_imix` and `check_lag_members` are
 command-line only as well.
 `stamp-suite --print-config-schema` prints a JSON Schema of the file format for
 editors and validators.
@@ -172,6 +175,49 @@ other reply-copy lines are explained in
 
 Ctrl-C or SIGTERM stops sending at once. The sender then prints the statistics
 collected so far and exits 0; probes still awaiting a reply count as lost.
+
+### Checking IMIX probe sizes
+
+Use `--check-imix <IP_MTU>` to check a sender configuration offline. Supply
+the IP MTU in bytes, excluding link framing. The check uses that MTU for
+every target. It reads no key files or bond inventories, opens no sockets
+and sends no probes. Live IMIX generation is pending, so the CLI rejects
+an IMIX configuration without `--check-imix`.
+
+```bash
+stamp-suite --check-imix 1500 --imix 128,512,128
+stamp-suite --check-imix 1500 --imix 128:7,512:3 --imix-seed 42
+stamp-suite --check-imix 1500 --imix IMIX-bcgz --imix-vlan-tags 1 -r 192.0.2.1,2001:db8::1
+```
+
+Numeric sizes count the entire UDP payload, including STAMP and TLVs.
+Lists retain order and duplicates. Weighted sizes require positive integer
+weights and an explicit unsigned 64-bit seed. Zero is a valid seed.
+An [Ethernet genome](architecture.md#imix-input-and-sizing) counts the header,
+VLAN tags and FCS. Code `z` uses the supplied IP MTU. The tag count only
+affects size calculations.
+
+To check a saved distribution, run `stamp-suite --check-imix 1500 --config mix.toml`
+with a file such as
+
+```toml
+remote_addr = ["192.0.2.1", "2001:db8::1"]
+imix = "128:7,512:3"
+imix_seed = 42
+```
+
+Override the file's seed or tag count individually, or supply `--imix` to
+replace the entire distribution including its seed and tag count. IMIX
+controls Extra Padding and conflicts with `--extra-padding`, `--ber` and
+`--malformed`. Type 12 adds its control TLV to the probe. Its requested
+reply length does not set the probe size.
+
+The JSON `layouts` array groups targets with the same packet layout.
+An Access Report adds a second layout for probes carrying the report.
+Each step lists the requested size, UDP payload bytes, weight and padding
+value bytes. A `null` padding size omits the TLV. Zero includes its four-byte
+header. If any entry fails, the command exits nonzero and reports the
+target and reason on stderr without printing a partial plan.
 
 ### Pending-probe retention
 

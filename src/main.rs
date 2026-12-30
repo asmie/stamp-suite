@@ -64,6 +64,18 @@ async fn main() {
         return;
     }
 
+    if conf.check_imix.is_some() {
+        let report = sender::check_imix(&conf).unwrap_or_else(|error| {
+            eprintln!("{error}");
+            std::process::exit(1);
+        });
+        println!(
+            "{}",
+            serde_json::to_string(&report).expect("serializable IMIX report")
+        );
+        return;
+    }
+
     if let Some(path) = conf.check_capacity.as_ref() {
         use stamp_suite::capacity::{check, Status};
 

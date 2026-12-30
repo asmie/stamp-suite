@@ -4,9 +4,11 @@
 use std::sync::Arc;
 
 mod destination;
+mod imix_check;
 mod multiplex;
 #[path = "run/setup.rs"]
 mod setup;
+pub use imix_check::check_imix;
 #[cfg(target_os = "linux")]
 pub(super) use multiplex::run_lag;
 pub use multiplex::run_micro_sessions;
