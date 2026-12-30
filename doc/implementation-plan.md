@@ -412,6 +412,13 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     verify that the other member remains unaffected. Distinguish dropped
     probes from measured bit errors. Disclose the limits of endpoint-visible
     residual BER for frames lost to hardware checks.
+
+    **29a implemented.** The [independent Type 12 sender](testing-interop.md#paced-type-12-ber-replies)
+    checks resized and paced BER replies, pattern changes, error runs across
+    pattern boundaries and a split-pattern exclusion in one stateful session.
+    Linux loopback receive timestamps check for early copies. Physical
+    transmit timing still requires separate measurements.
+
 30. **Define IMIX inputs.** Add ordered repeating sequences and weighted,
     seeded distributions to CLI and TOML. Define sizes in UDP payload bytes
     by default. Support explicit frame-size accounting for

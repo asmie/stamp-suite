@@ -429,6 +429,44 @@ works. Black-box captures against Teaparty showed BER layouts incompatible
 with the successor profile, and no successor-profile exchange with another
 maintained application has been shown yet.
 
+### Paced Type 12 BER replies
+
+The `successor-ber-type12-v1` profile runs an independent sender against a
+stateful CLI reflector on Linux loopback. CI runs all six combinations of
+IPv4 or IPv6 with open, keyed-open or authenticated packets. Each
+`independent-wire-*` artifact includes `ber-type12.json`. To reproduce locally,
+run
+
+```sh
+cargo build --locked
+python3 scripts/interop_ber.py --type12 --binary target/debug/stamp-suite --report /tmp/ber-type12.json
+```
+
+Four probes share one socket and SSID. The sender flips bits across a
+pattern boundary and adds a separate error on each of the first three probes.
+The last probe restores the default pattern and carries clean padding.
+Sizes below count only the Extra Padding value.
+
+| Pattern | Sent bytes | Requested bytes | Returned bytes per copy | Copies requested → received | Interval | Errors / longest run in bits |
+|---|---:|---:|---:|---:|---:|---:|
+| Default | 60 | 20 | 20 | 2 → 2 | 20 ms | 5 / 4 |
+| `aa55cc330f` | 75 | 155 | 155 | 3 → 3 | 30 ms | 8 / 7 |
+| `0123456789` | 65 | 11 | 10 | 3 → 1 | 20 ms | 3 / 2 |
+| Default | 80 | 40 | 40 | 2 → 2 | 10 ms | 0 / 0 |
+
+The third budget would split a pattern. Its single reply must carry C on
+Type 12 and BER. The reflector excludes that request and the separate
+readiness probe from the rates. The other three requests contribute 1,720
+padding bits and 13 errors in total. The peer checks the forward counters,
+repaired bytes, sequence numbers and applicable HMACs on all eight replies.
+
+The report records Linux `SO_TIMESTAMPNS_NEW` receive times and gaps in
+nanoseconds. Each copy must arrive in increasing time order and no earlier
+than its [scheduled offset](conformance/draft-asymmetrical-pkts.md#burst-timing)
+from the first copy, allowing 1 ms for loopback delivery variation. A late
+copy can shorten the next gap. The test allows lateness up to the socket
+timeout. Exact physical spacing requires [TX measurements](testing-hardware-timestamps.md#measuring-type-12-pacing).
+
 ### Automatic BER padding on a virtual link
 
 The `successor-ber-mtu-v1` profile runs the CLI sender with

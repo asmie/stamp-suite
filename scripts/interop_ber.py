@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import NamedTuple, Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 VECTORS = ROOT / 'tests/fixtures/residual-ber/requests.json'
@@ -24,6 +25,9 @@ KEY = bytes.fromhex('ab' * 16)  # public fixture key
 DEFAULT = bytes.fromhex('ff00ff00')
 BER, PATTERN = 15, 13  # draft-ietf-bpm-stamp-ber-02 §§4, 4.1
 MODES = ('open', 'keyed', 'auth')
+# Linux time64 socket ABI, including Python builds without SO_TIMESTAMPNS.
+SO_TIMESTAMPNS_NEW = 64
+TIMESPEC = struct.Struct('=qq')
 
 
 class WireError(ValueError):
@@ -175,8 +179,12 @@ def verify_integrity(packet, mode):
     return parsed
 
 
-def verify_reflector_reply(reply, sent, mode, expected, reflector_sequence=None, failure_echo=False):
-    require(len(reply) == len(sent), 'asymmetric reply size')
+def verify_reflector_reply(reply, sent, mode, expected, reflector_sequence=None, failure_echo=False,
+                           *, expected_size=None):
+    if expected_size is None:
+        require(len(reply) == len(sent), 'asymmetric reply size')
+    else:
+        require(len(reply) == expected_size, 'wrong Type 12 reply size')
     if failure_echo:
         # RFC 8972 §4.8 requires copying the failed HMAC, not generating a
         # fresh valid TLV HMAC over an I-marked failure echo.
@@ -213,10 +221,17 @@ def send(sock, packet, target, result):
     result['wire'].append(dict(direction='tx', hex=packet.hex(), peer=list(target)))
 
 
-def receive(sock, result):
+def receive(sock, result, *, timestamp=False):
     data, ancillary, flags, peer = sock.recvmsg(65535, 128)
     require(flags == 0, 'truncated datagram or ancillary data')
     result['wire'].append(dict(direction='rx', hex=data.hex(), peer=list(peer)))
+    if timestamp:
+        stamps = [v for level, kind, v in ancillary
+                  if level == socket.SOL_SOCKET and kind == SO_TIMESTAMPNS_NEW]
+        require(len(stamps) == 1 and len(stamps[0]) == TIMESPEC.size, 'missing or invalid RX timestamp')
+        sec, ns = TIMESPEC.unpack(stamps[0])
+        require(0 <= ns < 1_000_000_000, 'invalid RX nanoseconds')
+        result['wire'][-1]['rx_ns'] = sec * 1_000_000_000 + ns
     return data, peer
 
 
@@ -260,30 +275,40 @@ def verify_reflector_summary(ber, mode, dedicated):
     # 17 Type 15 requests. Dedicated runs also include the warmup and the
     # retired format. Only TLV HMAC failures make it past base admission.
     received = 17 + int(mode != 'open') + 2 * int(dedicated)
+    verify_forward_samples(ber, dedicated, received, [(64, 0, 0), (64, 4, 4), (60, 4, 4), (60, 4, 4)])
+
+
+def verify_forward_samples(ber, dedicated, received, samples):
+    # One (padding bytes, errors, longest run) per valid request, independent of reply count.
+    sizes, errors, bursts = zip(*samples)
+    total_bits = sum(sizes) * 8
+    damaged = sum(e > 0 for e in errors)
     require(ber['measurement_point'] == 'session_reflector', 'wrong reflector measurement point')
     require(ber['expect_ber'] == dedicated, 'wrong BER monitoring mode')
     require(ber['requests_received'] == received, 'wrong BER request count')
     require(sum(w['requests_received'] for w in ber['intervals']) == received,
             'wrong interval request count')
-    # Two 64-byte default patterns and two 60-byte explicit patterns.
-    expected = dict(valid_samples=4, excluded_samples=received - 4, padding_bits=1984,
-                    bit_errors=12, packets_with_errors=3, burst_samples=4)
+    expected = dict(valid_samples=len(samples), excluded_samples=received - len(samples),
+                    padding_bits=total_bits, bit_errors=sum(errors), packets_with_errors=damaged,
+                    burst_samples=len(bursts))
     for metric, value in expected.items():
         require(ber['forward'][metric] == value, f'wrong reflector {metric}')
         require(sum(w['forward'][metric] for w in ber['intervals']) == value,
                 f'wrong reflector interval {metric}')
-    for metric, value in dict(bit_error_ratio=12 / 1984, packet_error_ratio=.75,
-                             max_burst_bits=4, average_max_burst_bits=3).items():
+    for metric, value in dict(bit_error_ratio=sum(errors) / total_bits, packet_error_ratio=damaged / len(samples),
+                             max_burst_bits=max(bursts), average_max_burst_bits=sum(bursts) / len(bursts)).items():
         require(ber['forward'][metric] == value, f'wrong reflector {metric}')
 
 
-def reflector_case(binary, ip, mode, stateful, vectors, result):
+@contextlib.contextmanager
+def running_reflector(binary, ip, mode, stateful, result, extra=()):
     with tempfile.TemporaryDirectory(prefix='stamp-ber-wire-') as temporary:
         directory = Path(temporary)
         command = [str(binary), '--is-reflector', '--local-addr', ip, '--local-port', '0',
                    '--hwtstamp', 'off', '--log-format', 'json', '--output-format', 'json',
                    '--auth-mode', 'A' if mode == 'auth' else 'O']
         command += key_args(directory, mode)
+        command.extend(extra)
         if stateful:
             command += ['--stateful-reflector', '--ber']
         if mode != 'open':
@@ -306,38 +331,128 @@ def reflector_case(binary, ip, mode, stateful, vectors, result):
                 warmup.sendto(packet, target)
                 warmup.recvfrom(65535)
                 with socket_for(ip) as sock:
-                    for ordinal, vector in enumerate(vectors):
-                        sequence = ordinal + 10
-                        packet = encode_packet(mode, unpack_items(vector['request']), sequence)
-                        send(sock, packet, target, result)
-                        reply, peer = receive(sock, result)
-                        require(peer[:2] == target[:2], 'wrong reply source endpoint')
-                        verify_reflector_reply(reply, packet, mode, unpack_items(vector['expected']), ordinal if stateful else None)
-                    if mode != 'open':
-                        # Invalid TLV HMAC: nested flags and padding stay opaque.
-                        value = metadata(pattern=DEFAULT, flags=0xf0)
-                        items = [(128, BER, value), (128, 1, b'\x07' * 4)]
-                        packet = bytearray(encode_packet(mode, items, 100))
-                        mac = next(f for f in fields(packet, 112 if mode == 'auth' else 44) if f[1] == 8)
-                        packet[mac[3] + 4] ^= 1
-                        send(sock, bytes(packet), target, result)
-                        reply, _ = receive(sock, result)
-                        verify_reflector_reply(reply, packet, mode, [(32, BER, value), (32, 1, b'\x07' * 4)],
-                                               len(vectors) if stateful else None, failure_echo=True)
-                    if mode == 'auth':
-                        packet = bytearray(encode_packet(mode, [(128, BER, metadata()), (128, 1, DEFAULT)], 101))
-                        packet[96] ^= 1
-                        send(sock, packet, target, result)
-                        sock.settimeout(.15)
-                        try:
-                            receive(sock, result)
-                        except TimeoutError:
-                            result['wire'].append(dict(direction='timeout', expected='invalid base HMAC'))
-                        else:
-                            raise WireError('invalid base HMAC was accepted')
+                    yield sock, target
         require(result['returncode'] == 0, 'reflector failed at shutdown')
         result['summary'] = json.loads(result['stdout'])
-        verify_reflector_summary(result['summary']['ber'], mode, stateful)
+
+
+def reflector_case(binary, ip, mode, stateful, vectors, result):
+    with running_reflector(binary, ip, mode, stateful, result) as (sock, target):
+        for ordinal, vector in enumerate(vectors):
+            sequence = ordinal + 10
+            packet = encode_packet(mode, unpack_items(vector['request']), sequence)
+            send(sock, packet, target, result)
+            reply, peer = receive(sock, result)
+            require(peer[:2] == target[:2], 'wrong reply source endpoint')
+            verify_reflector_reply(reply, packet, mode, unpack_items(vector['expected']), ordinal if stateful else None)
+        if mode != 'open':
+            # Invalid TLV HMAC: nested flags and padding stay opaque.
+            value = metadata(pattern=DEFAULT, flags=0xf0)
+            items = [(128, BER, value), (128, 1, b'\x07' * 4)]
+            packet = bytearray(encode_packet(mode, items, 100))
+            mac = next(f for f in fields(packet, 112 if mode == 'auth' else 44) if f[1] == 8)
+            packet[mac[3] + 4] ^= 1
+            send(sock, bytes(packet), target, result)
+            reply, _ = receive(sock, result)
+            verify_reflector_reply(reply, packet, mode, [(32, BER, value), (32, 1, b'\x07' * 4)],
+                                   len(vectors) if stateful else None, failure_echo=True)
+        if mode == 'auth':
+            packet = bytearray(encode_packet(mode, [(128, BER, metadata()), (128, 1, DEFAULT)], 101))
+            packet[96] ^= 1
+            send(sock, packet, target, result)
+            sock.settimeout(.15)
+            try:
+                receive(sock, result)
+            except TimeoutError:
+                result['wire'].append(dict(direction='timeout', expected='invalid base HMAC'))
+            else:
+                raise WireError('invalid base HMAC was accepted')
+    verify_reflector_summary(result['summary']['ber'], mode, stateful)
+
+
+class Type12Probe(NamedTuple):
+    packet: bytes
+    expected: list
+    reply_bytes: int
+    copies: int
+    interval_ns: int
+    sample: Optional[tuple]
+
+
+def type12_probes(mode):
+    # Keep one endpoint and SSID while changing padding, burst and pattern.
+    # The five-byte pattern adds a nine-byte sub-TLV. 9 + 155 is word aligned.
+    fixed = {'open': 76, 'keyed': 96, 'auth': 164}[mode]  # through the padding header
+    for sequence, explicit, sent, budget, count, interval, masks in (
+            (10, None, 60, 20, 2, 20_000_000, (3, 0xc0)),
+            (11, bytes.fromhex('aa55cc330f'), 75, 155, 3, 30_000_000, (7, 0xf0)),
+            (12, bytes.fromhex('0123456789'), 65, 11, 3, 20_000_000, (1, 0x80)),
+            (13, None, 80, 40, 2, 10_000_000, None)):
+        pattern = explicit or DEFAULT
+        size = fixed + (4 + len(explicit) if explicit else 0) + budget
+        control = struct.pack('!HHI4x', size, count, interval)
+        padding = bytearray(pattern * (sent // len(pattern)))
+        if masks:
+            # One error run crosses a pattern boundary, another bit is isolated.
+            padding[len(pattern) - 1] ^= masks[0]
+            padding[len(pattern)] ^= masks[1]
+            padding[-1] ^= 1
+        errors, longest = bits(padding, pattern)
+        request = [(128, 12, control), (128, BER, metadata(pattern=explicit, flags=128)),
+                   (128, 1, bytes(padding))]
+        # A partial pattern forces a single shorter reply with C on both TLVs.
+        repeats, remainder = divmod(budget, len(pattern))
+        flags = 0x10 if remainder else 0
+        expected = [(flags, 12, control), (flags, BER, metadata(errors, longest, explicit)),
+                    (0, 1, pattern * repeats)]
+        sample = None if remainder else (sent, errors, longest)
+        yield Type12Probe(encode_packet(mode, request, sequence), expected, size - remainder,
+                          1 if remainder else count, interval, sample)
+
+
+def verify_pacing(stamps, interval):
+    # Absolute deadlines allow a short gap after a late copy. Give loopback
+    # delivery 1 ms of slack and leave scheduler lateness visible in the report.
+    for index, stamp in enumerate(stamps[1:], 1):
+        require(stamp > stamps[index - 1], 'non-increasing RX timestamps')
+        require(stamp - stamps[0] >= index * interval - 1_000_000,
+                f'Type 12 copy {index + 1} arrived before its deadline')
+
+
+def type12_case(binary, ip, mode, result):
+    samples = []
+    sequence = 0
+    result['bursts'] = []
+    with running_reflector(binary, ip, mode, True, result,
+                           ['--reflected-control-max-count', '3']) as (sock, target):
+        sock.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPNS_NEW, 1)
+        for probe in type12_probes(mode):
+            samples.append(probe.sample)
+            send(sock, probe.packet, target, result)
+            stamps = []
+            for _ in range(probe.copies):
+                reply, peer = receive(sock, result, timestamp=True)
+                require(peer[:2] == target, 'wrong reply source endpoint')
+                verify_reflector_reply(reply, probe.packet, mode, probe.expected, sequence,
+                                       expected_size=probe.reply_bytes)
+                sequence += 1
+                stamps.append(result['wire'][-1]['rx_ns'])
+            result['bursts'].append(dict(request_bytes=len(probe.packet), reply_bytes=probe.reply_bytes,
+                                         copies=probe.copies, interval_ns=probe.interval_ns,
+                                         gaps_ns=[b - a for a, b in zip(stamps, stamps[1:])]))
+            verify_pacing(stamps, probe.interval_ns)
+        # A surplus copy between probes fails the next echo check.
+        sock.settimeout(.1)
+        try:
+            receive(sock, result)
+        except TimeoutError:
+            pass
+        else:
+            raise WireError('unexpected extra Type 12 copy')
+    # The separate readiness probe had no BER TLV. The C reply carries
+    # counters but the reflector excludes that request from its BER rates.
+    verify_forward_samples(result['summary']['ber'], True, len(samples) + 1,
+                           [sample for sample in samples if sample is not None])
 
 
 def verify_sender_request(packet, mode, pattern, padding_size, expect_ber=True, explicit=False):
@@ -649,7 +764,9 @@ def configurations():
 
 
 def exercise(binary, vectors, case, result, prefix):
-    if case['role'] == 'reflector':
+    if case.get('type12'):
+        type12_case(binary, case['ip'], case['mode'], result)
+    elif case['role'] == 'reflector':
         reflector_case(binary, case['ip'], case['mode'], case['stateful'], vectors, result)
     else:
         sender_case(binary, case, result, prefix)
@@ -659,12 +776,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path)
     parser.add_argument('--report', type=Path)
-    parser.add_argument('--write-vectors', action='store_true')
-    parser.add_argument('--mtu-netns', action='store_true',
-                        help='test automatic BER sizing in a fresh Linux network namespace')
+    profile_args = parser.add_mutually_exclusive_group()
+    profile_args.add_argument('--write-vectors', action='store_true')
+    profile_args.add_argument('--type12', action='store_true',
+                              help='test paced asymmetric BER replies on Linux loopback')
+    profile_args.add_argument('--mtu-netns', action='store_true',
+                              help='test automatic BER sizing in a fresh Linux network namespace')
     args = parser.parse_args()
     if args.write_vectors:
-        require(args.binary is None and args.report is None and not args.mtu_netns, 'vector generation is separate')
+        require(args.binary is None and args.report is None, 'vector generation is separate')
         VECTORS.write_text(json.dumps(make_vectors(), indent=2) + '\n')
         return 0
     if args.binary is None or args.report is None:
@@ -674,9 +794,16 @@ def main():
     fixture_bytes = VECTORS.read_bytes()
     fixture = json.loads(fixture_bytes)
     require(fixture == make_vectors(), 'frozen BER vectors differ; review before regenerating')
-    cases = list(mtu_configurations() if args.mtu_netns else configurations())
-    profile = 'successor-ber-mtu-v1' if args.mtu_netns else fixture['profile']
-    required = 24 if args.mtu_netns else 60
+    if args.type12:
+        cases = [dict(role='reflector', ip=ip, mode=mode, stateful=True, type12=True)
+                 for ip, mode in itertools.product(('127.0.0.1', '::1'), MODES)]
+        profile, required = 'successor-ber-type12-v1', 6
+    elif args.mtu_netns:
+        cases = list(mtu_configurations())
+        profile, required = 'successor-ber-mtu-v1', 24
+    else:
+        cases = list(configurations())
+        profile, required = fixture['profile'], 60
     require(len(cases) == len({json.dumps(c, sort_keys=True) for c in cases}) == required,
             'incomplete or duplicated BER case matrix')
     report = dict(schema_version=1, profile=profile, started_utc=datetime.now(timezone.utc).isoformat(),

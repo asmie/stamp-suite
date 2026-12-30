@@ -33,6 +33,59 @@ class BerOracleChecks(unittest.TestCase):
         self.assertEqual(len(cases), 60)
         self.assertEqual(len({json.dumps(c, sort_keys=True) for c in cases}), 60)
 
+    def test_type12_pattern_changes_and_split_pattern_exclusion(self):
+        for mode, base, sizes in [('open', 44, [96, 240, 95, 116]),
+                                  ('keyed', 44, [116, 260, 115, 136]),
+                                  ('auth', 112, [184, 328, 183, 204])]:
+            probes = list(wire.type12_probes(mode))
+            self.assertEqual([p.reply_bytes for p in probes], sizes)
+            self.assertEqual([p.copies for p in probes], [2, 3, 1, 2])
+            self.assertEqual([p.sample for p in probes], [(60, 5, 4), (75, 8, 7), None, (80, 0, 0)])
+            for index, probe in enumerate(probes):
+                wire.verify_integrity(probe.packet, mode)
+                control, ber, pad = probe.expected
+                self.assertEqual(struct.unpack_from('!HH', probe.packet, base + 4),
+                                 (sizes[index] + int(index == 2), [2, 3, 3, 2][index]))
+                self.assertEqual((control[0], ber[0]), (16, 16) if index == 2 else (0, 0))
+                self.assertEqual(struct.unpack_from('!II', ber[2]), [(5, 4), (8, 7), (3, 2), (0, 0)][index])
+                self.assertEqual(len(pad[2]), [20, 155, 10, 40][index])
+
+    def test_type12_rejects_resigned_changes_and_incorrect_length(self):
+        probe = list(wire.type12_probes('auth'))[1]
+        reply = wire.encode_packet('auth', probe.expected, request=probe.packet)
+        args = dict(sent=probe.packet, mode='auth', expected=probe.expected, reflector_sequence=11,
+                    expected_size=328)
+        wire.verify_reflector_reply(reply, **args)
+        with self.assertRaisesRegex(wire.WireError, 'Type 12 reply size'):
+            wire.verify_reflector_reply(reply, **dict(args, expected_size=329))
+        control, ber, _, pad = wire.fields(reply, 112)
+        for offset in (3, control[3] + 7, ber[3] + 11, ber[3] + 16, pad[3] + 4):
+            changed = bytearray(reply)
+            changed[offset] ^= 1
+            self.resign(changed)
+            with self.subTest(offset=offset), self.assertRaisesRegex(wire.WireError, 'sequence|fields'):
+                wire.verify_reflector_reply(changed, **args)
+
+    def test_type12_pacing_uses_absolute_deadlines(self):
+        ms = 1_000_000
+        # A late second copy can shorten the next gap.
+        wire.verify_pacing([ms, 36 * ms, 61 * ms], 30 * ms)
+        for offsets in ([1, 2, 61], [1, 31, 32], [1, 65, 65]):
+            with self.subTest(offsets=offsets), self.assertRaises(wire.WireError):
+                wire.verify_pacing([n * ms for n in offsets], 30 * ms)
+
+    def test_type12_requires_one_complete_kernel_rx_timestamp(self):
+        sock = mock.Mock()
+        stamp = (socket.SOL_SOCKET, wire.SO_TIMESTAMPNS_NEW, wire.TIMESPEC.pack(2, 123))
+        result = dict(wire=[])
+        for ancillary in ([], [stamp, stamp], [(*stamp[:2], b'')], [(*stamp[:2], wire.TIMESPEC.pack(1, -1))]):
+            sock.recvmsg.return_value = (b'x', ancillary, 0, ('::1', 1234))
+            with self.assertRaises(wire.WireError):
+                wire.receive(sock, result, timestamp=True)
+        sock.recvmsg.return_value = (b'x', [stamp], 0, ('::1', 1234))
+        wire.receive(sock, result, timestamp=True)
+        self.assertEqual(result['wire'][-1]['rx_ns'], 2_000_000_123)
+
     def test_mtu_profiles_account_for_headers_signatures_and_complete_patterns(self):
         cases = list(wire.mtu_configurations())
         self.assertEqual(len(cases), 24)

@@ -65,6 +65,9 @@ jobs:
       - name: Require independent successor BER exchanges in both roles
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: python3 scripts/interop_ber.py --binary target/debug/stamp-suite --report ber-interop.json
+      - name: Check paced Type 12 BER replies with an independent sender
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python3 scripts/interop_ber.py --type12 --binary target/debug/stamp-suite --report ber-type12.json
       - uses: actions/upload-artifact@v7.0.1
         if: always()
         with:
@@ -72,6 +75,7 @@ jobs:
           path: |
             interop.json
             ber-interop.json
+            ber-type12.json
           if-no-files-found: error
 
   release-integration:
