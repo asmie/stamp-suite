@@ -282,13 +282,13 @@ fn imix_merges_toml_and_cli_as_one_distribution() {
 }
 
 #[test]
-fn imix_rejects_missing_distribution_or_mtu() {
+fn imix_rejects_missing_distribution_or_zero_check_mtu() {
+    assert!(load_from_args(&["test", "--imix", "128,512"]).is_ok());
     for args in [
         &["test", "--imix-seed", "0"][..],
         &["test", "--imix-vlan-tags", "0"],
         &["test", "--check-imix", "1500"],
         &["test", "--check-imix", "0", "--imix", "44"],
-        &["test", "--imix", "128,512"],
     ] {
         assert!(load_from_args(args).is_err(), "{args:?}");
     }

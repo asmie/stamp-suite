@@ -155,7 +155,7 @@ async fn ber_fill_mtu_refits_for_access_reports_and_reuses_stable_padding() {
         let expected = (cap - overhead) / 5 * 5;
         let (buffer, len) = padding(&run);
         assert_eq!(len, expected);
-        let packet = run.build_probe(0, report);
+        let packet = run.build_probe(0, report, None);
         assert_eq!(packet.len(), overhead + expected);
         assert_eq!(&packet[48..48 + len], [1, 2, 3, 4, 5].repeat(len / 5));
         if let Some((false, old_buffer)) = previous {
@@ -164,5 +164,77 @@ async fn ber_fill_mtu_refits_for_access_reports_and_reuses_stable_padding() {
             }
         }
         previous = Some((report, buffer));
+    }
+}
+
+#[tokio::test]
+async fn imix_signs_exact_sizes_and_keeps_failed_sends_on_the_same_step() {
+    for ip in ["127.0.0.1", "::1"] {
+        let peer = UdpSocket::bind((ip, 0)).await.unwrap();
+        let conf = Configuration::parse_from([
+            "test",
+            "--local-addr",
+            ip,
+            "--local-port",
+            "0",
+            "--remote-addr",
+            ip,
+            "--remote-port",
+            &peer.local_addr().unwrap().port().to_string(),
+            "--hwtstamp",
+            "off",
+            "-A",
+            "A",
+            "--hmac-key",
+            "abababababababababababababababab",
+            "--imix",
+            "112,136,333",
+        ]);
+        let mut run = SenderRun::open(
+            Arc::new(conf),
+            SenderObservers::default(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let mut bytes = [0; 512];
+        for (i, expected) in [112, 136, 333, 112].into_iter().enumerate() {
+            if i == 2 {
+                let seq = run.sess.generate_sequence_number();
+                run.finish_probe_send(
+                    seq,
+                    expected,
+                    false,
+                    Err(std::io::ErrorKind::WouldBlock.into()),
+                )
+                .unwrap();
+                assert_eq!(run.packets_sent, 2);
+                drop_cached_route(&run);
+            }
+            run.send_probe(false).await.unwrap();
+            let (n, _) = tokio::time::timeout(Duration::from_secs(2), peer.recv_from(&mut bytes))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(n, expected);
+            let key = run.send_mode.key().unwrap();
+            assert!(verify_packet_hmac(
+                key,
+                &bytes[..AUTH_BASE_SIZE],
+                AUTH_HMAC_OFFSET,
+                bytes[AUTH_HMAC_OFFSET..AUTH_BASE_SIZE].try_into().unwrap()
+            ));
+            if n > AUTH_BASE_SIZE {
+                let extensions = &bytes[AUTH_BASE_SIZE..n];
+                let tlvs = TlvList::parse(extensions).unwrap();
+                assert_eq!(
+                    tlvs.iter().map(|t| t.tlv_type).collect::<Vec<_>>(),
+                    [TlvType::ExtraPadding, TlvType::Hmac]
+                );
+                assert_eq!(tlvs.non_hmac_tlvs()[0].value.len(), n - 136);
+                tlvs.verify_hmac(key, &bytes[..4], extensions).unwrap();
+            }
+        }
+        assert_eq!(run.packets_sent, 4);
     }
 }

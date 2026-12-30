@@ -145,7 +145,7 @@ async fn windows_mtu_ber_initial_fit_uses_the_connected_budget() {
                 .find(|t| t.tlv_type == TlvType::ExtraPadding)
                 .unwrap()
                 .value;
-            let payload = sender.build_probe(0, false).len();
+            let payload = sender.build_probe(0, false, None).len();
             let fixed = payload - padding.len() + if ip == "::1" { 48 } else { 28 };
             assert_eq!(padding.len(), 4000.min((mtu - fixed) / 5 * 5));
             for repetition in padding.chunks_exact(5) {

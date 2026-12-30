@@ -8,10 +8,13 @@ pub(super) fn send_mode(
     conf: &Configuration,
     updates: Option<&mut tokio::sync::watch::Receiver<HmacKey>>,
 ) -> Result<SendMode, crate::StartupError> {
-    if conf.imix.is_some() || conf.check_imix.is_some() {
+    if conf.check_imix.is_some() {
         return Err(crate::StartupError::config(
-            "IMIX is currently available only through the offline size check",
+            "--check-imix is an offline operation",
         ));
+    }
+    if conf.imix.is_some() {
+        conf.validate().map_err(crate::StartupError::config)?;
     }
     let key = match updates {
         Some(rx) => Some(rx.borrow_and_update().clone()),
@@ -75,7 +78,8 @@ pub(super) async fn open_socket(
     let socket = UdpSocket::from_std(std_socket)
         .map_err(|e| crate::StartupError::io("Cannot register the socket", e))?;
 
-    if conf.ber
+    if conf.imix.is_some()
+        || conf.ber
         || conf.ber_fill_mtu
         || !conf.attach_ext_hdr.is_empty()
         || !conf.reflected_fixed_hdr.is_empty()
@@ -107,7 +111,7 @@ pub(super) async fn open_socket(
             } != 0
             {
                 return Err(crate::StartupError::io(
-                    "BER PMTU setup",
+                    "Sender PMTU setup",
                     std::io::Error::last_os_error(),
                 ));
             }
@@ -662,6 +666,15 @@ pub(super) fn fit_to_route(
     pattern: &crate::ber::Pattern,
 ) -> Result<InitialFit, crate::StartupError> {
     let route_mtu = egress_mtu(socket);
+    // IMIX budgets every requested TLV against each exact wire size.
+    // Never trim a header to make an otherwise invalid mix appear feasible.
+    if conf.imix.is_some() {
+        return Ok(InitialFit {
+            template: None,
+            header_trimmed: 0,
+            tracked_mtu: route_mtu,
+        });
+    }
     let mtu = startup_mtu(
         route_mtu,
         header_requests,

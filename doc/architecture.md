@@ -449,7 +449,7 @@ diagnostics go to stderr. See
 
 ### IMIX input and sizing
 
-The [offline IMIX check](usage.md#checking-imix-probe-sizes) uses
+The [sender](usage.md#sending-imix-probes) and [offline check](usage.md#checking-imix-probe-sizes) use
 `imix::Imix` to parse CLI strings through Rust's `FromStr` and TOML strings
 through Serde. Both accept three forms.
 
@@ -468,6 +468,21 @@ the same static TLVs as sender startup. The check includes every requested
 header reflection TLV, with separate budgets for probes with and without
 an Access Report. It infers signing from the configured key source and
 TLV HMAC policy.
+
+The sender shares immutable inputs across targets. Each run resolves its
+own plans using the connected route and actual signing mode. The successful
+send count selects an entry independently of the STAMP sequence number.
+Ordered lists and genomes use the remainder of that count divided by the
+list length. Weighted plans store cumulative 64-bit weights once, use the
+SplitMix64 finalizer to mix the seed, session identity and send ordinal,
+then select a bucket by multiply-high reduction with rejection and binary
+search. Selection requires no heap allocation or draw from the scheduler.
+
+An unchanged MTU uses the precomputed step. After an MTU change the
+sender resolves only the selected entry against the current limit. The
+packet writer generates the padding directly in the reserved packet buffer
+and includes it in any TLV HMAC. The sender checks the encoded length
+against the plan before transmission.
 
 Frame accounting includes a 14-byte Ethernet header, four bytes per VLAN
 tag and a four-byte FCS. It excludes the preamble, start delimiter and

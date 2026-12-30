@@ -4,11 +4,11 @@
 use std::sync::Arc;
 
 mod destination;
-mod imix_check;
+mod mix;
 mod multiplex;
 #[path = "run/setup.rs"]
 mod setup;
-pub use imix_check::check_imix;
+pub use mix::check_imix;
 #[cfg(target_os = "linux")]
 pub(super) use multiplex::run_lag;
 pub use multiplex::run_micro_sessions;
@@ -261,6 +261,7 @@ pub(super) struct SenderRun {
     /// probe fits this template to the current MTU, including after growth.
     probe_template: Option<Vec<RawTlv>>,
     probe_size: setup::ProbeSize,
+    imix: Option<Box<mix::Live>>,
     /// Reuse automatic padding only after confirming the current route MTU
     /// and whether the probe carries an Access Report.
     last_fill: Option<(u32, bool)>,
@@ -433,6 +434,21 @@ impl SenderRun {
             &ber_pattern,
         )?;
 
+        let imix = if let Some(input) = &conf.imix {
+            let mtu = initial.tracked_mtu.ok_or_else(|| {
+                crate::StartupError::config("IMIX requires a known egress route MTU")
+            })?;
+            Some(Box::new(mix::Live::new(
+                conf,
+                input,
+                mtu as usize,
+                &extra_tlvs,
+                dynamic_control,
+                send_mode.tlv_key().is_some(),
+            )?))
+        } else {
+            None
+        };
         let ber = conf.ber.then(|| {
             BerCollector::new(
                 ber_pattern,
@@ -452,6 +468,7 @@ impl SenderRun {
         // Header requests can return after a route increase even when the
         // initial budget removed every static TLV.
         let use_tlvs = !extra_tlvs.is_empty()
+            || imix.is_some()
             || header_requests
             || conf.direct_measurement
             || access_report_state.is_some()
@@ -526,6 +543,7 @@ impl SenderRun {
             extra_tlvs,
             probe_template: initial.template,
             probe_size,
+            imix,
             last_fill: initial
                 .tracked_mtu
                 .filter(|_| conf.ber_fill_mtu)
@@ -539,10 +557,13 @@ impl SenderRun {
         };
         // At startup a probe that cannot fit the route is a configuration
         // error; during the run the same checks only skip probes.
-        run.validate_probe_size(
-            run.build_probe(0, true).len(),
-            initial.tracked_mtu.map(|mtu| mtu as usize),
-        )??;
+        // IMIX has already validated every size and both report layouts.
+        if run.imix.is_none() {
+            run.validate_probe_size(
+                run.build_probe(0, true, None).len(),
+                initial.tracked_mtu.map(|mtu| mtu as usize),
+            )??;
+        }
         Ok(run)
     }
 
@@ -1012,6 +1033,14 @@ impl SenderRun {
             Ok(mtu) => mtu,
             Err(refusal) => return self.refuse_probe(refusal, attach_access_report),
         };
+        let step = if let Some(mix) = &self.imix {
+            match mix.step(self.packets_sent, attach_access_report, route_mtu) {
+                Ok(step) => Some(step),
+                Err(refusal) => return self.refuse_probe(refusal, attach_access_report),
+            }
+        } else {
+            None
+        };
         if let Some(ber) = self.ber.as_mut() {
             ber.advance(Instant::now());
             ber.filter_requests(&mut self.extra_tlvs);
@@ -1031,7 +1060,12 @@ impl SenderRun {
         if let Some(burst) = self.measurements.burst.as_mut() {
             burst.prepare(Instant::now(), self.congestion.as_ref());
         }
-        let mut packet = self.build_probe(seq, attach_access_report);
+        let mut packet = self.build_probe(seq, attach_access_report, step);
+        if step.is_some_and(|s| usize::from(s.payload_bytes) != packet.len()) {
+            return Err(crate::StartupError::config(
+                "Encoded IMIX probe differs from its planned UDP payload length",
+            ));
+        }
         if let Err(refusal) = self.validate_probe_size(packet.len(), route_mtu)? {
             return self.refuse_probe(refusal, attach_access_report);
         }
@@ -1184,8 +1218,13 @@ impl SenderRun {
     /// Serializes one probe with a zeroed base packet for `stamp_probe` to
     /// fill. Direct Measurement, an Access Report and an AIMD-scaled
     /// Reflected Test Packet Control TLV (draft-ietf-bpm-stamp-cos-ecn-00 §3.4) change per probe;
-    /// everything else comes from `extra_tlvs` and is written without a copy.
-    fn build_probe(&self, seq: u32, attach_access_report: bool) -> Vec<u8> {
+    /// IMIX padding is generated directly in the packet before signing.
+    fn build_probe(
+        &self,
+        seq: u32,
+        attach_access_report: bool,
+        step: Option<crate::imix::Step>,
+    ) -> Vec<u8> {
         let conf = &*self.conf;
         let mut per_probe: Vec<RawTlv> = Vec::new();
         if conf.direct_measurement {
@@ -1213,14 +1252,19 @@ impl SenderRun {
             .map(RawTlv::wire_size)
             .sum();
         // Room for the TLV HMAC and a `--malformed` TLV as well.
-        let mut packet = Vec::with_capacity(base_size + tlv_bytes + 64);
+        let capacity = step.map_or(base_size + tlv_bytes + 64, |s| usize::from(s.payload_bytes));
+        let mut packet = Vec::with_capacity(capacity);
         packet.resize(base_size, 0);
-        if self.use_tlvs {
+        let padding = step.and_then(|s| s.padding_bytes);
+        // A base-only IMIX step has no extension chain to sign, even if
+        // another step in the same run requires a signed padding TLV.
+        if self.use_tlvs && (step.is_none() || tlv_bytes != 0 || padding.is_some()) {
             write_probe_tlvs(
                 &mut packet,
                 seq,
                 &[&self.extra_tlvs, &per_probe, control],
                 self.send_mode.tlv_key(),
+                padding,
             );
         }
         // `--malformed` appends one deliberately malformed TLV after
@@ -1517,7 +1561,7 @@ impl SenderRun {
         &mut self,
         attach_access_report: bool,
     ) -> Result<Option<usize>, crate::StartupError> {
-        if self.probe_template.is_none() {
+        if self.probe_template.is_none() && self.imix.is_none() {
             return Ok(None);
         }
         let mtu = match egress_mtu(&self.socket) {
@@ -1528,7 +1572,9 @@ impl SenderRun {
             }
         };
         let Some(template) = &self.probe_template else {
-            return Ok(None);
+            // IMIX checks the selected size against this lookup, including
+            // refusing a missing MTU, without trimming any requested TLVs.
+            return Ok(mtu.map(|n| n as usize));
         };
         match mtu {
             Some(mtu) => {

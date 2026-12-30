@@ -257,6 +257,7 @@ pub(super) fn write_probe_tlvs(
     sequence_number: u32,
     groups: &[&[RawTlv]],
     tlv_hmac_key: Option<&HmacKey>,
+    imix_padding: Option<u16>,
 ) {
     let tlvs = || groups.iter().flat_map(|group| group.iter());
     let padding_last = tlv_hmac_key.is_some() && tlvs().any(|tlv| crate::ber::is_ber(tlv.tlv_type));
@@ -271,6 +272,13 @@ pub(super) fn write_probe_tlvs(
         if let Some(signer) = signer.as_mut() {
             signer.update(&tlv.wire_header());
             signer.update(&tlv.value);
+        }
+    }
+    if let Some(len) = imix_padding {
+        let start = out.len();
+        ExtraPaddingTlv::write_random(out, len);
+        if let Some(signer) = signer.as_mut() {
+            signer.update(&out[start..]);
         }
     }
     if let Some(signer) = signer {
@@ -301,7 +309,7 @@ pub fn build_unauth_packet_with_tlvs(
         mbz: [0u8; 28],
     };
     let mut out = base.to_bytes().to_vec();
-    write_probe_tlvs(&mut out, sequence_number, &[extra_tlvs], tlv_hmac_key);
+    write_probe_tlvs(&mut out, sequence_number, &[extra_tlvs], tlv_hmac_key, None);
     out
 }
 
@@ -330,6 +338,6 @@ pub fn build_auth_packet_with_tlvs(
     };
     finalize_auth_packet(&mut base, base_hmac_key);
     let mut out = base.to_bytes().to_vec();
-    write_probe_tlvs(&mut out, sequence_number, &[extra_tlvs], tlv_hmac_key);
+    write_probe_tlvs(&mut out, sequence_number, &[extra_tlvs], tlv_hmac_key, None);
     out
 }

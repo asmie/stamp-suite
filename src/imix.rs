@@ -6,7 +6,10 @@ use crate::{
     sizing::{padding_value_len, stamp_len, UdpLayout},
     tlv::TLV_HEADER_SIZE,
 };
-use std::{fmt, num::NonZeroU32, str::FromStr};
+use std::{fmt, num::NonZeroU32, str::FromStr, sync::Arc};
+
+mod selection;
+pub(crate) use selection::Selector;
 
 /// Ethernet frame sizes for a through j, RFC 6985 §4. Code z needs an MTU.
 const FRAME_BYTES: [usize; 10] = [64, 128, 256, 512, 1024, 1280, 1518, 2112, 9000, 16000];
@@ -18,9 +21,10 @@ pub struct Imix(Input);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Input {
-    Ordered(Box<[u16]>),
-    Weighted(Box<[(u16, NonZeroU32)]>),
-    Genome(Box<str>),
+    // Target and member configurations share the immutable input.
+    Ordered(Arc<[u16]>),
+    Weighted(Arc<[(u16, NonZeroU32)]>),
+    Genome(Arc<str>),
 }
 
 fn decimal<T: FromStr>(s: &str, position: usize, field: &str) -> Result<T, String> {
@@ -71,7 +75,7 @@ impl FromStr for Imix {
                     decimal(weight, position, "weight (expected 1..=4294967295)")?,
                 ));
             }
-            Ok(Self(Input::Weighted(weights.into_boxed_slice())))
+            Ok(Self(Input::Weighted(weights.into())))
         } else {
             let sizes = entries
                 .map(|(i, s)| decimal(s, i, "UDP payload size"))
@@ -164,6 +168,13 @@ struct Budget {
 }
 
 impl Layout {
+    fn mtu_frame(self) -> Result<usize, String> {
+        self.ip_mtu
+            .ok_or("IMIX code z requires a known IP MTU")?
+            .checked_add(self.link_bytes())
+            .ok_or_else(|| "IMIX frame length overflow".into())
+    }
+
     fn link_bytes(self) -> usize {
         14 + 4 * usize::from(self.vlan_tags) + 4
     }
@@ -296,11 +307,7 @@ impl Imix {
                 .enumerate()
                 .map(|(i, code)| {
                     let size = if code == b'z' {
-                        layout
-                            .ip_mtu
-                            .ok_or("IMIX code z requires a known IP MTU")?
-                            .checked_add(layout.link_bytes())
-                            .ok_or("IMIX frame length overflow")?
+                        layout.mtu_frame()?
                     } else {
                         FRAME_BYTES[usize::from(code - b'a')]
                     };
@@ -309,6 +316,28 @@ impl Imix {
                 .collect::<Result<_, _>>()?,
         };
         Ok(Plan { steps, seed })
+    }
+
+    /// Only z changes its requested size after startup. Recheck just the
+    /// selected entry so a smaller route can still carry smaller probes.
+    pub(crate) fn at_mtu(
+        &self,
+        mut layout: Layout,
+        index: usize,
+        step: Step,
+        mtu: usize,
+    ) -> Result<Step, String> {
+        if layout.ip_mtu == Some(mtu) {
+            return Ok(step);
+        }
+        layout.ip_mtu = Some(mtu);
+        let requested = match &self.0 {
+            Input::Genome(codes) if codes.as_bytes()[index] == b'z' => layout.mtu_frame()?,
+            _ => step.requested_bytes,
+        };
+        layout
+            .budget(matches!(self.0, Input::Genome(_)))?
+            .step(index, requested, step.weight)
     }
 }
 

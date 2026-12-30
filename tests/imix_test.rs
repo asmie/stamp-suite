@@ -1,7 +1,13 @@
-//! Exercise the offline IMIX check through the binary, including JSON and exits.
+//! Exercise IMIX sizing and live packet selection through the binary, including JSON and exits.
 
 #[path = "common/child.rs"]
 mod child;
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "ttl-nix", not(feature = "ttl-pnet"))
+))]
+#[path = "common/reflector.rs"]
+mod reflector;
 
 use child::ChildProcess;
 use serde_json::{json, Value};
@@ -138,11 +144,10 @@ fn ordered_sizes_preserve_base_only_and_empty_padding_with_signing_disabled() {
 }
 
 #[test]
-fn any_invalid_layout_fails_without_partial_output_or_live_fallback() {
+fn any_invalid_layout_fails_without_partial_output() {
     for (args, reason) in [
-        (&["--imix", "128"][..], "--check-imix"),
         (
-            &["--check-imix", "1500", "--imix", "IMIX-ba"],
+            &["--check-imix", "1500", "--imix", "IMIX-ba"][..],
             "minimum is 90",
         ),
         (
@@ -184,5 +189,192 @@ fn any_invalid_layout_fails_without_partial_output_or_live_fallback() {
         assert_eq!(output.status.code(), Some(1), "{stderr}");
         assert!(output.stdout.is_empty());
         assert!(stderr.contains(reason), "{stderr}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod live {
+    use super::*;
+    use std::net::UdpSocket;
+
+    fn receiver() -> UdpSocket {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        socket
+    }
+
+    fn send(socket: &UdpSocket, count: usize, extra: &[&str]) -> Output {
+        let port = socket.local_addr().unwrap().port().to_string();
+        let count = count.to_string();
+        let mut args = vec![
+            "--remote-addr",
+            "127.0.0.1",
+            "--remote-port",
+            &port,
+            "--count",
+            &count,
+            "--timeout",
+            "0",
+            "--send-delay",
+            "1ms",
+            "--hwtstamp",
+            "off",
+        ];
+        args.extend_from_slice(extra);
+        run(&args)
+    }
+
+    fn capture(socket: &UdpSocket, count: usize, extra: &[&str]) -> Vec<usize> {
+        let output = send(socket, count, extra);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut wire = [0; 2048];
+        (0..count)
+            .map(|seq| {
+                let (len, _) = socket.recv_from(&mut wire).unwrap();
+                assert_eq!(wire[..4], (seq as u32).to_be_bytes());
+                len
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ordered_and_tagged_genomes_repeat_at_exact_wire_lengths() {
+        let socket = receiver();
+        assert_eq!(
+            capture(
+                &socket,
+                7,
+                &["--imix", "44,48,513", "--destination-pps", "1000"]
+            ),
+            [44, 48, 513, 44, 48, 513, 44]
+        );
+        assert_eq!(
+            capture(&socket, 4, &["--imix", "IMIX-bc", "--imix-vlan-tags", "1"]),
+            [78, 206, 78, 206]
+        );
+    }
+
+    #[test]
+    fn weighted_toml_replays_across_schedules_and_ephemeral_ports() {
+        let socket = receiver();
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("mix.toml");
+        std::fs::write(&config, "imix = '128:1,256:2,512:1'\nimix_seed = 42").unwrap();
+        let sequence = |schedule| {
+            capture(
+                &socket,
+                40,
+                &[
+                    "--config",
+                    config.to_str().unwrap(),
+                    "--send-schedule",
+                    schedule,
+                ],
+            )
+        };
+        let first = sequence("periodic");
+        assert!(first.iter().all(|n| [128, 256, 512].contains(n)));
+        assert!(first.windows(2).any(|w| w[0] != w[1]));
+        assert_eq!(first, sequence("poisson"));
+    }
+
+    #[test]
+    #[cfg(any(feature = "ttl-nix", not(feature = "ttl-pnet")))]
+    fn authenticated_echo_accepts_base_empty_padding_and_full_padding() {
+        let auth = ["-A", "A", "--hmac-key", "abababababababababababababababab"];
+        let mut command = reflector::Reflector::command("127.0.0.1");
+        command.args(auth).args(["--tlv-mode", "echo"]);
+        let peer = reflector::Reflector::spawn(command).unwrap();
+        let port = peer.address.port().to_string();
+        let mut args = auth.to_vec();
+        args.extend([
+            "--remote-addr",
+            "127.0.0.1",
+            "--remote-port",
+            &port,
+            "--imix",
+            "112,136,333",
+            "--count",
+            "6",
+            "--send-delay",
+            "10ms",
+            "--timeout",
+            "1",
+            "--hwtstamp",
+            "off",
+            "--output-format",
+            "json",
+        ]);
+        let output = run(&args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let summary = stdout
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|row| row["type"] == "summary")
+            .unwrap();
+        assert_eq!(summary["packets_sent"], 6);
+        assert_eq!(summary["packets_received"], 6, "{summary}");
+    }
+
+    #[test]
+    fn access_report_retry_uses_the_next_size_and_preserves_report_bytes() {
+        let socket = receiver();
+        let output = send(
+            &socket,
+            2,
+            &[
+                "--imix",
+                "128,144,160",
+                "--access-report",
+                "1",
+                "--access-report-timeout",
+                "1",
+                "--access-report-retries",
+                "1",
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut wire = [0; 512];
+        let mut report = [0; 8];
+        for expected in [128, 144, 160] {
+            let (len, _) = socket.recv_from(&mut wire).unwrap();
+            assert_eq!(len, expected);
+            match len {
+                128 => {
+                    assert_eq!(wire[45], 6);
+                    report.copy_from_slice(&wire[44..52]);
+                }
+                144 => assert_eq!(wire[45], 1),
+                _ => assert_eq!(wire[44..52], report),
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_later_size_aborts_before_first_send() {
+        let socket = receiver();
+        let output = send(&socket, 1, &["--imix", "128,45"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("IMIX entry 2"));
+        socket.set_nonblocking(true).unwrap();
+        assert_eq!(
+            socket.recv_from(&mut [0; 512]).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 }

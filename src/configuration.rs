@@ -1220,7 +1220,7 @@ pub struct Configuration {
     )]
     pub extra_padding: Option<usize>,
 
-    /// Probe sizes for --check-imix. Use UDP payload bytes (128,512,128),
+    /// Repeat probe sizes in UDP payload bytes (128,512,128), select
     /// weighted bytes (128:7,512:3) or an Ethernet genome (IMIX-bcgz).
     #[clap(
         long,
@@ -2121,11 +2121,6 @@ impl Configuration {
         }
         mix.validate_options(self.imix_seed, self.imix_vlan_tags.unwrap_or_default())
             .map_err(invalid)?;
-        if self.check_imix.is_none() {
-            return Err(invalid(
-                "live IMIX sending is unavailable, use --check-imix <IP_MTU> to validate sizes",
-            ));
-        }
         Ok(())
     }
 

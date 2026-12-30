@@ -506,7 +506,7 @@ Set a single RFC 9534 reflector ID for numeric validation. On a sender, require 
 Append an Extra Padding TLV with this many value octets (RFC 8972 §4.1). Uses pseudorandom bytes as §4.1 recommends, for MTU or fragmentation tests. With `\-\-ber`, BER measurement supplies the padding and its known pattern
 .TP
 \fB\-\-imix\fR \fI<MIX>\fR
-Probe sizes for \-\-check\-imix. Use UDP payload bytes (128,512,128), weighted bytes (128:7,512:3) or an Ethernet genome (IMIX\-bcgz)
+Repeat probe sizes in UDP payload bytes (128,512,128), select weighted bytes (128:7,512:3) or an Ethernet genome (IMIX\-bcgz)
 .TP
 \fB\-\-imix\-seed\fR \fI<SEED>\fR
 Reproducible seed required for weighted \-\-imix sizes. Zero is valid

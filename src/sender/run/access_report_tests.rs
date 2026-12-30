@@ -278,7 +278,7 @@ fn failed_report_send(
         .unwrap()
         .due(Instant::now()));
     let seq = run.sess.generate_sequence_number();
-    let packet = run.build_probe(seq, true);
+    let packet = run.build_probe(seq, true, None);
     let result = result.map(|n| {
         (
             n,

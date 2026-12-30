@@ -447,8 +447,7 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     **30b implemented.** The [offline IMIX check](usage.md#checking-imix-probe-sizes)
     accepts CLI and TOML distributions and prints payload and padding sizes
     for each layout at a supplied IP MTU. It rejects conflicting padding
-    modes and infeasible entries before producing output. Live generation
-    and reporting follow in Part 31.
+    modes and infeasible entries before producing output.
 
 31. **Generate and report IMIX.** Select a size per new probe with independent
     reproducible state per target and micro-session. Keep interval scheduling
@@ -456,6 +455,13 @@ and BER. Run hardware checks as soon as the relevant code is ready.
     BER auto-fill and Type 12 reply sizing. Test captured sequences, weighted
     frequencies, seed replay, route shrinkage, rate caps and signed probes.
     Report requested and actual size histograms, failures and per-size loss.
+
+    **31a implemented.** [Live IMIX generation](usage.md#sending-imix-probes)
+    selects sizes by successful send ordinal, keeps weighted streams separate
+    by target and sender member and checks each probe against the route MTU.
+    Loopback tests cover signed probes, ordered and weighted replay, tagged
+    genomes and Access Report retries. Per-size reporting and additional
+    route and rate-limit integration tests remain open.
 
 ## G. Physical evidence and publication
 

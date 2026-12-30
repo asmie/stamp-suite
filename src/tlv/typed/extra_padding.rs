@@ -8,7 +8,7 @@
 use std::cell::Cell;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::tlv::core::{TlvError, TlvType};
+use crate::tlv::core::{TlvError, TlvFlags, TlvType};
 use crate::tlv::traits::TypedTlv;
 
 // Per RFC 8972 §4.1, the Extra Padding TLV Value SHOULD carry a pseudorandom
@@ -32,21 +32,20 @@ fn seed_prng() -> u64 {
     }
 }
 
-fn pseudorandom_bytes(n: usize) -> Vec<u8> {
-    let mut v = Vec::with_capacity(n);
+fn append_pseudorandom(v: &mut Vec<u8>, mut n: usize) {
     PRNG_STATE.with(|cell| {
         let mut state = cell.get();
-        while v.len() < n {
+        while n > 0 {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
             let bytes = state.to_le_bytes();
-            let take = (n - v.len()).min(8);
+            let take = n.min(8);
             v.extend_from_slice(&bytes[..take]);
+            n -= take;
         }
         cell.set(state);
     });
-    v
 }
 
 /// Extra Padding TLV (Type 1) per RFC 8972 §4.1.
@@ -60,9 +59,21 @@ impl ExtraPaddingTlv {
     /// Creates an Extra Padding TLV with pseudorandom padding per RFC 8972 §4.1.
     #[must_use]
     pub fn new(padding_size: usize) -> Self {
-        Self {
-            padding: pseudorandom_bytes(padding_size),
-        }
+        let mut padding = Vec::with_capacity(padding_size);
+        append_pseudorandom(&mut padding, padding_size);
+        Self { padding }
+    }
+
+    /// Append directly to a pre-sized probe, avoiding a temporary value buffer.
+    pub(crate) fn write_random(out: &mut Vec<u8>, len: u16) {
+        let [hi, lo] = len.to_be_bytes();
+        out.extend_from_slice(&[
+            TlvFlags::for_sender().to_byte(),
+            Self::TYPE.to_byte(),
+            hi,
+            lo,
+        ]);
+        append_pseudorandom(out, usize::from(len));
     }
 
     /// Creates an Extra Padding TLV with zero-filled padding.

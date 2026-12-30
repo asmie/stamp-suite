@@ -4518,7 +4518,7 @@ proptest::proptest! {
 
         let split = split.min(tlvs.len());
         let mut written = Vec::new();
-        write_probe_tlvs(&mut written, seq, &[&tlvs[..split], &tlvs[split..]], key);
+        write_probe_tlvs(&mut written, seq, &[&tlvs[..split], &tlvs[split..]], key, None);
         proptest::prop_assert_eq!(written, expected.to_bytes());
     }
 }

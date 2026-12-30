@@ -176,13 +176,48 @@ other reply-copy lines are explained in
 Ctrl-C or SIGTERM stops sending at once. The sender then prints the statistics
 collected so far and exits 0; probes still awaiting a reply count as lost.
 
+### Sending IMIX probes
+
+Use `--imix` to vary the UDP payload length per probe. For example, the
+first command repeats three sizes four times. The second draws sizes with
+relative weights of seven and three.
+
+```bash
+stamp-suite -r 192.0.2.1 --imix 128,512,256 --count 12
+stamp-suite -r 192.0.2.1 --imix 128:7,512:3 --imix-seed 42 --count 100
+```
+
+Each target and micro-session starts its own sequence. To replay weighted
+sizes, keep the same mix, seed, destination IP, scope and port, SSID and
+sender member ID. Changing the source port or switching between periodic
+and Poisson scheduling leaves the sequence of sizes unchanged. Padding
+contents and send times can vary.
+
+A successful send advances the mix once. This includes each Access Report
+retransmission, which keeps the report bytes and uses the next probe size.
+A refused or failed send leaves the same entry next. The existing destination
+packet budget and Type 12 pacing still apply. Reflected copies consume no
+additional entries.
+
+Live IMIX requires a connected socket with a readable route MTU. The
+sender supports this lookup on Linux and Windows, and for native IPv6
+unicast on macOS without an interface binding. The kernel estimate may
+differ from the end-to-end path MTU.
+
+The sender checks all configured sizes before its first send, including all
+requested header TLVs. It checks the current MTU before each probe. Code
+`z` follows that MTU, including after a change. The sender rejects a size
+that exceeds the protocol limit, including `z` on an IPv4 loopback route
+with a 65,536-byte MTU. A fixed entry that no longer fits or a missing
+MTU triggers the normal send retry policy. Eight consecutive failures
+stop the run.
+
 ### Checking IMIX probe sizes
 
 Use `--check-imix <IP_MTU>` to check a sender configuration offline. Supply
 the IP MTU in bytes, excluding link framing. The check uses that MTU for
 every target. It reads no key files or bond inventories, opens no sockets
-and sends no probes. Live IMIX generation is pending, so the CLI rejects
-an IMIX configuration without `--check-imix`.
+and sends no probes. Omit `--check-imix` to [send the mix](#sending-imix-probes).
 
 ```bash
 stamp-suite --check-imix 1500 --imix 128,512,128

@@ -285,3 +285,53 @@ fn resolved_sizes_match_actual_signed_and_open_encoders() {
         }
     }
 }
+
+#[test]
+fn weighted_selection_replays_by_ordinal_and_separates_streams() {
+    let select = |seed, address: &str, ssid, member| {
+        let mix: Imix = "128:7,512:3".parse().unwrap();
+        let plan = mix.resolve(Layout::default(), Some(seed)).unwrap();
+        Selector::new(&plan, address.parse().unwrap(), ssid, member).unwrap()
+    };
+    let target = "192.0.2.1:862";
+    let selector = select(0, target, 9, 3);
+    let prefix = |s: &Selector| (0..24).map(|i| s.index(i)).collect::<Vec<_>>();
+    let expected = [
+        1, 0, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    assert_eq!(prefix(&selector), expected);
+    let count = (0..100_000).filter(|&i| selector.index(i) == 1).count();
+    assert!((29_500..=30_500).contains(&count), "{count}");
+    assert_eq!(prefix(&selector), expected);
+    assert_eq!(prefix(&select(0, "[::ffff:192.0.2.1]:862", 9, 3)), expected);
+    for other in [
+        select(1, target, 9, 3),
+        select(0, "192.0.2.2:862", 9, 3),
+        select(0, "192.0.2.1:863", 9, 3),
+        select(0, target, 10, 3),
+        select(0, target, 9, 4),
+    ] {
+        assert_ne!(prefix(&other), expected);
+    }
+}
+
+#[test]
+fn live_route_change_only_resizes_genome_z() {
+    let layout = Layout {
+        ip_mtu: Some(1500),
+        vlan_tags: 1,
+        ..Layout::default()
+    };
+    let input: Imix = "IMIX-bgz".parse().unwrap();
+    let plan = input.resolve(layout, None).unwrap();
+    let step = |i, mtu| input.at_mtu(layout, i, plan.steps[i], mtu);
+    assert_eq!(step(0, 1280).unwrap(), plan.steps[0]);
+    assert!(step(1, 1280).unwrap_err().contains("maximum"));
+    assert_eq!(step(1, 1600).unwrap(), plan.steps[1]);
+    for mtu in [1280, 9000, 1500] {
+        let z = step(2, mtu).unwrap();
+        assert_eq!(z.requested_bytes, mtu + 22);
+        assert_eq!(usize::from(z.payload_bytes), mtu - 28);
+    }
+    assert!(step(2, 73).is_err());
+}
